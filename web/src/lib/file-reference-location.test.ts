@@ -7,6 +7,7 @@ describe('file reference locations', () => {
         ['/home/example/project/main.ts#L42', '/home/example/project/main.ts', 42],
         ['/home/example/project/main.ts#L42-L48', '/home/example/project/main.ts', 42],
         ['C:\\project\\main.ts:42:3', 'C:\\project\\main.ts', 42],
+        ['/C:/project/main.ts#L42', '/C:/project/main.ts', 42],
         ['/home/example/my%20project/main.ts:42', '/home/example/my project/main.ts', 42],
     ])('retains the path and source line in %s', (input, path, line) => {
         expect(parseFileReferenceLocation(input)).toEqual({ path, line })
