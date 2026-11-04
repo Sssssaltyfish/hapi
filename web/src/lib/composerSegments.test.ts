@@ -38,7 +38,7 @@ describe('serializeComposerSegments', () => {
     it('puts the full session UUID in the agent prompt wire (not title alone)', () => {
         // Chip UI shows "@hub runner version governance"; send must expand to
         // markdown with the real session id so CLI/agents can resolve it.
-        const sessionId = '7d55ed21-8a9f-4309-b4f8-30069df36b4b'
+        const sessionId = '00000000-0000-4000-8000-000000000001'
         const title = 'hub runner version governance'
         const wire = serializeComposerSegments([
             { type: 'text', text: 'see ' },
@@ -114,7 +114,7 @@ describe('insertSessionMentionInComposerSegments', () => {
     })
 
     it('expands @ pick to markdown with full session id for the agent prompt', () => {
-        const sessionId = '7d55ed21-8a9f-4309-b4f8-30069df36b4b'
+        const sessionId = '00000000-0000-4000-8000-000000000001'
         const title = 'hub runner version governance'
         const result = insertSessionMentionInComposerSegments(
             [{ type: 'text', text: 'ref @hub' }],
@@ -226,6 +226,13 @@ describe('isRichComposerMentionsEnabled', () => {
 })
 
 describe('resolveComposerPlaceholderKey', () => {
+    it('describes native file and app mentions when session handoff is unavailable', () => {
+        expect(resolveComposerPlaceholderKey({
+            richMentionsEnabled: true,
+            showContinueHint: false,
+            sessionMentionsEnabled: false,
+        })).toBe('misc.typeAMessageWithFileMentions')
+    })
     it('prefers continue hint over mention copy', () => {
         expect(resolveComposerPlaceholderKey({
             richMentionsEnabled: true,
