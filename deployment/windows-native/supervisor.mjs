@@ -22,6 +22,8 @@ const sockets = new Set();
 let daemon;
 let daemonLaunch;
 let daemonIdentity;
+let launchFiles = [];
+let runtimeFilesMissing = false;
 let desktopHint;
 let desktop;
 let desktopIdentity;
@@ -116,6 +118,7 @@ function save(retries = 2) {
         toolsRelayReady: relay.listening,
         toolsPipeReady: relay.listening && !!target?.pipe,
         daemonReady,
+        runtimeFilesMissing,
         desktopBackendConnected: target?.backendConnected === true,
         at: new Date().toISOString()
     };
@@ -206,7 +209,7 @@ function probeDaemon(timeout) {
             socket.onopen = null;
             if (!keepOpen) close();
             const elapsed = Date.now() - started;
-            resolve({ reply, close, interrupted: elapsed < 0 || elapsed > timeout + 2000 });
+            resolve({ reply, close, socket, interrupted: elapsed < 0 || elapsed > timeout + 2000 });
         };
         const timer = setTimeout(() => complete(null), timeout);
         socket.onerror = () => complete(null);
@@ -221,6 +224,57 @@ function probeDaemon(timeout) {
             complete(message, !!message.result);
         };
     });
+}
+
+function runtimeFiles(runtime) {
+    const hostName = 'codex-code-mode-host.exe';
+    return {
+        cli: runtime.cliExe,
+        cliHost: path.join(path.dirname(runtime.cliExe), hostName),
+        desktopHost: runtime.resourcesPath && path.join(runtime.resourcesPath, hostName)
+    };
+}
+
+// A package can disappear while Windows still runs its mapped executable.
+// Only consult thread state when that has happened. Use the same initialized
+// socket and one deadline for the entire inspection, including pagination.
+async function loadedThreadsIdle(socket) {
+    let id = 1;
+    let activityObserved = false;
+    const deadline = Date.now() + 10000;
+    function request(method, params) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Error('Thread activity check timed out');
+        return new Promise((resolve, reject) => {
+            const requestId = ++id;
+            const timer = setTimeout(() => reject(new Error('Thread activity check timed out')), remaining);
+            socket.onmessage = event => {
+                let message;
+                try { message = JSON.parse(event.data); } catch { return; }
+                if (message.method === 'turn/started' || (message.method === 'thread/status/changed' && message.params?.status?.type === 'active')) activityObserved = true;
+                if (message.id !== requestId) return;
+                clearTimeout(timer);
+                if (message.error) reject(new Error('Thread activity unavailable: ' + method));
+                else resolve(message.result);
+            };
+            try { socket.send(JSON.stringify({ id: requestId, method, params })); }
+            catch (error) { clearTimeout(timer); reject(error); }
+        });
+    }
+    const seen = new Set();
+    let cursor;
+    do {
+        const page = await request('thread/loaded/list', { limit: 100, cursor });
+        if (!Array.isArray(page?.data)) return false;
+        for (const threadId of page.data) {
+            const result = await request('thread/read', { threadId, includeTurns: false });
+            if (!['idle', 'notLoaded'].includes(result?.thread?.status?.type)) return false;
+        }
+        cursor = page.nextCursor;
+        if (cursor && seen.has(cursor)) return false;
+        seen.add(cursor);
+    } while (cursor);
+    return !activityObserved;
 }
 
 function isExpectedResult(result) {
@@ -268,6 +322,8 @@ async function startDaemon() {
     await requireFreePort();
     if (stopping) return;
     const { runtime, env, daemonConfigOverrides } = prepareRuntime();
+    launchFiles = Object.entries(runtimeFiles(runtime)).filter(([key, file]) => key === 'cli' || (file && fs.existsSync(file)));
+    runtimeFilesMissing = false;
     const selectedDaemon = launch('daemon', runtime.cliExe, daemonArguments(daemonConfigOverrides), env);
     const started = Date.now();
     daemon = selectedDaemon;
@@ -320,14 +376,34 @@ async function checkHealth(now) {
     healthBusy = true;
     try {
         const probe = await probeDaemon(probeTimeout);
-        probe.close();
-        if (!current()) return;
-        if (probe.interrupted || probe.reply) {
-            if (probe.reply && !isExpectedResult(probe.reply.result)) log({ event: 'daemon-health-unexpected-reply', pid: selectedDaemon.pid });
-            missedProbes = 0;
-            nextHealthCheck = Date.now() + healthInterval;
-            return;
-        }
+        try {
+            if (!current()) return;
+            if (probe.interrupted || probe.reply) {
+                missedProbes = 0;
+                nextHealthCheck = Date.now() + healthInterval;
+                if (probe.interrupted) return;
+                if (!isExpectedResult(probe.reply.result)) {
+                    log({ event: 'daemon-health-unexpected-reply', pid: selectedDaemon.pid });
+                    return;
+                }
+                const missing = launchFiles.filter(([, file]) => !fs.existsSync(file));
+                if (runtimeFilesMissing !== Boolean(missing.length)) {
+                    runtimeFilesMissing = Boolean(missing.length);
+                    log({ event: 'daemon-runtime-files', missing: missing.map(([, file]) => file) });
+                    save();
+                }
+                if (!runtimeFilesMissing) return;
+                nextHealthCheck = Date.now() + 60000;
+                const candidate = await query('resolve-runtime.ps1', ['-Config', path.join(root, 'config.json')]);
+                const replacements = runtimeFiles(candidate);
+                if (!launchFiles.every(([key]) => replacements[key] && fs.statSync(replacements[key], { throwIfNoEntry: false })?.isFile())) return;
+                if (current() && await loadedThreadsIdle(probe.socket) && current()) {
+                    log({ event: 'daemon-runtime-refresh', pid: selectedDaemon.pid, nextExecutable: candidate.cliExe });
+                    selectedDaemon.kill();
+                }
+                return;
+            }
+        } finally { probe.close(); }
         missedProbes = Math.min(missedProbes + 1, missedProbesLimit);
         nextHealthCheck = Date.now() + healthRetry;
         log({ event: 'daemon-health-probe-missed', pid: selectedDaemon.pid, attempts: missedProbes });
