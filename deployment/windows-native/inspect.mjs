@@ -77,7 +77,11 @@ if (mode === 'bundle') {
                     if (Number(expectedPid)) args.push('-ProcessId', expectedPid);
                     if (expectedSupervisorScript) args.push('-ExpectedSupervisorScript', expectedSupervisorScript, '-ExpectedBackendUrl', target);
                     const helper = spawnSync(path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'), args,
-                        { windowsHide: true, encoding: 'utf8', timeout: 15000 });
+                        { windowsHide: true, encoding: 'utf8', timeout: 45000 });
+                    if (helper.error?.code === 'ETIMEDOUT') {
+                        return done({ ok: false, platformFamily: windows ? 'windows' : 'unexpected',
+                            initialized: true, homeMatches, endpointOwned: false, code: 'ENDPOINT_OWNER_CHECK_TIMEOUT' }, false);
+                    }
                     const endpoint = helper.status === 0 ? JSON.parse(helper.stdout.replace(/^\uFEFF/, '')) : null;
                     const endpointOwned = endpoint?.probeConnection === true && !!endpoint.pid;
                     if (endpoint && expectedNode) endpoint.supervisorExecutableMatches = executableMatches(endpoint.supervisor?.executable, expectedNode);
