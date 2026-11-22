@@ -129,9 +129,10 @@ describe('buildAgyHeadlessArgs', () => {
         expect(args).toContain('--dangerously-skip-permissions');
     });
 
-    it('omits --dangerously-skip-permissions for request-review', () => {
-        const args = buildAgyHeadlessArgs({ prompt: 'hi', permissionMode: 'request-review' });
-        expect(args).not.toContain('--dangerously-skip-permissions');
+    it('selects AGY auto review without skipping permissions', () => {
+        expect(buildAgyHeadlessArgs({ prompt: 'hi', permissionMode: 'auto' })).toEqual([
+            '-p', 'hi', '--output-format', 'stream-json', '--mode', 'auto', '--print-timeout', '30m',
+        ]);
     });
 });
 

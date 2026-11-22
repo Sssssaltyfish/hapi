@@ -58,7 +58,7 @@ public struct NewSessionForm: Codable, Equatable, Sendable {
         self.model = model
         self.effort = effort
         self.modelReasoningEffort = modelReasoningEffort
-        self.permissionMode = permissionMode
+        self.permissionMode = agent == .agy && permissionMode == .default ? (yolo ? .alwaysProceed : .requestReview) : permissionMode
         self.yolo = yolo
         self.sessionType = sessionType
         self.worktreeName = worktreeName
@@ -127,7 +127,7 @@ public enum NewSessionLogic {
     /// through the same native select (web `usesNativePermissionSelect`,
     /// `web/src/lib/codexFamilyPermissionAgents.ts`).
     public static func usesNativePermissionSelect(_ flavor: AgentFlavor) -> Bool {
-        flavor == .claude || flavor == .grok || usesCodexFamilyPermissionModes(flavor)
+        flavor == .agy || flavor == .claude || flavor == .grok || usesCodexFamilyPermissionModes(flavor)
     }
 
     /// `resolveHapiYoloPermissionMode` (`shared/src/agentConfig.ts`) — the
@@ -417,7 +417,11 @@ public enum NewSessionLogic {
             worktreeName: draft.worktreeName
         )
         if !base.agent.launchPermissionModes.contains(base.permissionMode) {
-            base.permissionMode = .default
+            if base.agent == .agy && base.permissionMode == .default && base.yolo {
+                base.permissionMode = .alwaysProceed
+            } else {
+                base.permissionMode = base.agent.launchPermissionModes.first ?? .default
+            }
         }
         return base
     }

@@ -44,7 +44,7 @@ public enum PermissionMode: String, Codable, CaseIterable, Sendable {
         case .readOnly: return "Read Only"
         case .safeYolo: return "Safe Yolo"
         case .yolo: return "Yolo"
-        case .requestReview: return "Request Review"
+        case .requestReview: return "AGY Default"
         case .alwaysProceed: return "Always Proceed"
         }
     }
@@ -105,7 +105,7 @@ extension AgentFlavor {
         case .dsh:
             return []
         case .agy:
-            return [.requestReview, .alwaysProceed]
+            return [.requestReview, .auto, .alwaysProceed]
         case .cursor:
             return [.default, .plan, .ask, .debug, .autoReview, .yolo]
         case .pi:
