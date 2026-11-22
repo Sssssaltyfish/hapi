@@ -182,7 +182,7 @@ export function resolvePreferredLaunchSettings(
             ? preferredPermissionMode
             : legacyYoloBridgeMode && availablePermissionModes.includes(legacyYoloBridgeMode)
                 ? legacyYoloBridgeMode
-                : 'default'
+                : availablePermissionModes[0]
         : undefined
 
     return {

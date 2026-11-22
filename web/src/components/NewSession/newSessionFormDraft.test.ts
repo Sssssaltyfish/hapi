@@ -166,6 +166,19 @@ describe('newSessionFormDraft', () => {
         expect(loaded.nativePermissionMode).toBe('default')
     })
 
+    it('restores the previous AGY toggle without overriding an explicit mode', () => {
+        for (const [stored, yoloMode, expected] of [
+            ['default', false, 'request-review'],
+            ['default', true, 'always-proceed'],
+            ['auto', true, 'auto']
+        ] as const) {
+            sessionStorage.setItem('hapi:new-session-form-draft', JSON.stringify({
+                agent: 'agy', model: 'auto', nativePermissionMode: stored, yoloMode
+            }))
+            expect(loadNewSessionFormDraft()?.nativePermissionMode).toBe(expected)
+        }
+    })
+
     it('does not bridge a legacy yoloMode for opencode', () => {
         sessionStorage.setItem('hapi:new-session-form-draft', JSON.stringify({
             agent: 'opencode',

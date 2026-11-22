@@ -31,7 +31,7 @@ const MAX_UNACCEPTED_RETRIES = 3;
  * Per-turn spawn args for agy's headless print mode:
  *
  *   agy -p <msg> --conversation <uuid> --output-format stream-json \
- *       --model <slug> --mode accept-edits|plan --effort <level> \
+ *       --model <slug> --mode auto|accept-edits|plan --effort <level> \
  *       --print-timeout 30m [--dangerously-skip-permissions]
  *
  * This adapter uses one spawn per user turn with `--conversation` resume.
@@ -56,8 +56,9 @@ export function buildAgyHeadlessArgs(opts: {
     if (opts.model) {
         args.push('--model', opts.model);
     }
-    if (opts.mode) {
-        args.push('--mode', opts.mode);
+    const agentMode = opts.permissionMode === 'auto' ? 'auto' : opts.mode;
+    if (agentMode) {
+        args.push('--mode', agentMode);
     }
     if (opts.effort) {
         args.push('--effort', opts.effort);

@@ -60,9 +60,13 @@ describe('PermissionField', () => {
         expect(screen.getByText(/applies native Yolo mode/i)).toBeInTheDocument()
     })
 
-    it('maps agy YOLO to its native always-proceed mode', () => {
-        renderField({ agent: 'agy' })
-        expect(screen.getByText(/applies native Always Proceed mode/i)).toBeInTheDocument()
+    it('offers AGY auto review alongside the configured default and always-proceed', () => {
+        const onChange = vi.fn()
+        renderField({ agent: 'agy', nativeValue: 'request-review', onNativeChange: onChange })
+        expect(screen.getByRole('combobox')).toHaveDisplayValue('AGY Default')
+        expect(screen.getByRole('option', { name: 'Always Proceed' })).toBeInTheDocument()
+        fireEvent.change(screen.getByRole('combobox'), { target: { value: 'auto' } })
+        expect(onChange).toHaveBeenCalledWith('auto')
     })
 
     it('reports Pi permission as managed instead of offering a silent YOLO toggle', () => {

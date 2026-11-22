@@ -19,7 +19,7 @@ export const CREATABLE_AGENT_FLAVORS: readonly AgentFlavor[] = AGENT_FLAVORS.fil
     (flavor) => flavor !== 'gemini'
 )
 
-export const AGY_PERMISSION_MODES = ['request-review', 'always-proceed'] as const
+export const AGY_PERMISSION_MODES = ['request-review', 'auto', 'always-proceed'] as const
 export type AgyPermissionMode = typeof AGY_PERMISSION_MODES[number]
 
 export const CLAUDE_PERMISSION_MODES = ['default', 'acceptEdits', 'auto', 'bypassPermissions', 'plan'] as const
@@ -85,7 +85,7 @@ export const PERMISSION_MODE_LABELS: Record<PermissionMode, string> = {
     'read-only': 'Read Only',
     'safe-yolo': 'Safe Yolo',
     yolo: 'Yolo',
-    'request-review': 'Request Review',
+    'request-review': 'AGY Default',
     'always-proceed': 'Always Proceed'
 }
 

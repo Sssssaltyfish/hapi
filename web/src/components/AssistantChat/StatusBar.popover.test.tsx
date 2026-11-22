@@ -152,7 +152,7 @@ describe('StatusBar context occupancy', () => {
 
         expect(screen.getByText('high').className.split(' ')).toContain('sm:hidden')
         expect(screen.getByText('reasoning high')).toBeInTheDocument()
-        expect(screen.getByText(agentFlavor === 'agy' ? 'Request Review' : 'Default')).toBeInTheDocument()
+        expect(screen.getByText(agentFlavor === 'agy' ? 'AGY Default' : 'Default')).toBeInTheDocument()
     })
 
     it('shows the running DSH effort and approval labels without translating opaque values', () => {

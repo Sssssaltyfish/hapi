@@ -111,10 +111,11 @@ export function loadNewSessionFormDraft(): NewSessionFormDraft | null {
                 const yoloBridgeMode = LEGACY_YOLO_BRIDGE_AGENTS.includes(restoredAgent)
                     ? resolveHapiYoloPermissionMode(restoredAgent)
                     : null
-                if (agentPreserved && parsedMode === undefined && parsed.yoloMode && yoloBridgeMode && modes.includes(yoloBridgeMode)) {
+                const legacyToggle = parsedMode === undefined || (restoredAgent === 'agy' && parsedMode === 'default')
+                if (agentPreserved && legacyToggle && parsed.yoloMode && yoloBridgeMode && modes.includes(yoloBridgeMode)) {
                     return yoloBridgeMode
                 }
-                return 'default'
+                return modes[0] ?? 'default'
             })(),
             grokPermissionMode: agentPreserved
                 && GROK_PERMISSION_MODES.includes(parsed.grokPermissionMode as GrokPermissionMode)

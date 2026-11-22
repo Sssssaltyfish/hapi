@@ -32,7 +32,7 @@ enum class PermissionMode(
     ReadOnly("read-only", "Read Only", PermissionModeTone.Warning),
     SafeYolo("safe-yolo", "Safe Yolo", PermissionModeTone.Warning),
     Yolo("yolo", "Yolo", PermissionModeTone.Danger),
-    RequestReview("request-review", "Request Review", PermissionModeTone.Neutral),
+    RequestReview("request-review", "AGY Default", PermissionModeTone.Neutral),
     AlwaysProceed("always-proceed", "Always Proceed", PermissionModeTone.Danger),
     ;
 
@@ -46,7 +46,7 @@ enum class PermissionMode(
 
 object PermissionModes {
     /** `AGY_PERMISSION_MODES`. */
-    val AGY = listOf(PermissionMode.RequestReview, PermissionMode.AlwaysProceed)
+    val AGY = listOf(PermissionMode.RequestReview, PermissionMode.Auto, PermissionMode.AlwaysProceed)
 
     /** `CLAUDE_PERMISSION_MODES`. */
     val CLAUDE = listOf(
