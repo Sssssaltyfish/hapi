@@ -105,7 +105,6 @@ describe('buildAgyHeadlessArgs', () => {
         expect(args).toEqual([
             '-p', 'hello',
             '--output-format', 'stream-json',
-            '--print-timeout', '30m',
         ]);
     });
 
@@ -131,7 +130,7 @@ describe('buildAgyHeadlessArgs', () => {
 
     it('selects AGY auto review without skipping permissions', () => {
         expect(buildAgyHeadlessArgs({ prompt: 'hi', permissionMode: 'auto' })).toEqual([
-            '-p', 'hi', '--output-format', 'stream-json', '--mode', 'auto', '--print-timeout', '30m',
+            '-p', 'hi', '--output-format', 'stream-json', '--mode', 'auto',
         ]);
     });
 });

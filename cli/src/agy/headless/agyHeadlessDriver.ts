@@ -20,8 +20,6 @@ import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
 import { AgySteering } from './agySteering';
 import { hasQueuedSkill } from '@/utils/queuedSkillReference';
 
-const AGY_PRINT_TIMEOUT = '30m';
-
 // Bound on consecutive turns agy fails to accept (spawn error, crash, exit
 // before any transcript output). Beyond this the session ends with the messages
 // still queued rather than spinning forever.
@@ -32,7 +30,7 @@ const MAX_UNACCEPTED_RETRIES = 3;
  *
  *   agy -p <msg> --conversation <uuid> --output-format stream-json \
  *       --model <slug> --mode auto|accept-edits|plan --effort <level> \
- *       --print-timeout 30m [--dangerously-skip-permissions]
+ *       [--dangerously-skip-permissions]
  *
  * This adapter uses one spawn per user turn with `--conversation` resume.
  * AGY also documents persistent stream-json input; that transport does not
@@ -64,7 +62,6 @@ export function buildAgyHeadlessArgs(opts: {
         args.push('--effort', opts.effort);
     }
     if (opts.hookDirectory) args.push('--add-dir', opts.hookDirectory);
-    args.push('--print-timeout', AGY_PRINT_TIMEOUT);
     if (opts.permissionMode === 'always-proceed') {
         args.push('--dangerously-skip-permissions');
     }
