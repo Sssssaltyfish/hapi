@@ -10,6 +10,7 @@ export type AuthSource =
     | { type: 'telegram'; initData: string }
     | { type: 'accessToken'; token: string }
     | { type: 'passkey'; session: string }
+    | { type: 'sharedPasskey'; token: string }
 
 function decodeJwtExpMs(token: string): number | null {
     const parts = token.split('.')
@@ -32,7 +33,7 @@ function decodeJwtExpMs(token: string): number | null {
 }
 
 function getAuthPayload(
-    source: AuthSource
+    source: Exclude<AuthSource, { type: 'sharedPasskey' }>
 ): { initData: string } | { accessToken: string } | { passkeySession: string } {
     if (source.type === 'telegram') {
         return { initData: source.initData }
@@ -66,6 +67,25 @@ function getTransientRetryDelayMs(attempt: number, hasToken: boolean): number {
         return Math.min(15_000, 5_000 * (2 ** Math.min(attempt - 1, 2)))
     }
     return Math.min(15_000, 3_000 * (2 ** Math.min(attempt - 1, 3)))
+}
+
+async function refreshSharedPasskey(
+    baseUrl: string,
+    token: string,
+    signal: AbortSignal,
+): Promise<AuthResponse> {
+    const response = await fetch(`${baseUrl}/api/passkey/session`, {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: { Authorization: `Bearer ${token}` },
+        signal,
+    })
+    if (!response.ok) {
+        throw new ApiError(response.status === 401
+            ? '登录已过期或已撤销，请重新使用 Passkey 登录。'
+            : '认证服务暂时不可用，请稍后重试。', response.status)
+    }
+    return response.json() as Promise<AuthResponse>
 }
 
 const ACCESS_TOKEN_PREFIX = 'hapi_access_token::'
@@ -163,8 +183,9 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
             let timedOut = false
             const timeout = setTimeout(() => { timedOut = true; controller.abort() }, AUTH_REQUEST_TIMEOUT_MS)
             try {
-                const client = new ApiClient('', { baseUrl })
-                const auth = await client.authenticate(getAuthPayload(currentSource), { signal: controller.signal })
+                const auth = currentSource.type === 'sharedPasskey'
+                    ? await refreshSharedPasskey(baseUrl, currentToken ?? currentSource.token, controller.signal)
+                    : await new ApiClient('', { baseUrl }).authenticate(getAuthPayload(currentSource), { signal: controller.signal })
                 if (controller.signal.aborted) throw controller.signal.reason
                 if (authEpochRef.current !== epoch) {
                     return null
@@ -387,7 +408,8 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
             if (!expMs) {
                 return
             }
-            delayMs = Math.max(0, expMs - 60_000 - Date.now())
+            // A shared session can renew to the same fixed expiry.
+            delayMs = Math.max(authSource.type === 'sharedPasskey' ? 15_000 : 0, expMs - 60_000 - Date.now())
         }
 
         const timeout = setTimeout(() => {

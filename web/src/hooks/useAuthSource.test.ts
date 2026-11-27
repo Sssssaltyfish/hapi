@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, renderHook } from '@testing-library/react'
-import { useAuthSource } from './useAuthSource'
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { useAuthSource, useHubAuthSource } from './useAuthSource'
 
 const BASE = 'https://hub.example.com'
 const TOKEN_KEY = `hapi_access_token::${BASE}`
@@ -76,4 +76,32 @@ describe('useAuthSource passkey sessions', () => {
             else Reflect.deleteProperty(window, 'Telegram')
         }
     })
+})
+
+it('selects the hub authority before restoring a local credential or retaining a session across hubs', async () => {
+    const other = 'https://upstream.example'
+    localStorage.setItem(TOKEN_KEY, 'old-machine-token')
+    localStorage.setItem(`hapi_passkey_session::${other}`, 'upstream-session')
+    let finishDiscovery: ((value: Response) => void) | undefined
+    const fetcher = vi.fn(async (url: string) => {
+        if (url === `${BASE}/api/passkey/config`) return Response.json({ enabled: true, sharedSession: true })
+        if (url === `${BASE}/api/passkey/session`) return Response.json({
+            token: 'issuer-session', user: { id: 1 }, expiresAt: Date.now() + 60_000,
+        })
+        return await new Promise<Response>(resolve => { finishDiscovery = resolve })
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const { result, rerender, unmount } = renderHook(({ hub }) => useHubAuthSource(hub), { initialProps: { hub: BASE } })
+    try {
+        expect(result.current.authSource).toBeNull()
+        await waitFor(() => expect(result.current.authSource).toEqual({ type: 'sharedPasskey', token: 'issuer-session' }))
+        rerender({ hub: other })
+        expect(result.current.authSource).toBeNull()
+        await act(async () => finishDiscovery?.(new Response(null, { status: 401 })))
+        await waitFor(() => expect(result.current.authSource).toEqual({ type: 'passkey', session: 'upstream-session' }))
+    } finally {
+        unmount()
+        localStorage.clear()
+        vi.unstubAllGlobals()
+    }
 })

@@ -9,7 +9,7 @@ import { initializeThemeLibrary } from '@/hooks/themeLibrary'
 import { useAuth } from '@/hooks/useAuth'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
 import { authConnectionMessage } from '@/lib/authConnection'
-import { useAuthSource } from '@/hooks/useAuthSource'
+import { useHubAuthSource } from '@/hooks/useAuthSource'
 import { useServerUrl } from '@/hooks/useServerUrl'
 import { useSSE } from '@/hooks/useSSE'
 import { useDelayedFlag } from '@/hooks/useDelayedFlag'
@@ -77,7 +77,7 @@ export function App() {
 function AppInner() {
     const { t } = useTranslation()
     const { serverUrl, baseUrl, setServerUrl, clearServerUrl } = useServerUrl()
-    const { authSource, isLoading: isAuthSourceLoading, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
+    const { authSource, isLoading: isAuthSourceLoading, setAccessToken, setPasskeySession, clearAuth, sharedPasskey } = useHubAuthSource(baseUrl, !REQUIRE_SERVER_URL || Boolean(serverUrl))
     const { token, api, isLoading: isAuthLoading, error: authError, needsBinding, connectionError, retryConnection, cancelRecovery, bind, handleSseClosed } = useAuth(authSource, baseUrl)
     const isOnline = useOnlineStatus()
     const connectionMessage = connectionError ? authConnectionMessage(connectionError, isOnline) : null
@@ -502,6 +502,11 @@ function AppInner() {
     })
 
     // Loading auth source
+    const hubProps = { baseUrl, serverUrl, setServerUrl, clearServerUrl, requireServerUrl: REQUIRE_SERVER_URL }
+    if (sharedPasskey.error) {
+        return withPwaBanner(<LoginPrompt {...hubProps} mode="reconnect" error={sharedPasskey.error}
+            onReconnect={sharedPasskey.retry} allowHubSelectionDuringRecovery />)
+    }
     if (isAuthSourceLoading) {
         return withPwaBanner(
             <div className="h-full flex items-center justify-center p-4">
@@ -510,20 +515,15 @@ function AppInner() {
         )
     }
 
-    // No auth source (browser environment, not logged in)
-    if (!authSource) {
-        return withPwaBanner(
-            <LoginPrompt
-                onLogin={setAccessToken}
-                onPasskeyLogin={setPasskeySession}
-                baseUrl={baseUrl}
-                serverUrl={serverUrl}
-                setServerUrl={setServerUrl}
-                clearServerUrl={clearServerUrl}
-                requireServerUrl={REQUIRE_SERVER_URL}
-            />,
-        )
-    }
+    const loginPrompt = (error?: string | null) => withPwaBanner(
+        <LoginPrompt {...hubProps}
+            onLogin={setAccessToken}
+            onPasskeyLogin={setPasskeySession}
+            onSharedPasskeyLogin={sharedPasskey.enabled ? sharedPasskey.login : undefined}
+            error={error}
+        />
+    )
+    if (!authSource) return loginPrompt()
 
     if (needsBinding) {
         return withPwaBanner(
@@ -545,7 +545,8 @@ function AppInner() {
             <LoginPrompt
                 mode="reconnect"
                 onReconnect={retryConnection}
-                onChooseHub={authSource.type === 'telegram' || isTelegramApp() ? undefined : abandonRecovery}
+                onChooseHub={sharedPasskey.enabled || authSource.type === 'telegram' || isTelegramApp() ? undefined : abandonRecovery}
+                allowHubSelectionDuringRecovery={sharedPasskey.enabled === true}
                 error={connectionMessage}
                 baseUrl={baseUrl}
                 serverUrl={serverUrl}
@@ -568,19 +569,8 @@ function AppInner() {
     // Auth error
     if (authError || !token || !api) {
         // If using an access token or passkey and auth failed, show login again
-        if (authSource.type === 'accessToken' || authSource.type === 'passkey') {
-            return withPwaBanner(
-                <LoginPrompt
-                    onLogin={setAccessToken}
-                    onPasskeyLogin={setPasskeySession}
-                    baseUrl={baseUrl}
-                    serverUrl={serverUrl}
-                    setServerUrl={setServerUrl}
-                    clearServerUrl={clearServerUrl}
-                    requireServerUrl={REQUIRE_SERVER_URL}
-                    error={authError ?? t('login.error.authFailed')}
-                />,
-            )
+        if (authSource.type !== 'telegram') {
+            return loginPrompt(authError ?? t('login.error.authFailed'))
         }
 
         // Telegram auth failed
@@ -598,7 +588,12 @@ function AppInner() {
     }
 
     return (
-        <AppContextProvider value={{ api, token, baseUrl, titleSuggestionAvailable }}>
+        <AppContextProvider value={{ api, token, baseUrl, titleSuggestionAvailable,
+            onSharedPasskeyLogout: sharedPasskey.enabled ? async () => {
+                await sharedPasskey.logout()
+                queryClient.clear()
+            } : undefined,
+        }}>
             <VoiceProvider>
                 <SyncingBanner isSyncing={revealSyncing} />
                 <ReconnectingBanner

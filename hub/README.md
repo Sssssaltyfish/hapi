@@ -24,6 +24,23 @@ See `src/configuration.ts` for all options.
 - `TELEGRAM_BOT_TOKEN` - Token from @BotFather.
 - `HAPI_PUBLIC_URL` - Canonical public HTTPS origin for shared Passkeys and Telegram Mini App access. Also used to derive default CORS origins for the web app.
 
+### Optional shared passkey authority
+
+By default the Hub uses the HAPI passkey registration and login routes described
+below. Deployments using Seia can set `HAPI_EXTERNAL_AUTH_URL` to the verifier
+origin and `HAPI_EXTERNAL_AUTH_ORIGIN` to the public HTTPS login origin. Set
+`HAPI_EXTERNAL_AUTH_SUBJECT` to the account identifier and
+`HAPI_EXTERNAL_AUTH_TOKEN` to the verifier service credential.
+`HAPI_EXTERNAL_AUTH_NAMESPACE` selects the Hub namespace and defaults to
+`default`. In this mode the login prompt authenticates against the deployment's
+relying party. The Hub renews its API token through the shared session and
+checks that the issuer still accepts it.
+
+For deployments using the existing local passkey store, `HAPI_PASSKEY_ORIGIN`
+selects its HTTPS origin. The Termix adapter contract test can run against the
+deployment's adapter by setting `HAPI_TEST_TERMIX_ADAPTER` to the module path
+and running `bun test hub/src/passkeys/shared.test.ts` from the repository root.
+
 ### Optional (Voice)
 
 Dictation and voice-assistant provider keys can also be added from **Settings → Voice** (stored in `settings.json` under `providerCredentials`; env vars still win when set at process start).

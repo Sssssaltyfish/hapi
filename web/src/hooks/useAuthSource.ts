@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getTelegramWebApp, isTelegramEnvironment } from './useTelegram'
+import { useSharedPasskeyProvider } from './usePasskeyGate'
 import type { AuthSource } from './useAuth'
 
 const ACCESS_TOKEN_PREFIX = 'hapi_access_token::'
@@ -60,7 +61,7 @@ function clearStoredAccessToken(key: string): void {
     }
 }
 
-export function useAuthSource(baseUrl: string): {
+export function useAuthSource(baseUrl: string, enabled = true): {
     authSource: AuthSource | null
     isLoading: boolean
     isTelegram: boolean
@@ -82,6 +83,8 @@ export function useAuthSource(baseUrl: string): {
         setAuthSource(null)
         setIsTelegram(false)
         setIsLoading(true)
+
+        if (!enabled) return
 
         const telegramInitData = ignoreLaunchCredentialsRef.current ? null : getTelegramInitData()
 
@@ -150,7 +153,7 @@ export function useAuthSource(baseUrl: string): {
         return () => {
             clearInterval(interval)
         }
-    }, [accessTokenKey, passkeySessionKey])
+    }, [accessTokenKey, passkeySessionKey, enabled])
 
     const setAccessToken = useCallback((token: string) => {
         storeAccessToken(accessTokenKey, token)
@@ -182,5 +185,23 @@ export function useAuthSource(baseUrl: string): {
         setAccessToken,
         setPasskeySession,
         clearAuth
+    }
+}
+
+/** Select the credential source advertised by this hub before restoring a browser credential. */
+export function useHubAuthSource(baseUrl: string, discoverProvider = true) {
+    const sharedPasskey = useSharedPasskeyProvider(baseUrl, discoverProvider)
+    const standard = useAuthSource(baseUrl, sharedPasskey.enabled === false)
+    const authSource = useMemo<AuthSource | null>(() => {
+        if (sharedPasskey.enabled === null) return null
+        if (!sharedPasskey.enabled) return standard.authSource
+        return sharedPasskey.session ? { type: 'sharedPasskey', token: sharedPasskey.session.token } : null
+    }, [standard.authSource, sharedPasskey.enabled, sharedPasskey.session])
+
+    return {
+        ...standard,
+        authSource,
+        isLoading: sharedPasskey.enabled === null || (!sharedPasskey.enabled && standard.isLoading),
+        sharedPasskey,
     }
 }
