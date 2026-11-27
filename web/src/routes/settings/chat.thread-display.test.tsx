@@ -25,18 +25,19 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-function shell() {
+const agent = (id: string, seq: number, data: unknown): DecryptedMessage => ({ id, seq, localId: id, createdAt: seq * 1000,
+    content: { role: 'agent', content: { type: 'codex', data } } })
+
+function shell(agyMessages?: DecryptedMessage[]) {
     const api = {
         getConversationCacheScope: () => ({ key: 'settings-thread-test' }),
         getHubSettings: async () => ({ sessionSummaryContract: false, sessionSummaryInChat: false }),
         fetchTranscriptionProviders: async () => [],
         getMachines: async () => ({ machines: [] }),
     } as unknown as ApiClient
-    const session = { id: 'settings-thread', active: true, thinking: false, activeTurnStartedAt: null,
-        metadata: { flavor: 'codex', path: '/repo', host: 'test' } } as Session
-    const agent = (id: string, seq: number, data: unknown): DecryptedMessage => ({ id, seq, localId: id, createdAt: seq * 1000,
-        content: { role: 'agent', content: { type: 'codex', data } } })
-    const messages: DecryptedMessage[] = [
+    const session = { id: 'settings-thread', active: true, thinking: Boolean(agyMessages), activeTurnStartedAt: agyMessages ? 1000 : null,
+        metadata: { flavor: agyMessages ? 'agy' : 'codex', path: '/repo', host: 'test' } } as Session
+    const messages: DecryptedMessage[] = agyMessages ?? [
         { id: 'user', seq: 1, localId: 'user', createdAt: 1000, content: { role: 'user', content: { type: 'text', text: 'run the command' } } },
         agent('call', 2, { type: 'tool-call', callId: 'command', name: 'CodexBash', input: { command: 'printf display-regression' } }),
         agent('result', 3, { type: 'tool-call-result', callId: 'command', output: 'actual-command-output' }),
@@ -58,6 +59,21 @@ function shell() {
 }
 
 describe('Chat settings through the actual session and thread tool cards', () => {
+    it('marks only the live runner thought, then clears it on an identical settled snapshot', async () => {
+        const thought = (id: string, seq: number, live = false) => agent(id, seq,
+            { type: 'reasoning', id, message: id, ...(live && { live }) })
+        const messages = [thought('old-start', 1), thought('old-end', 2, true),
+            agent('text', 3, { type: 'message', message: 'next step' }),
+            thought('new-start', 4), thought('new-end', 5, true)]
+        const view = render(shell(messages))
+        const headers = () => view.container.querySelectorAll('[data-hapi-scroll-anchors] button[aria-expanded]')
+        await waitFor(() => expect(headers()).toHaveLength(2))
+        expect(headers()[0]).not.toHaveAccessibleName(/Running|old-end/i)
+        expect(headers()[1]).toHaveAccessibleName(/Running.*new-end/i)
+        view.rerender(shell([...messages.slice(0, -1), thought('new-end', 5)]))
+        await waitFor(() => expect(headers()[1]).not.toHaveAccessibleName(/Running|new-end/i))
+    })
+
     it('updates visible tool cards from chat settings and restores the selected detail and grouping', async () => {
         localStorage.setItem('hapi-tool-card-display-mode', 'detailed')
         const view = render(shell())

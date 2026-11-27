@@ -35,6 +35,7 @@ import { getAssistantResponseGroups, hasUnambiguousResponseOwner, responseBlockK
 import { useUnseenBlockCount } from '@/hooks/useUnseenBlockCount'
 import { useToolGroupCollapse } from '@/hooks/useToolGroupCollapse'
 import { showInInvocationQueue } from '@/lib/messages'
+import { getLiveReasoningStreamId } from '@hapi/protocol/messages'
 import { sendVoiceMessage } from '@/lib/dictationSend'
 import { inactiveSessionBannerKey, inactiveSessionCanResume } from '@/lib/sessionResume'
 import {
@@ -1920,6 +1921,19 @@ function SessionChatInner(props: SessionChatProps) {
         () => reconcileChatBlocks(reduced.blocks, blocksByIdRef.current),
         [reduced.blocks]
     )
+    const hasNewerMessages = props.hasNewerMessages ?? hasNewerMessagesOutsideWindow(props.session.id)
+    const tailBlock = reconciled.blocks.at(-1)
+    const liveRunnerReasoningId = useMemo(() => {
+        if (!props.session.active || !props.session.thinking || props.isCatchingUpFromCache
+            || props.hasMoreNewerMessages || hasNewerMessages || tailBlock?.kind !== 'agent-reasoning') return null
+        // Group boundaries and virtualized rows can end on an older thought.
+        // Only the latest snapshot of the canonical tail can still be streaming.
+        const sourceId = tailBlock.sourceMessageIds?.at(-1)
+        const source = visibleMessages.findLast(message => message.id === sourceId)
+        if (!source || source.createdAt < (props.session.activeTurnStartedAt ?? 0)) return null
+        return getLiveReasoningStreamId(source.content)
+    }, [props.session.active, props.session.thinking, props.session.activeTurnStartedAt, props.isCatchingUpFromCache,
+        props.hasMoreNewerMessages, hasNewerMessages, tailBlock, visibleMessages])
     const sessionStatus = useMemo(
         () => buildSessionStatusData({
             goal: runnerControls.goalControlsAvailable ? null : reduced.latestGoal,
@@ -2611,6 +2625,7 @@ function SessionChatInner(props: SessionChatProps) {
                         key={`thread-${props.session.id}`}
                         api={props.api}
                         session={props.session}
+                        liveRunnerReasoningId={liveRunnerReasoningId}
                         serviceTier={effectiveCodexServiceTier}
                         sessionId={props.session.id}
                         metadata={props.session.metadata}
@@ -2637,7 +2652,7 @@ function SessionChatInner(props: SessionChatProps) {
                         hasMoreMessages={props.hasMoreMessages}
                         hasMoreNewerMessages={props.hasMoreNewerMessages}
                         onLoadContextNewer={props.onLoadContextNewer}
-                        hasNewerMessages={props.hasNewerMessages ?? hasNewerMessagesOutsideWindow(props.session.id)}
+                        hasNewerMessages={hasNewerMessages}
                         isLoadingMoreMessages={props.isLoadingMoreMessages}
                         onLoadMore={props.onLoadMore}
                         onLoadNewer={props.onLoadNewer}

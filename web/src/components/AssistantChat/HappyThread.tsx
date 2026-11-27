@@ -688,6 +688,7 @@ export function ConversationOutlinePanel(props: {
 export function HappyThread(props: {
     api: ApiClient
     session: Session
+    liveRunnerReasoningId?: string | null
     serviceTier?: string | null
     sessionId: string
     metadata: SessionMetadataSummary | null
@@ -3053,6 +3054,7 @@ export function HappyThread(props: {
             api: props.api,
             sessionId: props.sessionId,
             metadata: props.metadata,
+            liveRunnerReasoningId: props.liveRunnerReasoningId,
             terminalToolDisplayMode,
             showSessionSummaryInChat,
             inputTranslationEnabled: inputTranslation.enabled,
