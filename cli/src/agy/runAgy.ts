@@ -6,6 +6,7 @@ import { hashObject } from '@/utils/deterministicJson';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import type { AgentState } from '@/api/types';
 import type { AgyMode, PermissionMode } from './types';
+import type { AgySession } from './session';
 import { bootstrapExistingSession, bootstrapSession } from '@/agent/sessionFactory';
 import { registerLocalHandoffHandler } from '@/agent/localHandoff';
 import { createModeChangeHandler, createRunnerLifecycle } from '@/agent/runnerLifecycle';
@@ -75,7 +76,7 @@ export async function runAgy(opts: {
     let sessionModel: SessionModel = initialModel;
     let sessionEffort: SessionEffort = opts.effort ?? null;
 
-    const sessionWrapperRef: { current: any | null } = { current: null };
+    const sessionWrapperRef: { current: AgySession | null } = { current: null };
 
     const lifecycle = createRunnerLifecycle({
         session,
@@ -169,6 +170,11 @@ export async function runAgy(opts: {
                 return;
             }
             messageQueue.push(formattedText, mode, localId);
+            if (message.meta?.deliveryMode === 'steer' && localId) {
+                void sessionWrapperRef.current?.steerQueuedMessage?.(localId).catch((error) => {
+                    logger.warn('[agy] Failed to steer incoming message', error);
+                });
+            }
         });
 
         await agyLoop({

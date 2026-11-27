@@ -1227,7 +1227,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                             // the client's own `session/prompt`, so waiting for
                             // an echo or first output leaves the message stuck
                             // in `Queued` while the model is thinking.
-                            if (!turn.aborted) turn.acknowledge();
+                            if (!turn.aborted) {
+                                session.steerQueuedMessage = (localId) => this.handleSteer({ localId });
+                                turn.acknowledge();
+                            }
                         },
                         onAnswered: () => {
                             turn.answeredAt = Date.now();
@@ -1276,6 +1279,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 else steer.hold();
             }
             turn.answerMain();
+            session.steerQueuedMessage = undefined;
             if (this.turn === turn) this.turn = null;
             session.client.updateAgentState((state) => ({ ...state, steeringActive: false }));
             this.turnPermissionMode = undefined;
@@ -2075,6 +2079,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
         if (turn) {
             turn.aborted = true;
+            this.session.steerQueuedMessage = undefined;
             this.session.client.updateAgentState((state) => ({ ...state, steeringActive: false }));
         }
         if ((turn || wakeupAbort) && this.usesLiveWakeupRendering()) this.discardingStoppedStarts = true;

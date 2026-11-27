@@ -18,6 +18,7 @@ type LocalLaunchFailure = {
 export class AgySession extends AgentSessionBase<AgyMode> {
     readonly startedBy: 'runner' | 'terminal';
     localLaunchFailure: LocalLaunchFailure | null = null;
+    steerQueuedMessage?: (localId: string) => Promise<{ steered: boolean; error?: string }>;
 
     constructor(opts: {
         api: ApiClient;
