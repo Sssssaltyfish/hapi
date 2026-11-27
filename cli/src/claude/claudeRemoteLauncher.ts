@@ -308,6 +308,10 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         let ongoingToolCalls = new Map<string, { parentToolCallId: string | null }>();
 
         function onMessage(message: SDKMessage) {
+            if (message.type === 'system' && message.subtype === 'init' && Array.isArray(message.tools)) {
+                const tools = message.tools.filter((tool): tool is string => typeof tool === 'string');
+                session.client.updateMetadata(metadata => ({ ...metadata, tools }));
+            }
             formatClaudeMessageForInk(message, messageBuffer);
             permissionHandler.onMessage(message);
 
