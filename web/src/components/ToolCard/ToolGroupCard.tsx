@@ -195,7 +195,6 @@ function CodexExplorationRows(props: {
 export function ToolGroupCard(props: {
     block: ToolGroupBlock
     metadata: SessionMetadataSummary | null
-    streaming?: boolean
 }) {
     const { t } = useTranslation()
     const ctx = useHappyChatContext()
@@ -234,9 +233,9 @@ export function ToolGroupCard(props: {
     const latestReasoning = entries.findLast(entry => entry.kind === 'agent-reasoning')
     const reasoningActive = latestReasoning !== undefined && (isNativeCodexReasoning(latestReasoning)
         ? isActiveNativeCodexReasoning(latestReasoning)
-        : props.streaming === true && entries.at(-1) === latestReasoning)
+        : ctx.liveRunnerReasoningId === latestReasoning.id)
     const running = runningTool || reasoningActive
-    const reasoningPreview = running ? latestReasoning?.text : undefined
+    const reasoningPreview = reasoningActive ? latestReasoning.text : undefined
     const primaryTitle = toolCount > 0 ? formatGroupedHeaderTitle(props.block, t)
         : t(latestReasoning ? 'toolGroup.workProcess' : 'toolGroup.agentActivity')
     const minimalState = props.block.summary.errorCount > 0 ? 'error'
