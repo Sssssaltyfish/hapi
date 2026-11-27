@@ -30,6 +30,7 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi:newSession:launchSettings:v1',
     'hapi:newSession:execution',
     'hapi:materialize-selection',
+    'hapi.visualization-state.v1',
     'hapi-share-transfers',
     'hapi:composer-drafts',
     'hapi:ask-user-question-drafts',
@@ -64,7 +65,9 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi.sessionReadState.changed',
     'hapi:codex-imported-sessions-updated',
     'hapi-long-paste-attachment-changed',
-    // Reference protocol tags, not preferences.
+    // Visualization channel names and reference protocol tags, not preferences.
+    'hapi-visualize',
+    'hapi-visualization',
     'hapi-file',
 ])
 

@@ -172,21 +172,21 @@ export const NotifySummaryText: TextMessagePartComponent = (props) => {
     if (!showInChat) {
         const stripped = stripNotifySummaryFooter(text)
         if (!stripped) return null
-        if (stripped === text) return withSearchSourceMarker(searchSource, <MarkdownText smooth={smooth} inlineMedia />)
-        return withSearchSourceMarker(searchSource, <MarkdownRenderer content={stripped} inlineMedia />)
+        if (stripped === text) return withSearchSourceMarker(searchSource, <MarkdownText smooth={smooth} inlineMedia inlineVisualizations />)
+        return withSearchSourceMarker(searchSource, <MarkdownRenderer content={stripped} inlineMedia inlineVisualizations />)
     }
 
     if (status.type !== 'complete' && !(status.type === 'running' && completedTextRef.current === text)) {
-        return withSearchSourceMarker(searchSource, <MarkdownText smooth={smooth} inlineMedia />)
+        return withSearchSourceMarker(searchSource, <MarkdownText smooth={smooth} inlineMedia inlineVisualizations />)
     }
 
     const display = splitNotifySummary(text)
     if (!display) {
         // No summary to show, but a near-miss footer still has to be hidden.
         const stripped = stripNotifySummaryFooter(text)
-        if (stripped === text) return withSearchSourceMarker(searchSource, <MarkdownText smooth={smooth} inlineMedia />)
+        if (stripped === text) return withSearchSourceMarker(searchSource, <MarkdownText smooth={smooth} inlineMedia inlineVisualizations />)
         if (!stripped) return null
-        return withSearchSourceMarker(searchSource, <MarkdownRenderer content={stripped} inlineMedia />)
+        return withSearchSourceMarker(searchSource, <MarkdownRenderer content={stripped} inlineMedia inlineVisualizations />)
     }
 
     const hasDisplayableSummary = Boolean(
@@ -196,12 +196,12 @@ export const NotifySummaryText: TextMessagePartComponent = (props) => {
     )
     if (!hasDisplayableSummary) {
         if (!display.visibleText) return null
-        return withSearchSourceMarker(searchSource, <MarkdownRenderer content={display.visibleText} inlineMedia />)
+        return withSearchSourceMarker(searchSource, <MarkdownRenderer content={display.visibleText} inlineMedia inlineVisualizations />)
     }
 
     return withSearchSourceMarker(searchSource, (
         <>
-            {display.visibleText ? <MarkdownRenderer content={display.visibleText} inlineMedia /> : null}
+            {display.visibleText ? <MarkdownRenderer content={display.visibleText} inlineMedia inlineVisualizations /> : null}
             <NotifySummaryFooter summary={display.summary} />
         </>
     ))

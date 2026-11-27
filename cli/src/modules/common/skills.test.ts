@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { ensureBundledSkills } from '@/runtime/bundledSkills'
 import { listSkills, MAX_SKILL_FILE_BYTES, resolveSkill } from './skills'
+
+vi.mock('@/runtime/bundledSkills', () => ({ ensureBundledSkills: vi.fn() }))
 
 async function writeSkill(skillDir: string, name: string, description: string): Promise<void> {
     await mkdir(skillDir, { recursive: true })
@@ -31,6 +34,7 @@ describe('listSkills', () => {
         delete process.env.CLAUDE_CONFIG_DIR
         delete process.env.CODEX_HOME
         delete process.env.DSH_HOME
+        vi.mocked(ensureBundledSkills).mockResolvedValue(join(sandboxDir, 'bundled-skills'))
         await mkdir(homeDir, { recursive: true })
     })
 
@@ -65,6 +69,25 @@ describe('listSkills', () => {
 
     it('returns empty list when skills directories are missing', async () => {
         await expect(listSkills()).resolves.toEqual([])
+    })
+
+    it('lists the same bundled skill across providers and lets user and project skills override it', async () => {
+        const bundled = await vi.importActual<typeof import('@/runtime/bundledSkills')>('@/runtime/bundledSkills')
+        vi.mocked(ensureBundledSkills).mockImplementation(bundled.ensureBundledSkills)
+        const work = join(sandboxDir, 'project')
+        const name = 'hapi-visualize'
+        await mkdir(work)
+
+        for (const flavor of ['agy', 'claude', 'codex', 'copilot', 'cursor', 'dsh', 'grok', 'kimi', 'opencode', 'pi']) {
+            expect((await listSkills(work, { flavor })).map((skill) => skill.name)).toContain(name)
+        }
+        expect((await resolveSkill(name, work))?.body).toContain('# HAPI Visualize')
+
+        await writeSkill(join(homeDir, '.agents', 'skills', name), name, 'User skill')
+        expect((await resolveSkill(name, work))?.description).toBe('User skill')
+        await writeSkill(join(work, '.claude', 'skills', name), name, 'Project skill')
+        expect((await resolveSkill(name, work))?.description).toBe('Project skill')
+        expect((await listSkills(work)).filter((skill) => skill.name === name)).toHaveLength(1)
     })
 
     it('lists user skills from ~/.agents only', async () => {

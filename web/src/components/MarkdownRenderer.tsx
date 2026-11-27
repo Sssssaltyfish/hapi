@@ -8,11 +8,14 @@ import {
     MARKDOWN_PLUGINS_STANDALONE,
     MARKDOWN_PLUGINS_STANDALONE_WITH_BREAKS,
     MARKDOWN_PLUGINS_WITH_BREAKS,
+    MARKDOWN_PLUGINS_WITH_VISUALIZATIONS,
+    MARKDOWN_PLUGINS_WITH_BREAKS_AND_VISUALIZATIONS,
     MARKDOWN_REHYPE_PLUGINS,
     MARKDOWN_COMPONENTS_BY_LANGUAGE,
     MARKDOWN_CLASSNAME,
     defaultComponents,
     assistantMediaComponents,
+    visualizationComponents,
     denyOnlyTransform,
     MarkdownFileBaseContext,
     UriConfirmProvider,
@@ -31,6 +34,7 @@ interface MarkdownRendererProps {
     preserveSingleLineBreaks?: boolean
     defer?: MarkdownTextPrimitiveProps['defer']
     inlineMedia?: boolean
+    inlineVisualizations?: boolean
     nativeSkillLinks?: boolean
     /** Render outside assistant-ui thread context (file pane, fixtures). */
     standalone?: boolean
@@ -126,13 +130,16 @@ function StandaloneMarkdownContent(props: MarkdownRendererProps) {
 
 function MarkdownContent(props: MarkdownRendererProps) {
     const baseComponents = props.inlineMedia ? assistantMediaComponents : defaultComponents
-    const mergedComponents = props.components || props.nativeSkillLinks
+    const mergedComponents = props.components || props.inlineVisualizations || props.nativeSkillLinks
         ? { ...baseComponents,
+            ...(props.inlineVisualizations ? visualizationComponents : {}),
             ...(props.nativeSkillLinks ? nativeSkillComponents : {}),
             ...props.components,
         }
         : baseComponents
-    const basePlugins = props.preserveSingleLineBreaks ? MARKDOWN_PLUGINS_WITH_BREAKS : MARKDOWN_PLUGINS
+    const basePlugins = props.inlineVisualizations
+        ? props.preserveSingleLineBreaks ? MARKDOWN_PLUGINS_WITH_BREAKS_AND_VISUALIZATIONS : MARKDOWN_PLUGINS_WITH_VISUALIZATIONS
+        : props.preserveSingleLineBreaks ? MARKDOWN_PLUGINS_WITH_BREAKS : MARKDOWN_PLUGINS
     const remarkPlugins = useMemo(() => props.nativeSkillLinks ? [...basePlugins, remarkNativeSkillLinks] : basePlugins,
         [basePlugins, props.nativeSkillLinks])
 
