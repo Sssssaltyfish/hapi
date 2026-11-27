@@ -246,8 +246,8 @@ export default defineConfig({
                 // upgrade gets a new precache key that refreshes existing
                 // installations instead of surviving worker updates forever.
                 dontCacheBustURLsMatching: /^assets\/(?!fonts\/)/,
-                // Optional syntax grammars are cached after use, not during PWA installation.
-                globIgnores: ['**/node_modules/**/*', '**/shiki-*.js'],
+                // Optional syntax grammars and Maple font ranges are cached after use.
+                globIgnores: ['**/node_modules/**/*', '**/shiki-*.js', '**/maple-code-*.woff2'],
                 // The SPA entry contains the complete multi-agent control surface.
                 // Keep it available offline after adding Pi history import instead
                 // of silently dropping the entry chunk from the PWA precache.

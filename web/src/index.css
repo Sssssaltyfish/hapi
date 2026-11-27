@@ -868,6 +868,16 @@ mark.hapi-message-search-target {
     background-color: transparent !important;
 }
 
+/* Preserve Maple's 2:1 CJK grid by keeping fractional glyph advances. */
+:is([data-hapi-code-grid], .shiki, .hapi-diff-code),
+:is([data-hapi-code-grid], .shiki) code {
+    font-family: "HAPI Code Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    font-kerning: none;
+    font-variant-ligatures: none;
+    letter-spacing: normal;
+    text-rendering: geometricPrecision;
+}
+
 /* Shiki dual theme colors */
 .shiki,
 .shiki span:not([data-line-number]) {
