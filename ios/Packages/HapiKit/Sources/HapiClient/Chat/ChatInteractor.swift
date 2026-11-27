@@ -50,6 +50,9 @@ import Observation
 @MainActor @Observable
 public final class ChatInteractor {
     public let sessionId: String
+    public var usesDesktopDaemon: Bool {
+        sessionId.hasPrefix("codex-native:") || sessionStore.detail(for: sessionId)?.id.hasPrefix("codex-native:") == true
+    }
 
     /// Composer attachment tray (A-M3f). The screen feeds prepared picks in
     /// and renders `attachments.items`; ``sendMessage(steer:)`` consumes the
@@ -268,6 +271,7 @@ public final class ChatInteractor {
     }
 
     public func setPendingSchedule(_ schedule: PendingSchedule?) {
+        guard schedule == nil || !usesDesktopDaemon else { return }
         pendingSchedule = schedule
     }
 
@@ -405,6 +409,10 @@ public final class ChatInteractor {
             return
         }
         let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if usesDesktopDaemon && attachments.items.isEmpty && (text == "/clear" || text == "/new") {
+            emit(.notice("Start a new Desktop conversation from Codex Desktop or the web app."))
+            return
+        }
         let attachmentMetadata = attachments.consume()
         guard !text.isEmpty || attachmentMetadata != nil else { return }
         composerText = ""
@@ -674,7 +682,7 @@ public final class ChatInteractor {
         }.map(\.element)
         return sorted.map { row in
             let preview = Self.queuedPreview(row)
-            let canAct = Self.hasServerEcho(row) && !queuedOpPending
+            let canAct = Self.hasServerEcho(row) && !queuedOpPending && !row.isDispatching
             return QueuedMessageRow(
                 id: row.id,
                 localId: row.localId,
@@ -682,8 +690,8 @@ public final class ChatInteractor {
                 attachmentNames: preview.attachmentNames,
                 scheduledAt: row.scheduledAt,
                 canAct: canAct,
-                canSteer: canAct && thinking && row.scheduledAt == nil && row.status != .indeterminate,
-                indeterminate: row.status == .indeterminate
+                canSteer: canAct && thinking && row.scheduledAt == nil && !row.isDeliveryIndeterminate,
+                indeterminate: row.isDeliveryIndeterminate
             )
         }
     }
@@ -707,7 +715,7 @@ public final class ChatInteractor {
     private func cancelQueuedInternal(_ messageId: String) async -> CancelVerdict? {
         let store = await windowController()
         guard let row = await store.state.messages.first(where: { $0.id == messageId }),
-              Self.hasServerEcho(row), !queuedOpPending else {
+              row.isQueuedForInvocation, !row.isDispatching, Self.hasServerEcho(row), !queuedOpPending else {
             return nil
         }
         queuedOpPending = true
@@ -798,6 +806,7 @@ public final class ChatInteractor {
             guard let self else { return }
             let store = await self.windowController()
             guard let row = await store.state.messages.first(where: { $0.id == messageId }),
+                  row.isQueuedForInvocation, !row.isDispatching, !row.isDeliveryIndeterminate,
                   Self.hasServerEcho(row), row.scheduledAt == nil, !self.queuedOpPending else {
                 return
             }
@@ -805,6 +814,11 @@ public final class ChatInteractor {
             defer { self.queuedOpPending = false }
             do {
                 switch try await self.api.steerMessage(sessionId: self.sessionId, messageId: messageId) {
+                case .pending:
+                    // Acceptance is not a delivery receipt. Refresh authority;
+                    // an older HTTP response must not relock a requeued row.
+                    try? await store.reconcileQueuedState(syncTailFirst: false)
+                    self.windowState = await store.state
                 case .failed(let error, _):
                     self.emit(.notice(error))
                 case .invoked(let message):
@@ -930,6 +944,7 @@ public final class ChatInteractor {
     /// `POST /permission-mode` with an optimistic detail flip; server truth
     /// on error.
     public func setPermissionMode(_ mode: PermissionMode) {
+        guard config.permissionModes.contains(where: { $0.mode == mode }) else { return }
         let api = api
         let sessionId = sessionId
         runConfigChange(
@@ -1130,6 +1145,7 @@ public final class ChatInteractor {
     /// Once per screen (near-static list); RPC failure is silent — the
     /// metadata names still populate the menu.
     private func loadSlashCommands() {
+        guard !usesDesktopDaemon else { return }
         guard slashCommandsFetched == nil, !slashCommandsLoading else { return }
         slashCommandsLoading = true
         Task { [weak self] in

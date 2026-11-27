@@ -154,8 +154,8 @@ struct ChatComposerView: View {
                 if !collapsed {
                     HStack(spacing: 0) {
                         addAttachmentButton
-                        if interactor.scratchlist != nil { scratchlistButton }
-                        if !scratchlistMode { scheduleButton(hasAttachments: !attachments.isEmpty) }
+                        if !interactor.usesDesktopDaemon && interactor.scratchlist != nil { scratchlistButton }
+                        if !interactor.usesDesktopDaemon && !scratchlistMode { scheduleButton(hasAttachments: !attachments.isEmpty) }
                         Spacer()
                         trailingActions(composer, attachments: attachments)
                     }
@@ -175,7 +175,7 @@ struct ChatComposerView: View {
         .padding(.bottom, hugsBottomEdge && !textFocused ? -8 : 8)
         .animation(.snappy, value: hugsBottomEdge && !textFocused)
         .task(id: mentionRequest) {
-            await interactor.mentionFiles.load(mentionRequest)
+            await interactor.mentionFiles.load(interactor.usesDesktopDaemon ? nil : mentionRequest)
         }
         .onChange(of: interactor.composerFocusRequest) {
             textFocused = true
