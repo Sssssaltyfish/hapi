@@ -1378,11 +1378,11 @@ describe('MessageService.sendMessage deliveryMode', () => {
         expect(gateChecks).toBe(0)
     })
 
-    it('persists Pi steer provenance but downgrades every deferred CLI delivery to queue', async () => {
+    it.each(['pi', 'agy'])('persists %s steer provenance but downgrades every deferred CLI delivery to queue', async (flavor) => {
         const store = makeStore()
         const session = store.sessions.getOrCreateSession(
             'delivery-mode-pi',
-            { path: '/tmp/delivery-mode-pi', host: 'localhost', flavor: 'pi' },
+            { path: '/tmp/delivery-mode-pi', host: 'localhost', flavor, ...(flavor === 'agy' ? { agyProtocol: 'acp' } : {}) },
             null,
             'default'
         )
@@ -1545,9 +1545,9 @@ describe('MessageService.sendMessage deliveryMode', () => {
         ])
     })
 
-    it('downgrades forged steer intent for non-Pi sessions and defaults omitted intent to queue', async () => {
+    it.each([{ flavor: 'claude' }, { flavor: 'agy' }, { flavor: 'agy', agyProtocol: 'headless' }])('downgrades unsupported steer intent and defaults omitted intent to queue: %j', async (metadata) => {
         const store = makeStore()
-        const session = makeSession(store, 'delivery-mode-non-pi')
+        const session = store.sessions.getOrCreateSession('delivery-mode-unsupported', { path: '/tmp', host: 'test', ...metadata }, null, 'default')
         const service = new MessageService(store, makeTrackingIo().io, makePublisher() as any)
 
         await service.sendMessage(session.id, {
