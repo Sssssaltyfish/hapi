@@ -130,6 +130,13 @@ Save applies the title and lock together; Cancel discards both changes. Unlockin
 allows future agent title updates without immediately changing the current title.
 The Hub persists and enforces the lock across clients, restarts, and resume.
 
+### Browser appearance
+
+Display settings can save, rename, delete, import, and export custom color
+schemes. Each scheme includes its base preset, per-appearance color overrides,
+and an optional background image with brightness and blur. Images and saved
+schemes stay in this browser's IndexedDB; exported JSON includes the image.
+
 ### Inline media
 
 Assistant Markdown and generated media use inline image, audio, and video

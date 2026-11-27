@@ -5,6 +5,7 @@ import { getTelegramWebApp, isTelegramApp } from '@/hooks/useTelegram'
 import { initializeChatSurfaceColors } from '@/hooks/useChatSurfaceColors'
 import { initializeTheme } from '@/hooks/useTheme'
 import { initializeThemeColors } from '@/hooks/useThemeColors'
+import { initializeThemeLibrary } from '@/hooks/themeLibrary'
 import { useAuth } from '@/hooks/useAuth'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
 import { authConnectionMessage } from '@/lib/authConnection'
@@ -124,6 +125,7 @@ function AppInner() {
         tg?.expand()
         initializeTheme()
         initializeThemeColors()
+        initializeThemeLibrary()
         initializeChatSurfaceColors()
     }, [])
 
