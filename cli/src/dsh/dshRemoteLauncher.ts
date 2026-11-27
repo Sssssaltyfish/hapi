@@ -1,5 +1,5 @@
 import React from 'react'
-import { RPC_METHODS } from '@hapi/protocol'
+import { RPC_METHODS, SessionConfigOptionRequestSchema, type SessionConfigOption } from '@hapi/protocol'
 import { logger } from '@/ui/logger'
 import { convertAgentMessage } from '@/agent/messageConverter'
 import type { AgentMessage, McpServerStdio, PromptContent } from '@/agent/types'
@@ -14,7 +14,15 @@ import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport'
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge'
 import { createDshBackend } from './utils/dshBackend'
 import { buildDshPromptContent } from './utils/dshPromptContent'
+import { prepareDshPermissionBridge } from './utils/permissionBridge'
 import type { DshSession } from './session'
+import type { DshMode } from './types'
+import type { QueueReservation } from '@/utils/MessageQueue2'
+import { DSH_STEERING_CAPABILITY, DSH_STEERING_METHOD, hasDshSteeringCapability, isDshSteerReceipt } from './utils/steering'
+import { listProviderSlashCommands } from '@/modules/common/slashCommands'
+import { hasQueuedSkill } from '@/utils/queuedSkillReference'
+
+type ReasoningPreference = { model: string | null; values: Record<string, string> }
 
 /**
  * Readiness handshake for the ListDshModels catalog RPC (registered once per
@@ -78,6 +86,164 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     private happyServer: { stop: () => void } | null = null
     /** ACP form of the hapi MCP bridge servers (name/command/args/env). */
     private acpMcpServers: McpServerStdio[] = []
+    private selectedConfigs: Record<string, string> = {}
+    private initialConfigs: Record<string, string> = {}
+    private selectedReasoning?: ReasoningPreference
+    private initialReasoning?: ReasoningPreference
+    private configsReady = false
+    private switchingModel = false
+    private cleanupBridge: (() => Promise<void>) | null = null
+    private bridgeArgs: string[] = []
+    private running: Promise<RemoteLauncherExitReason> | null = null
+    private disconnecting: Promise<void> | null = null
+    private promptInFlight = false
+    private activePromptModeHash: string | null = null
+    private steerEpoch = 0
+    private unregisterQueuedSteer: (() => void) | null = null
+    private readonly steerRequests = new Set<Promise<unknown>>()
+    private readonly steerInvokedAt = new WeakMap<QueueReservation<DshMode>, number>()
+    private readonly nativeCommands = new Set<string>()
+    private readonly nativeCommandDescriptions = new Map<string, string>()
+
+    private publishSteeringActive(active: boolean): void {
+        this.session.client.updateAgentState?.(state => ({ ...state, steeringActive: active }))
+    }
+
+    private effectiveModeHash(requested?: DshMode): string {
+        const model = this.resolveModel(requested?.model)
+        const configOptions = Object.fromEntries(this.runtimeOptions()
+            .filter(option => option.currentValue !== undefined)
+            .map(option => [option.id, option.currentValue!]))
+        // Before discovery, ordinary messages omit preferences and use the
+        // initial presets. Compare those actual values with later snapshots.
+        if (requested) Object.assign(configOptions, this.queuedConfigOptions(requested, model))
+        return this.session.queue.modeHasher({ ...(model ? { model } : {}), configOptions, modelReasoningEffort: requested?.modelReasoningEffort ?? this.currentReasoningEffort })
+    }
+
+    private async steerQueuedMessage(payload: unknown): Promise<{ steered: boolean; error?: string }> {
+        const localId = typeof (payload as { localId?: unknown } | null)?.localId === 'string'
+            ? (payload as { localId: string }).localId : ''
+        const backend = this.backend
+        const sessionId = this.acpSessionId
+        if (!localId) return { steered: false, error: 'Missing localId' }
+        if (!backend || !sessionId || !this.promptInFlight || this.shouldExit
+            || !hasDshSteeringCapability(backend.getAgentExtensionCapability(DSH_STEERING_CAPABILITY))) {
+            return { steered: false, error: 'No active steerable DSH turn' }
+        }
+        const generation = backend.getPromptGeneration()
+        const epoch = this.steerEpoch
+        const queue = this.session.queue
+        const taken = queue.takeByLocalId(localId)
+        if (!taken) return { steered: false, error: 'Message not in queue' }
+        if (taken.item.isolate || taken.item.mode.imageAttachments?.length || this.effectiveModeHash(taken.item.mode) !== this.activePromptModeHash) {
+            queue.restoreReservation(taken)
+            return { steered: false, error: 'Queued message mode differs from the active turn' }
+        }
+        if (!queue.beginReservationDispatch(taken)) return { steered: false, error: 'Steer cancelled' }
+        const hold = () => {
+            queue.markReservationIndeterminate(taken)
+            this.session.client.emitSteerIndeterminate([localId])
+        }
+        if (!await this.session.client.setSteerDeliveryState([localId], 'dispatching')) {
+            hold()
+            return { steered: false, error: 'Steer state is indeterminate' }
+        }
+        const restore = async () => {
+            if (!taken.originIndeterminate && !await this.session.client.setSteerDeliveryState([localId], 'queued')) {
+                hold()
+                return
+            }
+            queue.restoreReservation(taken)
+        }
+        if (taken.state !== 'dispatching' || !this.promptInFlight || this.shouldExit || this.steerEpoch !== epoch
+            || this.backend !== backend || this.session.sessionId !== sessionId || backend.getPromptGeneration() !== generation) {
+            await restore()
+            return { steered: false, error: 'Active turn changed' }
+        }
+        try {
+            // Keep the dispatch chronology even when output arrives before this
+            // async receipt continuation, or an indeterminate request is retried.
+            const invokedAt = this.steerInvokedAt.get(taken) ?? Date.now()
+            this.steerInvokedAt.set(taken, invokedAt)
+            const result = await backend.sendExtensionRequest(DSH_STEERING_METHOD,
+                { sessionId, requestId: localId, text: taken.item.message }, { timeoutMs: 10_000 })
+            if (!isDshSteerReceipt(result, localId)) {
+                hold()
+                return { steered: false, error: 'DSH steering acknowledgement is indeterminate' }
+            }
+            queue.commitReservation(taken)
+            this.messageBuffer.addMessage(taken.item.message, 'user')
+            this.session.client.emitMessagesConsumed([localId], { steered: true, invokedAt })
+            return { steered: true }
+        } catch (error) {
+            if (isAcpIndeterminateError(error)) {
+                hold()
+                return { steered: false, error: 'DSH steering outcome is indeterminate' }
+            }
+            await restore()
+            return { steered: false, error: error instanceof Error ? error.message : 'DSH steering failed' }
+        }
+    }
+
+    private disconnectBackend(): Promise<void> {
+        if (!this.backend) return Promise.resolve()
+        return this.disconnecting ??= this.backend.disconnect()
+    }
+
+    getConfigPreferences(): Record<string, string> | undefined {
+        if (!this.configsReady) return undefined
+        const model = this.resolveModel(this.opts.getPreferredModel?.())
+        return { ...this.selectedConfigs, ...this.reasoningValues(this.selectedReasoning, model) }
+    }
+
+    refreshConfigOptions(): void {
+        if (this.configsReady) this.publishConfigOptions()
+    }
+
+    clearReasoningSelection(): void {
+        this.selectedReasoning = undefined
+    }
+
+    private resolveModel(preference?: string | null): string | null {
+        return preference === null ? this.initialBackendModel : preference ?? this.currentBackendModel
+    }
+
+    private reasoningValues(preference: ReasoningPreference | undefined, model: string | null): Record<string, string> | undefined {
+        return preference?.model === model ? preference.values : undefined
+    }
+
+    private queuedConfigOptions(mode: DshMode, model: string | null): Record<string, string> {
+        return mode.configOptions ?? { ...this.initialConfigs, ...this.reasoningValues(this.initialReasoning, model) }
+    }
+
+    private runtimeOptions(): SessionConfigOption[] {
+        if (!this.backend || !this.acpSessionId) return []
+        return (this.backend.getSessionConfigOptions(this.acpSessionId) ?? [])
+            .filter(option => option.category === 'permission' || option.category === 'thought_level')
+            .map(option => option.category === 'thought_level' ? { ...option, category: 'reasoning' } : option)
+    }
+
+    private visibleOptions(options = this.runtimeOptions()): SessionConfigOption[] {
+        const sameModel = this.resolveModel(this.opts.getPreferredModel?.()) === this.currentBackendModel
+        return options.filter(option => sameModel || option.category !== 'reasoning')
+    }
+
+    private publishConfigOptions(): void {
+        const reasoning = this.reasoningValues(this.selectedReasoning, this.currentBackendModel)
+        const runtime = this.runtimeOptions()
+        for (const selections of [this.selectedConfigs, reasoning]) {
+            for (const [id, value] of Object.entries(selections ?? {})) {
+                if (!runtime.find(option => option.id === id)?.options.some(choice => choice.value === value)) {
+                    delete selections?.[id]
+                }
+            }
+        }
+        const options = this.visibleOptions(runtime).map(option => {
+            const selectedValue = (option.category === 'reasoning' ? reasoning : this.selectedConfigs)?.[option.id]
+            return { ...option, ...(selectedValue !== undefined ? { selectedValue } : {}) }
+        })
+        this.session.client.updateMetadata(metadata => ({ ...metadata, sessionConfigOptions: options }))
+    }
 
     constructor(
         private readonly session: DshSession,
@@ -88,6 +254,9 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
              * DSH_PERMISSION_MODE (read-only / danger-full-access); the dsh
              * server reads it only at spawn and has no runtime mode RPC. */
             permissionMode?: string
+            requireExistingSession?: boolean
+            preferredOptions?: SessionConfigOption[]
+            getPreferredModel?: () => string | null | undefined
             onModelRollback?: (model: string | null) => void
             onConfigDiscovered?: (model: string | null) => void
             /** A reasoning-effort switch failed (or the model exposes no
@@ -104,7 +273,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     }
 
     async launch(): Promise<RemoteLauncherExitReason> {
-        return this.start({ onExit: () => this.handleExitFromUi() })
+        this.running = this.start({ onExit: () => this.handleExitFromUi() })
+        return this.running
     }
 
     async kill(): Promise<void> {
@@ -112,6 +282,22 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         // A kill tears the pending queue down like an exit, but — unlike the
         // exit path — leaves the launcher loop alive for the next message.
         await this.runAbortUnderBarrier(() => this.handleAbort(true))
+    }
+
+    async shutdown(): Promise<void> {
+        await this.requestExit('exit', async () => {
+            this.abortController.abort()
+            this.steerEpoch++
+            this.publishSteeringActive(false)
+            // Ending the session must also stop an unresponsive initialize,
+            // session/new or prompt; cooperative session/cancel cannot do that.
+            await this.disconnectBackend()
+            await this.permissionHandler?.cancelAll('Session ended')
+            this.session.onThinkingChange(false)
+        })
+        // Let start()'s finally close ACP and remove its temporary plugin before
+        // the runner lifecycle exits the process, including during initialization.
+        await this.running?.catch(() => {})
     }
 
     protected createDisplay(context: RemoteLauncherDisplayContext): React.ReactElement {
@@ -122,6 +308,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     }
 
     protected async runMainLoop(): Promise<void> {
+        this.publishSteeringActive(false)
         // Seed a pending placeholder BEFORE the awaited bridge build: the
         // handler below is registered immediately, and a picker query that
         // lands while the bridge HTTP server is still being built must park
@@ -135,6 +322,25 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         // The handler parks on readiness and answers once the session exists
         // and model discovery has settled, using the backend of whichever
         // establishment resolved it — a respawn swap is always visible.
+        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ListSlashCommands, async () => {
+            await this.modelsReadiness!.promise
+            return { success: true, commands: await listProviderSlashCommands('dsh', this.session.path,
+                [...this.nativeCommands].map(name => ({ name, description: this.nativeCommandDescriptions.get(name) }))) }
+        })
+        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.SetSessionConfigOption, async (raw: unknown) => {
+            await this.modelsReadiness!.promise
+            const { configId, value } = SessionConfigOptionRequestSchema.parse(raw)
+            const option = this.visibleOptions().find(option => option.id === configId)
+            if (!option?.options.some(choice => choice.value === value)) throw new Error('This DSH configuration value is not currently advertised')
+            if (option.category === 'reasoning') {
+                const model = this.currentBackendModel
+                this.selectedReasoning = { model, values: { ...this.reasoningValues(this.selectedReasoning, model), [configId]: value } }
+            } else {
+                this.selectedConfigs[configId] = value
+            }
+            this.publishConfigOptions()
+            return { applied: { configId, value }, applyAt: 'next-message' }
+        })
         this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ListDshModels, async () => {
             const readiness = this.modelsReadiness
             if (!readiness) {
@@ -172,7 +378,17 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         this.happyServer = happyServer
         this.acpMcpServers = toAcpMcpServers(mcpServers)
 
-        await this.establishBackend({ respawn: false })
+        try {
+            const bridge = await prepareDshPermissionBridge()
+            this.bridgeArgs = bridge.args
+            this.cleanupBridge = bridge.cleanup
+            if (this.shouldExit) return
+            await this.establishBackend({ respawn: false })
+        } catch (error) {
+            this.modelsReadiness?.reject(error)
+            if (this.shouldExit) return
+            throw error
+        }
 
         this.setupAbortHandlers(this.session.client.rpcHandlerManager, {
             onAbort: () => this.handleAbort(),
@@ -180,6 +396,15 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         }, () => this.abortController.abort(),
         // A rejected cancel must not leave the loop on the aborted signal.
         () => { if (this.abortController.signal.aborted) this.abortController = new AbortController() })
+        const steerHandler = (payload: unknown) => {
+            const pending = this.steerQueuedMessage(payload)
+            this.steerRequests.add(pending)
+            void pending.finally(() => this.steerRequests.delete(pending)).catch(() => {})
+            return pending
+        }
+        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.SteerQueuedMessage, steerHandler)
+        this.unregisterQueuedSteer = this.session.registerQueuedSteerHandler(steerHandler)
+        this.session.client.emitSessionReady()
 
         while (!this.shouldExit) {
             await this.waitForAbortBarrier();
@@ -356,6 +581,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                     continue
                 }
                 this.acpSessionId = acpSessionId
+                await this.discoverNativeCommands(backend, acpSessionId)
                 // Re-pin through onSessionFound: the respawn replaces the stored
                 // dshSessionId, so a runner restart resumes the live session.
                 this.session.onSessionFound(acpSessionId)
@@ -418,6 +644,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             }
 
             const requestedModel = batch.mode.model
+            const requestedRuntimeModel = this.resolveModel(requestedModel)
             if (requestedModel === null) {
                 // Explicit "Default": switch back to the server default captured
                 // at session creation. The web picker resets the session model
@@ -481,7 +708,9 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             // option (category thought_level; '' = Provider default). The web
             // reasoning-effort picker drives this via the queued turn's mode.
             const requestedEffort = batch.mode.modelReasoningEffort
-            if (requestedEffort !== undefined) {
+            const thoughtOption = this.runtimeOptions().find(option => option.category === 'reasoning')
+            const hasQueuedThoughtOption = thoughtOption && Object.hasOwn(this.queuedConfigOptions(batch.mode, requestedRuntimeModel), thoughtOption.id)
+            if (requestedEffort !== undefined && !hasQueuedThoughtOption) {
                 const appliedEffort = await this.applyReasoningEffort(backend, acpSessionId, requestedEffort)
                 if (appliedEffort === null) {
                     // Same contract as the model switch: the failed
@@ -505,6 +734,52 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 }
             }
 
+            let optionError: unknown
+            try {
+                await this.applyQueuedOptions(backend, acpSessionId, batch.mode, requestedRuntimeModel)
+            } catch (error) {
+                optionError = error
+            }
+            if (generationAtDequeue !== this.abortGeneration) {
+                if (!this.shouldExit && terminalAbortsAtDequeue === this.terminalAbortCount) requeue()
+                if (this.session.queue.size() === 0 && !this.shouldExit) this.session.sendSessionEvent({ type: 'ready' })
+                continue
+            }
+            if (optionError) {
+                batchSettled = true
+                this.session.queue.commitBatch(batch)
+                this.session.sendSessionEvent({ type: 'message', message: String(optionError) })
+                if (this.session.queue.size() === 0 && !this.shouldExit) this.session.sendSessionEvent({ type: 'ready' })
+                continue
+            }
+            const commandName = /^\/([a-z][a-z0-9-]*)(?:\s|$)/.exec(batch.message.trim())?.[1]
+            if (commandName && !batch.mode.customSlash && (this.nativeCommands.has(commandName) || commandName === 'compact')) {
+                batchSettled = true
+                this.session.queue.commitBatch(batch)
+                if (!this.nativeCommands.has(commandName)) {
+                    this.session.sendSessionEvent({ type: 'message', message: `/${commandName} is not supported by this DSH ACP server. The command was not sent to the model.` })
+                    if (this.session.queue.size() === 0 && !this.shouldExit) this.session.sendSessionEvent({ type: 'ready' })
+                    continue
+                }
+                this.session.onThinkingChange(true)
+                try {
+                    const execution = await backend.sendExtensionRequest<{ result?: { kind?: string; text?: string } }>('_hapi/dsh/command',
+                        { sessionId: acpSessionId, operation: 'execute', text: batch.message.trim() }, { timeoutMs: 600_000 })
+                    this.session.sendSessionEvent({ type: 'message', message: execution.result?.text ?? 'DSH native command finished without a text result.' })
+                } catch (error) {
+                    this.session.sendSessionEvent({ type: 'message', message: `DSH native command failed: ${error instanceof Error ? error.message : String(error)}` })
+                } finally {
+                    this.session.onThinkingChange(false)
+                    if (this.session.queue.size() === 0 && !this.shouldExit) this.session.sendSessionEvent({ type: 'ready' })
+                }
+                continue
+            }
+            // DSH expands /skill in the ACP prompt. Resolve after native command
+            // dispatch so an explicitly selected skill cannot become a command.
+            const skill = batch.mode.skillReference
+            const text = skill && await hasQueuedSkill(skill, this.session.path, 'dsh')
+                ? `${batch.message.slice(0, skill.offset)}/${batch.message.slice(skill.offset + 1)}`
+                : batch.message
             // Image attachments are read once here (authorized per session)
             // and the built content is reused verbatim by the respawn retry,
             // so a reconnect never re-reads or re-orders the batch's images.
@@ -515,7 +790,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             try {
                 prompt = await buildDshPromptContent(
                     backend,
-                    batch.message,
+                    text,
                     batch.mode.imageAttachments,
                     {
                         sessionId: this.session.client.sessionId,
@@ -523,9 +798,10 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                     }
                 )
             } catch (error) {
+                if (this.shouldExit) break
                 const message = error instanceof Error ? error.message : String(error)
                 logger.warn('[dsh-acp] prompt preparation failed', { message })
-                prompt = [{ type: 'text', text: batch.message }]
+                prompt = [{ type: 'text', text }]
             }
             if (generationAtDequeue !== this.abortGeneration) {
                 // A user stop landed while the prompt content was being
@@ -557,7 +833,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             this.messageBuffer.addMessage(batch.message, 'user')
             let failureMessage: string | null = null
             try {
-                await backend.prompt(acpSessionId, prompt, (message) => this.handleAgentMessage(message))
+                await this.dispatchPrompt(backend, acpSessionId, prompt)
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error)
                 logger.warn('[dsh-acp] prompt failed', { message })
@@ -594,7 +870,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                             this.messageBuffer.addMessage('Aborted while reconnecting the DSH session; dropping the queued message', 'status')
                         } else {
                             try {
-                                await this.backend!.prompt(this.acpSessionId!, prompt, (message) => this.handleAgentMessage(message))
+                                await this.applyQueuedOptions(this.backend!, this.acpSessionId!, batch.mode, requestedRuntimeModel)
+                                if (generationAtDequeue === this.abortGeneration) await this.dispatchPrompt(this.backend!, this.acpSessionId!, prompt)
                             } catch (retryError) {
                                 const retryMessage = retryError instanceof Error ? retryError.message : String(retryError)
                                 logger.warn('[dsh-acp] prompt failed after reconnect', { message: retryMessage })
@@ -637,6 +914,95 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
+    private async dispatchPrompt(backend: ReturnType<typeof createDshBackend>, sessionId: string, prompt: PromptContent[]): Promise<void> {
+        this.promptInFlight = true
+        this.activePromptModeHash = this.effectiveModeHash()
+        try {
+            const pending = backend.prompt(sessionId, prompt, message => this.handleAgentMessage(message))
+            this.publishSteeringActive(hasDshSteeringCapability(backend.getAgentExtensionCapability(DSH_STEERING_CAPABILITY)))
+            await pending
+        } finally {
+            this.promptInFlight = false
+            this.activePromptModeHash = null
+            this.publishSteeringActive(false)
+            await Promise.allSettled([...this.steerRequests])
+        }
+    }
+
+    private async applyQueuedOptions(backend: ReturnType<typeof createDshBackend>, acpSessionId: string, mode: DshMode, requestedRuntimeModel: string | null): Promise<void> {
+        for (const [configId, value] of Object.entries(this.queuedConfigOptions(mode, requestedRuntimeModel))) {
+            const option = this.runtimeOptions().find(option => option.id === configId)
+            const label = option?.name ?? configId
+            try {
+                if (!option?.options.some(choice => choice.value === value)
+                    || (option.category === 'reasoning' && requestedRuntimeModel !== this.currentBackendModel)) {
+                    throw new Error('The selected value is no longer available')
+                }
+                if (option.currentValue !== value) {
+                    await backend.setConfigOption(acpSessionId, configId, value)
+                    if (this.runtimeOptions().find(option => option.id === configId)?.currentValue !== value) {
+                        throw new Error('DSH did not confirm the selected value')
+                    }
+                }
+                if (option.category === 'reasoning') this.currentReasoningEffort = value
+            } catch (error) {
+                const selections = option?.category === 'reasoning'
+                    ? this.reasoningValues(this.selectedReasoning, requestedRuntimeModel) : this.selectedConfigs
+                if (selections?.[configId] === value) delete selections[configId]
+                this.publishConfigOptions()
+                throw new Error(`DSH setting ${label} failed; this message was not sent: ${error instanceof Error ? error.message : String(error)}`)
+            }
+        }
+    }
+
+    private async discoverNativeCommands(backend: ReturnType<typeof createDshBackend>, acpSessionId: string): Promise<void> {
+        this.nativeCommands.clear()
+        this.nativeCommandDescriptions.clear()
+        const commandCapability = backend.getAgentExtensionCapability('hapi.dshCommands') as { version?: unknown; method?: unknown } | undefined
+        if (commandCapability?.version === 1 && commandCapability.method === '_hapi/dsh/command') {
+            try {
+                const catalog = await backend.sendExtensionRequest<{ commands?: Array<{ name?: unknown; description?: unknown }> }>('_hapi/dsh/command',
+                    { sessionId: acpSessionId, operation: 'list' }, { timeoutMs: 10_000 })
+                for (const command of catalog.commands ?? []) {
+                    if (typeof command.name === 'string') {
+                        this.nativeCommands.add(command.name)
+                        if (typeof command.description === 'string') this.nativeCommandDescriptions.set(command.name, command.description)
+                    }
+                }
+            } catch (error) {
+                logger.warn('[dsh-acp] could not list native commands', error)
+            }
+        }
+        this.session.client.updateMetadata(metadata => ({ ...metadata, slashCommands: [...this.nativeCommands] }))
+    }
+
+    private restorePreferences(): void {
+        const runtime = this.runtimeOptions()
+        for (const option of runtime) {
+            if (option.category === 'permission' && option.currentValue !== undefined && option.options.some(choice => choice.value === option.currentValue)) {
+                this.initialConfigs[option.id] = option.currentValue
+            }
+        }
+        this.selectedConfigs = { ...this.initialConfigs }
+        for (const option of this.opts.preferredOptions ?? []) {
+            if (option.category === 'permission' && option.selectedValue !== undefined) {
+                const advertised = runtime.find(entry => entry.id === option.id && entry.category === 'permission')
+                if (!advertised?.options.some(entry => entry.value === option.selectedValue)) {
+                    throw new Error('DeepSeek Harness could not restore the selected permission preset')
+                }
+                this.selectedConfigs[option.id] = option.selectedValue
+            } else if (option.category === 'reasoning' && option.selectedValue !== undefined && this.currentBackendModel === this.initialBackendModel
+                && runtime.some(entry => entry.category === 'reasoning' && entry.id === option.id && entry.options.some(choice => choice.value === option.selectedValue))) {
+                this.selectedReasoning ??= { model: this.currentBackendModel, values: {} }
+                this.selectedReasoning.values[option.id] = option.selectedValue
+            }
+        }
+        // Messages may have arrived before discovery. Apply the preferences
+        // already selected on the existing HAPI session to those batches too.
+        this.initialConfigs = { ...this.selectedConfigs }
+        this.initialReasoning = this.selectedReasoning && { ...this.selectedReasoning, values: { ...this.selectedReasoning.values } }
+    }
+
     /**
      * Create a dsh backend and drive it to a live, fully configured ACP
      * session: initialize → resume-or-new session → pin + flush
@@ -649,7 +1015,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
      * keeps the captured default and re-applies the LIVE user preference.
      */
     private async establishBackend(opts: { respawn: boolean }): Promise<void> {
-        const backend = createDshBackend(process.env, { permissionMode: this.opts.permissionMode })
+        const backend = createDshBackend(process.env, { permissionMode: this.opts.permissionMode, extraArgs: this.bridgeArgs })
         this.backend = backend
         this.acpSessionId = null
         backend.onStderrError((error) => {
@@ -672,7 +1038,14 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         let acpSessionId: string
         try {
             await backend.initialize()
+            if (this.shouldExit) throw new Error('DSH session ended during initialization')
+            const supported = hasDshSteeringCapability(backend.getAgentExtensionCapability(DSH_STEERING_CAPABILITY))
+            this.session.client.updateMetadata(metadata => ({ ...metadata, capabilities: { ...metadata.capabilities, steering: supported } }))
             const resumeSessionId = this.session.sessionId
+            const strictResume = !opts.respawn && this.opts.requireExistingSession
+            if (strictResume && (!resumeSessionId || !backend.supportsSessionResume())) {
+                throw new Error('The existing DeepSeek Harness session cannot be resumed by this ACP server')
+            }
             if (resumeSessionId && backend.supportsSessionResume()) {
                 try {
                     acpSessionId = await backend.resumeSession({
@@ -684,8 +1057,10 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                         // so a respawn after a child death resumes cleanly.
                         mcpServers: this.acpMcpServers
                     })
+                    if (strictResume && acpSessionId !== resumeSessionId) throw new Error('DSH resumed a different native session')
                     this.messageBuffer.addMessage('DSH session resumed', 'status')
                 } catch (error) {
+                    if (strictResume) throw error
                     // The on-disk dsh session may be gone (cleaned ~/.dsh, version
                     // migration): start fresh instead of stranding the HAPI session.
                     const message = error instanceof Error ? error.message : String(error)
@@ -732,8 +1107,12 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             this.initialBackendModel = modelOption?.currentValue
                 ?? backend.getSessionModelsMetadata(acpSessionId)?.currentModelId
                 ?? null
-            if (this.opts.model && modelOption) {
+            if (this.opts.model && this.opts.model !== this.initialBackendModel && modelOption) {
                 this.currentBackendModel = await this.applyModelSwitch(backend, acpSessionId, this.opts.model)
+            }
+            if (this.opts.requireExistingSession && this.opts.model && this.opts.model !== this.initialBackendModel
+                && (this.currentBackendModel !== this.opts.model || backend.getConfigOptionByCategory(acpSessionId, 'model')?.currentValue !== this.opts.model)) {
+                throw new Error('DeepSeek Harness could not restore the selected model')
             }
             if (!this.currentBackendModel) {
                 this.currentBackendModel = this.initialBackendModel
@@ -762,6 +1141,13 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         if (this.currentBackendModel) {
             this.messageBuffer.addMessage(`[MODEL:${this.currentBackendModel}]`, 'system')
         }
+        await this.discoverNativeCommands(backend, acpSessionId)
+        if (!opts.respawn) this.restorePreferences()
+        this.configsReady = true
+        backend.onSessionConfigOptionsUpdate(sessionId => {
+            if (this.backend === backend && sessionId === this.acpSessionId && !this.switchingModel) this.publishConfigOptions()
+        })
+        this.publishConfigOptions()
         readiness.resolve(acpSessionId)
 
         this.permissionHandler = new AcpPermissionHandler(
@@ -898,14 +1284,22 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     }
 
     protected async cleanup(): Promise<void> {
+        this.steerEpoch++
+        this.promptInFlight = false
+        this.publishSteeringActive(false)
+        this.unregisterQueuedSteer?.()
+        this.unregisterQueuedSteer = null
         this.clearAbortHandlers(this.session.client.rpcHandlerManager)
         await this.permissionHandler?.cancelAll('Session ended')
         this.permissionHandler = null
-        await this.backend?.disconnect()
-        this.backend = null
-        if (this.happyServer) {
-            this.happyServer.stop()
+        try {
+            await this.disconnectBackend()
+        } finally {
+            this.backend = null
+            this.happyServer?.stop()
             this.happyServer = null
+            await this.cleanupBridge?.()
+            this.cleanupBridge = null
         }
     }
 
@@ -982,6 +1376,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             return null
         }
         try {
+            this.switchingModel = true
             await backend.setConfigOption(acpSessionId, option.id, model)
             this.currentBackendModel = model
             this.messageBuffer.addMessage(`[MODEL:${model}]`, 'system')
@@ -994,6 +1389,9 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 message: `Failed to switch DSH model: ${message}`
             })
             return null
+        } finally {
+            this.switchingModel = false
+            this.refreshConfigOptions()
         }
     }
 
@@ -1067,6 +1465,9 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         // Bump first, synchronously: the respawn branch compares generations
         // around its resume/new-session `await`s to detect aborts that land
         // inside that window.
+        this.steerEpoch++
+        this.promptInFlight = false
+        this.publishSteeringActive(false)
         this.abortGeneration += 1
         if (leavingRemote) this.terminalAbortCount += 1
         // Aborting (and replacing) the controller first also unparks a
@@ -1093,7 +1494,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             // signal was already replaced synchronously above, so only the
             // reset can be missed.
             if (leavingRemote) {
-                this.session.queue.reset()
+                this.session.queue.reset({ preserveDispatchingReservations: true })
             }
         }
         this.session.sendSessionEvent({ type: 'message', message: 'Session aborted' })
