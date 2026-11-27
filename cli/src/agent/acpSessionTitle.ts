@@ -26,11 +26,12 @@ export function createAcpSessionTitleSync(
 
     return {
         syncNativeTitle: (title) => {
-            if (manual) {
+            const metadata = client.getMetadata();
+            if (manual || metadata?.titleLocked || metadata?.name?.trim() || metadata?.acpManualTitle) {
                 return;
             }
             const normalizedTitle = normalizeTitle(title);
-            if (!normalizedTitle || normalizedTitle === lastTitle) {
+            if (!normalizedTitle || normalizedTitle === lastTitle || normalizedTitle === metadata?.summary?.text) {
                 return;
             }
             lastTitle = normalizedTitle;

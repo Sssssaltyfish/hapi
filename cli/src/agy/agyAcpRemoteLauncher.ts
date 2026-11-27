@@ -955,7 +955,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             session.client.emitSessionReady();
             if (resumeSessionId === acpSessionId) {
                 const existingTitle = await readAgyConversationTitle(acpSessionId);
-                if (existingTitle) applyAgySessionTitleFallback(session.client, existingTitle);
+                if (existingTitle) titleSync.syncNativeTitle(existingTitle);
             }
 
             const reported = backend.getSessionModelsMetadata(acpSessionId)?.currentModelId ?? null;
@@ -1063,9 +1063,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const swarmBoardCommand = !internalWakeup ? parseAgySwarmBoardCommand(message) : null;
         const session = this.session;
         if (!internalWakeup) {
-            if (!swarmBoardCommand) {
-                applyAgySessionTitleFallback(session.client, message);
-            }
             this.lastTurnMode = mode;
             this.lastSessionModeSnapshot = {
                 permissionMode: session.getPermissionMode() as PermissionMode | undefined,
@@ -1112,6 +1109,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 if (acknowledged || localIds.length === 0) return;
                 acknowledged = true;
                 session.client.emitMessagesConsumed(localIds);
+                if (!internalWakeup && !swarmBoardCommand) applyAgySessionTitleFallback(session.client, message);
             },
             steers: [],
             steersTaken: 0,

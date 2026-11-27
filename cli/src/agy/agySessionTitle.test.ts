@@ -35,12 +35,14 @@ describe('agy fallback session title', () => {
     it('sets a title when none exists', () => {
         let metadata = {} as Metadata;
         applyAgySessionTitleFallback({ updateMetadata: (update: (metadata: Metadata) => Metadata) => { metadata = update(metadata); } } as never, 'Fix the problem');
-        expect(metadata.summary?.text).toBe('Fix the problem');
+        expect(metadata.promptTitle).toBe('Fix the problem');
+        expect(metadata.summary).toBeUndefined();
     });
 
     it('replaces a legacy conversation-id placeholder with the prompt fallback', () => {
         let metadata = { summary: { text: 'Conversation deadbeef', updatedAt: 1 } } as Metadata;
         applyAgySessionTitleFallback({ updateMetadata: (update: (metadata: Metadata) => Metadata) => { metadata = update(metadata); } } as never, 'Fix the problem');
-        expect(metadata.summary?.text).toBe('Fix the problem');
+        expect(metadata.promptTitle).toBe('Fix the problem');
+        expect(metadata.summary).toBeUndefined();
     });
 });
