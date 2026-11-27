@@ -48,7 +48,7 @@ import {
 import type { AgyMode, PermissionMode } from './types';
 import { createAgyAcpBackend } from './utils/agyAcpBackend';
 import { resolveAgySkillPrompt } from './utils/agySkillPrompt';
-import { applyAgySessionTitleFallback } from './agySessionTitle';
+import { applyAgySessionTitleFallback, normalizeAgySessionTitle } from './agySessionTitle';
 import { readAgyConversationTitle } from './agyNativeTitle';
 import {
     QUESTION_TOOL_NAME,
@@ -898,7 +898,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.backend = backend;
         this.backendLost = false;
         try {
-            const titleSync = createAcpSessionTitleSync(session.client);
+            const titleSync = createAcpSessionTitleSync(session.client, normalizeAgySessionTitle);
             registerAcpSessionTitleSync(backend, session.client, titleSync);
             backend.setAvailableCommandsUpdateListener?.((_sessionId, commands) => {
                 this.recordAvailableCommands(commands);

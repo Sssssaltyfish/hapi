@@ -1,8 +1,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { normalizeNativeSessionTitle } from '@/agent/nativeSessionTitle'
 import { logger } from '@/ui/logger'
-import { cleanPromptForTitle } from './agySessionTitle'
+import { cleanPromptForTitle, normalizeAgySessionTitle } from './agySessionTitle'
 
 const AGY_CONVERSATION_SUMMARIES_DB = join(
     homedir(),
@@ -34,9 +33,9 @@ export async function readAgyConversationTitle(
         const result = await query(conversationId)
         if (typeof result === 'object' && result !== null) {
             const row = result as AgyConversationSummaryRow
-            return normalizeNativeSessionTitle(row.title) ?? cleanPromptForTitle(row.preview)
+            return normalizeAgySessionTitle(row.title) ?? cleanPromptForTitle(row.preview)
         }
-        return normalizeNativeSessionTitle(result)
+        return normalizeAgySessionTitle(result)
     } catch (error) {
         logger.debug('[agy-title] native title lookup unavailable', error)
         return null
