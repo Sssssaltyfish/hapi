@@ -16,6 +16,7 @@ import { PasskeySettings } from '@/components/settings/PasskeySettings'
 import { PushNotificationsControl } from '@/components/settings/PushNotificationsControl'
 import { SettingsChoiceGroup, SettingsPageContent, SettingsRow, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
 import { useFeatures, usePatchFeatures } from '@/hooks/queries/useFeatures'
+import { PWAInstallSettings } from '@/components/settings/PWAInstallSettings'
 import { queryKeys } from '@/lib/query-keys'
 import { ModelFilterSettings } from '@/components/settings/ModelFilterSettings'
 
@@ -135,6 +136,7 @@ export default function SettingsGeneralPage() {
                     />
                 </SettingsSection>
             ) : null}
+            <PWAInstallSettings />
             {isOwner && hubSettingsQuery.data ? <ModelFilterSettings settings={hubSettingsQuery.data}
                 onSave={patch => hubSettingsMutation.mutate(patch)} isSaving={hubSettingsMutation.isPending}
                 error={hubSettingsMutation.error} /> : null}

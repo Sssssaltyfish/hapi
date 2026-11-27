@@ -46,6 +46,7 @@ import { PwaUpdateProvider } from '@/lib/pwa-update-context'
 import { ToastProvider, useAddToast } from '@/lib/toast-context'
 import { getNotificationClickHref, NOTIFICATION_CLICK_ACK_TYPE } from '@/lib/notificationClick'
 import type { SyncEvent } from '@/types/api'
+import { refreshAppIconLinks } from '@/lib/app-icon'
 
 type ToastEvent = Extract<SyncEvent, { type: 'toast' }>
 
@@ -79,6 +80,17 @@ function AppInner() {
     const { token, api, isLoading: isAuthLoading, error: authError, needsBinding, connectionError, retryConnection, cancelRecovery, bind, handleSseClosed } = useAuth(authSource, baseUrl)
     const isOnline = useOnlineStatus()
     const connectionMessage = connectionError ? authConnectionMessage(connectionError, isOnline) : null
+    useEffect(() => {
+        if (!api) return
+        let cancelled = false
+        void api.getAppIcon().then((icon) => {
+            if (!cancelled) {
+                const url = api.getAppIconUrl(icon.revision, 'image', 64)
+                refreshAppIconLinks(url, icon.type, api.getAppIconUrl(icon.revision, 'apple-touch'), icon.revision)
+            }
+        }).catch(() => {})
+        return () => { cancelled = true }
+    }, [api])
     const [titleSuggestionAvailable, setTitleSuggestionAvailable] = useState(false)
     const goBack = useAppGoBack()
     const pathname = useLocation({ select: (location) => location.pathname })
