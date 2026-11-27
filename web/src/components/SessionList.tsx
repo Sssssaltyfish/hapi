@@ -1772,7 +1772,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                             && event.target.closest('[data-session-pending-request-id]') !== null
                     }}
                     data-session-scroll-anchor
-                    className={`session-list-item group/session-row flex min-w-0 flex-1 flex-col gap-1 py-2 pl-2.5 pr-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] select-none rounded-lg ${selected ? 'bg-[var(--app-secondary-bg)]' : ''}`}
+                    className={`session-list-item group/session-row flex min-w-0 flex-1 flex-col gap-1 py-1.5 pl-2.5 pr-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] select-none rounded-lg ${selected ? 'bg-[var(--app-secondary-bg)]' : ''}`}
                     style={{ WebkitTouchCallout: 'none' }}
                     aria-current={selected ? 'page' : undefined}
                     aria-describedby={describedBy}
@@ -2915,14 +2915,14 @@ export function SessionList(props: {
         return (
             <div key={group.key} data-session-scroll-anchor>
                 <ProjectGroupRow
-                    className="group/project sticky top-0 z-10 flex min-h-10 items-center gap-1.5 bg-[var(--app-bg)] py-1 pl-2 pr-2 text-left rounded-lg transition-colors hover:bg-[var(--app-secondary-bg)] min-w-0 w-full select-none"
+                    className="group/project sticky top-0 z-10 flex min-h-9 items-center gap-1.5 bg-[var(--app-bg)] py-0.5 pl-2 pr-2 text-left rounded-lg transition-colors hover:bg-[var(--app-secondary-bg)] min-w-0 w-full select-none"
                     directory={group.directory}
                     displayName={groupTitle}
                     sessions={projectSessionsByKey.get(group.key) ?? group.sessions}
                     api={group.nativeEndpointId ? null : api}
                     onNewSession={getNewSessionInGroup(group)}
                 >
-                    <span className="font-medium text-xs text-[var(--app-hint)] truncate flex-1">
+                    <span className="font-medium text-sm text-[var(--app-hint)] truncate flex-1">
                         {groupTitle}
                     </span>
                     {group.nativeEndpointId && group.nativeProjectId && api ? <NativeProjectActions api={api} endpointId={group.nativeEndpointId} projectId={group.nativeProjectId} name={group.displayName} desktopOnly={group.nativeDesktopOnly} /> : null}
@@ -2980,7 +2980,7 @@ export function SessionList(props: {
         return (
             <div key={group.key} data-session-scroll-anchor>
                 <ProjectGroupRow
-                    className="group/project sticky top-0 z-10 flex min-h-10 items-center gap-1.5 bg-[var(--app-bg)] py-1 pl-2 pr-2 text-left rounded-lg transition-colors hover:bg-[var(--app-secondary-bg)] cursor-pointer min-w-0 w-full select-none"
+                    className="group/project sticky top-0 z-10 flex min-h-9 items-center gap-1.5 bg-[var(--app-bg)] py-0.5 pl-2 pr-2 text-left rounded-lg transition-colors hover:bg-[var(--app-secondary-bg)] cursor-pointer min-w-0 w-full select-none"
                     directory={group.directory}
                     displayName={groupTitle}
                     sessions={projectSessionsByKey.get(group.key) ?? group.sessions}
@@ -2990,7 +2990,7 @@ export function SessionList(props: {
                     onNewSession={getNewSessionInGroup(group)}
                 >
                     <ChevronIcon className="h-3.5 w-3.5 text-[var(--app-hint)] shrink-0" collapsed={isCollapsed} />
-                    <span className="font-medium text-xs text-[var(--app-hint)] truncate flex-1">
+                    <span className="font-medium text-sm text-[var(--app-hint)] truncate flex-1">
                         {groupTitle}
                     </span>
                     {group.nativeEndpointId && group.nativeProjectId && api ? <NativeProjectActions api={api} endpointId={group.nativeEndpointId} projectId={group.nativeProjectId} name={group.displayName} desktopOnly={group.nativeDesktopOnly} /> : null}
