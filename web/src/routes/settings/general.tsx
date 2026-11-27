@@ -95,13 +95,13 @@ export default function SettingsGeneralPage() {
     return (
         <SettingsPageContent>
             <SettingsSection title={t('settings.language.label')}>
-                <SettingsChoiceGroup hideLabel label={t('settings.language.label')} value={locale} options={locales} onChange={setLocale} />
+                <SettingsChoiceGroup hideLabel columns={4} label={t('settings.language.label')} value={locale} options={locales} onChange={setLocale} />
             </SettingsSection>
             <SettingsSection title={t('settings.notifications.title')}>
                 <PushNotificationsControl />
             </SettingsSection>
             {isOwner ? (
-                <SettingsSection title={t('settings.general.githubPrAwareness')}>
+                <SettingsSection>
                     <SettingsSwitch
                         label={t('settings.general.githubPrAwareness')}
                         description={featureError

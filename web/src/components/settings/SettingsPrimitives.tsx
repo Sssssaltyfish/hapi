@@ -45,17 +45,22 @@ export function SettingsDisclosure(props: { label: string; value?: ReactNode; de
 
 export function SettingsPageContent(props: { description?: string; children: ReactNode }) {
     return (
-        <div className="mx-auto w-full max-w-[720px] space-y-6 px-1 py-4 sm:px-4 lg:py-6">
-            {props.description ? <p className="text-sm text-[var(--app-hint)]">{props.description}</p> : null}
+        <div className="mx-auto w-full max-w-[720px] space-y-4 px-1 py-4 sm:space-y-5 sm:px-4 lg:py-6">
+            {props.description ? <p className="px-3 text-sm leading-relaxed text-[var(--app-hint)]">{props.description}</p> : null}
             {props.children}
         </div>
     )
 }
 
-export function SettingsSection(props: { title?: string; description?: string; children: ReactNode }) {
+export function SettingsSection(props: { title?: string; action?: ReactNode; description?: string; children: ReactNode }) {
     return (
         <section>
-            {props.title ? <h2 className="mb-1 px-3 text-base font-semibold text-[var(--app-fg)]">{props.title}</h2> : null}
+            {props.title ? (
+                <div className="mb-1 flex items-center justify-between gap-3 px-3">
+                    <h2 className="text-base font-semibold text-[var(--app-fg)]">{props.title}</h2>
+                    {props.action}
+                </div>
+            ) : null}
             {props.description ? <p className="mb-2 px-3 text-sm text-[var(--app-hint)]">{props.description}</p> : null}
             <div className="divide-y divide-[var(--app-divider)]">
                 {props.children}
@@ -68,14 +73,14 @@ export function SettingsRow(props: { label: string; description?: string; traili
     return (
         <div
             aria-disabled={props.disabled || undefined}
-            className={`flex min-h-12 items-center justify-between gap-3 px-3 py-3 ${props.disabled ? 'cursor-not-allowed opacity-50' : ''}`}
+            className={`flex min-h-11 items-center justify-between gap-3 px-3 py-2 ${props.disabled ? 'cursor-not-allowed opacity-50' : ''}`}
         >
             <div className="min-w-0">
                 <div className="text-sm font-medium text-[var(--app-fg)]">{props.label}</div>
                 {props.description ? <div className="mt-0.5 text-xs leading-snug text-[var(--app-hint)]">{props.description}</div> : null}
                 {props.children}
             </div>
-            {props.trailing ? <div className="shrink-0">{props.trailing}</div> : null}
+            {props.trailing ? <div className="shrink-0 text-sm">{props.trailing}</div> : null}
         </div>
     )
 }
@@ -83,7 +88,7 @@ export function SettingsRow(props: { label: string; description?: string; traili
 export function SettingsSwitch(props: { label: string; description?: string; checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean }) {
     return (
         <SettingsRow label={props.label} description={props.description} disabled={props.disabled} trailing={
-            <label className={`relative inline-flex h-6 w-11 items-center ${props.disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+            <label className={`relative flex h-6 w-11 items-center ${props.disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
                 <input type="checkbox" checked={props.checked} disabled={props.disabled} onChange={(event) => props.onChange(event.target.checked)} className="peer sr-only" aria-label={props.label} />
                 <span className={`absolute inset-0 rounded-full transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--app-link)] ${props.disabled ? 'bg-[var(--app-border)]' : 'bg-[var(--app-border)] peer-checked:bg-[var(--app-link)]'}`} />
                 <span className="absolute left-0.5 h-5 w-5 rounded-full bg-[var(--app-bg)] shadow-sm transition-transform peer-checked:translate-x-5" />

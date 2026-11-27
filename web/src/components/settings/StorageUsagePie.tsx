@@ -51,8 +51,7 @@ export function StorageUsagePie(props: StorageUsagePieProps) {
 
     if (slices.length === 0) {
         return (
-            <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-4 shadow-sm">
-                <h3 className="mb-3 text-sm font-medium text-[var(--app-fg)]">{labels.title}</h3>
+            <div className="px-3 py-2">
                 <div className="text-sm text-[var(--app-hint)]">{labels.empty}</div>
                 <TotalFooter label={labels.total} value={totalLabel} className="mt-3" />
                 <PathFooter label={labels.path} path={path} />
@@ -83,17 +82,14 @@ export function StorageUsagePie(props: StorageUsagePieProps) {
     }
 
     return (
-        <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-4 shadow-sm">
-            <h3 className="mb-3 text-sm font-medium text-[var(--app-fg)]">{labels.title}</h3>
-            <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-start sm:justify-center sm:gap-6">
-                <div className="relative shrink-0" style={{ width: size, height: size }}>
+        <div className="px-3 py-2">
+            <div className="flex flex-col items-center gap-2 sm:flex-row sm:gap-6">
+                <div className="relative size-40 shrink-0 sm:size-48">
                     <svg
                         viewBox={`0 0 ${size} ${size}`}
-                        width={size}
-                        height={size}
                         role="img"
                         aria-labelledby={`${chartId}-title ${chartId}-desc`}
-                        className="select-none"
+                        className="h-full w-full select-none"
                     >
                         <title id={`${chartId}-title`}>{labels.title}</title>
                         <desc id={`${chartId}-desc`}>
@@ -130,7 +126,7 @@ export function StorageUsagePie(props: StorageUsagePieProps) {
                     {active ? <CenterReadout slice={active} labels={labels} /> : null}
                 </div>
 
-                <div className="flex w-full max-w-xs flex-col gap-1">
+                <div className="flex w-full min-w-0 flex-col gap-1">
                     <div className="flex flex-col gap-1" role="listbox" aria-label={labels.title}>
                         {slices.map((slice) => {
                             const isActive = active?.key === slice.key
