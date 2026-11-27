@@ -1,4 +1,5 @@
-import { isCodexDesktopOwned, mergeClaudeSessionIdHistory, mergeReadState } from '@hapi/protocol'
+import { isCodexDesktopOwned, isObject, mergeClaudeSessionIdHistory, mergeReadState } from '@hapi/protocol'
+import { isAgyPlaceholderTitle } from '@hapi/protocol/sessionTitle'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
@@ -9,6 +10,8 @@ import { EventPublisher } from './eventPublisher'
 import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
 import { InvalidExternalRefsError } from './externalRefErrors'
 import { resolveSessionIdleTimeoutMs, shouldClearKeepaliveIdle, shouldMarkKeepaliveIdle } from './sessionIdle'
+import { createPromptTitle } from './promptTitle'
+import { isUserInputMessage } from '../store/sessionUserActivity'
 
 export { InvalidExternalRefsError } from './externalRefErrors'
 
@@ -199,6 +202,7 @@ export class SessionCache {
      */
     private readonly interruptedTurnSessionIds: Set<string> = new Set()
     private readonly sessionIdleTimeoutMs: number = resolveSessionIdleTimeoutMs()
+    private readonly agyTitleRepairAttemptedIds = new Set<string>()
 
     constructor(
         private readonly store: Store,
@@ -389,6 +393,35 @@ export class SessionCache {
         }
 
         const existing = this.sessions.get(sessionId)
+
+        // Older AGY ACP adapters published an ID placeholder as a native title.
+        // Repair only those generated summaries from the conversation's original
+        // consumed prompt, never a later greeting or a manually owned title.
+        const titleMetadata = stored.metadata
+        if (!this.agyTitleRepairAttemptedIds.has(sessionId)
+            && isObject(titleMetadata) && titleMetadata.flavor === 'agy'
+            && !(typeof titleMetadata.name === 'string' && titleMetadata.name.trim())
+            && titleMetadata.titleLocked !== true && titleMetadata.acpManualTitle !== true
+            && isObject(titleMetadata.summary) && isAgyPlaceholderTitle(titleMetadata.summary.text)) {
+            this.agyTitleRepairAttemptedIds.add(sessionId)
+            try {
+                const metadata = titleMetadata
+                const promptTitle = (typeof metadata.promptTitle === 'string' && metadata.promptTitle.trim() ? metadata.promptTitle : undefined) || this.store.messages.getFirstMessages(sessionId, 200)
+                    .filter(message => message.invokedAt !== null && isUserInputMessage(message.content))
+                    .map(message => createPromptTitle(message.content))
+                    .find((title): title is string => title !== null)
+                if (promptTitle) {
+                    const { summary: _placeholder, ...preserved } = metadata
+                    const repaired = this.store.sessions.updateSessionMetadata(
+                        sessionId, { ...preserved, promptTitle }, stored.metadataVersion,
+                        stored.namespace, { touchUpdatedAt: false }
+                    )
+                    if (repaired.result === 'success') stored = this.store.sessions.getSession(sessionId) ?? stored
+                }
+            } catch {
+                // A legacy display-title repair must never prevent session load.
+            }
+        }
 
         if (stored.todos === null && !this.todoBackfillAttemptedSessionIds.has(sessionId)) {
             this.todoBackfillAttemptedSessionIds.add(sessionId)
