@@ -57,6 +57,10 @@ function readAppVersion(): string {
 }
 
 function getVendorChunkName(id: string): string | undefined {
+    // Both React and assistant-ui import Rollup's CommonJS interop helpers.
+    // Placing them in assistant-ui makes React depend on its own consumer.
+    if (id === '\0commonjsHelpers.js') return 'vendor-interop'
+
     // Keep translation catalogs out of the application entry while precaching
     // every supported locale for offline language changes.
     const locale = id.match(/\/src\/lib\/locales\/(en|ja|ru|zh-CN)\.ts$/)
