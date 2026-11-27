@@ -202,6 +202,8 @@ export class SessionCache {
      */
     private readonly interruptedTurnSessionIds: Set<string> = new Set()
     private readonly sessionIdleTimeoutMs: number = resolveSessionIdleTimeoutMs()
+    private readonly activityBroadcastAt = new Map<string, number>()
+    private readonly pendingActivityBroadcasts = new Set<string>()
     private readonly agyTitleRepairAttemptedIds = new Set<string>()
 
     constructor(
@@ -386,6 +388,8 @@ export class SessionCache {
             this.pendingThinkingUntilBySessionId.delete(sessionId)
             this.runtimeConfigUpdatedAtBySessionId.delete(sessionId)
             this.agentProgressAtBySessionId.delete(sessionId)
+            this.activityBroadcastAt.delete(sessionId)
+            this.pendingActivityBroadcasts.delete(sessionId)
             if (existed) {
                 this.publisher.emit({ type: 'session-removed', sessionId, namespace })
             }
@@ -471,6 +475,7 @@ export class SessionCache {
             contentRevision: stored.contentRevision,
             readState: stored.readState,
             lastUserMessageAt: stored.lastUserMessageAt,
+            lastActivityAt: stored.lastActivityAt,
             pinned: stored.pinned,
             globalPinned: stored.globalPinned,
             active: existing?.active ?? stored.active,
@@ -619,6 +624,7 @@ export class SessionCache {
         if (patch.lastUserMessageAt !== undefined) {
             session.lastUserMessageAt = Math.max(session.lastUserMessageAt ?? 0, patch.lastUserMessageAt)
         }
+        if (patch.lastActivityAt !== undefined) session.lastActivityAt = Math.max(session.lastActivityAt ?? 0, patch.lastActivityAt)
         if (patch.model !== undefined) session.model = patch.model
         if (patch.modelReasoningEffort !== undefined) session.modelReasoningEffort = patch.modelReasoningEffort
         if (patch.effort !== undefined) session.effort = patch.effort
@@ -943,12 +949,32 @@ export class SessionCache {
         const stored = this.store.sessions.getSession(sessionId)
         const session = this.sessions.get(sessionId)
         if (!stored || !session) return
-        if (session.contentRevision === stored.contentRevision
-            && session.readState?.version === stored.readState?.version) return
+        const readChanged = session.contentRevision !== stored.contentRevision
+            || session.readState?.version !== stored.readState?.version
+        const activityChanged = (stored.lastActivityAt ?? 0) > (session.lastActivityAt ?? 0)
+        if (!readChanged && !activityChanged) return
         session.contentRevision = stored.contentRevision
         session.readState = stored.readState
+        session.lastActivityAt = Math.max(session.lastActivityAt ?? 0, stored.lastActivityAt ?? 0) || undefined
+        const now = Date.now()
+        if (!readChanged && now - (this.activityBroadcastAt.get(sessionId) ?? 0) < 1_000) {
+            this.pendingActivityBroadcasts.add(sessionId)
+            return
+        }
+        this.pendingActivityBroadcasts.delete(sessionId)
+        this.activityBroadcastAt.set(sessionId, now)
         this.publisher.emit({ type: 'session-updated', sessionId, namespace: session.namespace,
-            data: { contentRevision: session.contentRevision, readState: session.readState } })
+            data: { contentRevision: session.contentRevision, readState: session.readState, lastActivityAt: session.lastActivityAt } })
+    }
+
+    flushActivityUpdates(): void {
+        for (const id of this.pendingActivityBroadcasts) {
+            const session = this.sessions.get(id)
+            if (session) this.publisher.emit({ type: 'session-updated', sessionId: id, namespace: session.namespace,
+                data: { lastActivityAt: session.lastActivityAt } })
+            this.activityBroadcastAt.set(id, Date.now())
+        }
+        this.pendingActivityBroadcasts.clear()
     }
 
     recordSessionActivity(sessionId: string, updatedAt: number): void {
@@ -2085,6 +2111,8 @@ export class SessionCache {
         this.todoBackfillAttemptedSessionIds.delete(sessionId)
         this.pendingThinkingUntilBySessionId.delete(sessionId)
         this.agentProgressAtBySessionId.delete(sessionId)
+        this.activityBroadcastAt.delete(sessionId)
+        this.pendingActivityBroadcasts.delete(sessionId)
         this.attachedJobEmitVersion.delete(sessionId)
 
         void import('../scratchlistAttachments/storage').then(async ({
@@ -2445,6 +2473,8 @@ export class SessionCache {
                 this.recordAgentProgress(newSessionId, oldProgressAt)
             }
             this.agentProgressAtBySessionId.delete(oldSessionId)
+            this.activityBroadcastAt.delete(oldSessionId)
+            this.pendingActivityBroadcasts.delete(oldSessionId)
             this.attachedJobEmitVersion.delete(oldSessionId)
             this.hooks.onSessionMergedAway?.(oldSessionId, newSessionId)
         } else {

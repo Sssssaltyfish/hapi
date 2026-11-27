@@ -16,7 +16,7 @@ const endpointSchema = z.object({ namespace: z.string(), endpointId: z.string(),
 export type VisibilityEndpoint = z.infer<typeof endpointSchema>
 const empty = (namespace: string, endpointId: string): VisibilityEndpoint => ({ namespace, endpointId,
     initialized: false, individual: [], hidden: [], projects: [], threads: {}, threadVersions: {}, projectVersions: {} })
-const fields = ['id', 'name', 'preview', 'cwd', 'model', 'reasoningEffort', 'createdAt', 'updatedAt', 'status',
+const fields = ['id', 'name', 'preview', 'cwd', 'model', 'reasoningEffort', 'createdAt', 'updatedAt', 'lastActivityAt', 'status',
     'projectId', 'desktopProjectId', 'desktopProject', 'hasConversationContent', 'source', 'threadSource', 'originator',
     'workspaceKind', 'ephemeral', 'parentThreadId', 'parent_thread_id']
 export function directorySnapshot(value: NativeRecord): NativeRecord {

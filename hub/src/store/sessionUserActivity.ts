@@ -2,6 +2,7 @@ import type { Database } from 'bun:sqlite'
 import { isObject, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol'
 import { decodeMessageContent } from './contentCodec'
 import { prepareCached } from './statementCache'
+import { recordSessionMessageActivity } from './sessionActivity'
 
 export function isUserInputMessage(content: unknown): boolean {
     const message = unwrapRoleWrappedRecordEnvelope(content)
@@ -9,10 +10,11 @@ export function isUserInputMessage(content: unknown): boolean {
         && !(isObject(message.meta) && message.meta.isTranscriptEcho === true)
 }
 
-/** Called in the message insertion transaction, never on delivery ACKs/replays.
+/** Record both meaningful progress and human input at durable ingest, never on ACKs/replays.
  * Agent envelopes (including Claude tool results with an inner user role) are
  * not user input. Keep the original timestamp when importing/copying history. */
-export function recordUserMessage(db: Database, sessionId: string, content: unknown, createdAt: number): void {
+export function recordMessageActivity(db: Database, sessionId: string, content: unknown, createdAt: number): void {
+    recordSessionMessageActivity(db, sessionId, content, createdAt)
     if (!isUserInputMessage(content)) return
     prepareCached(db, `
         UPDATE sessions SET last_user_message_at = ?

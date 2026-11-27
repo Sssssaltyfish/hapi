@@ -40,6 +40,19 @@ function fixture() {
     return { native, registry, legacy }
 }
 describe('native identities integrated into original sessions', () => {
+    test('exposes cached native activity and preserves it through metadata events without reading history', async () => {
+        const { native, registry, legacy } = fixture()
+        native.page = { data: [{ id: 'fork', source: 'cli', updatedAt: 123, cwd: '/repo' }], nextCursor: null }
+        const initial = await registry.list('owner', [legacy])
+        expect(initial.sessions[0]?.lastActivityAt).toBe(123_000)
+        const calls = native.calls.length
+        await registry.observeCatalogEvent('owner', 'local', { method: 'hapi/activity', params: { threadId: 'fork', at: 456_000 } })
+        await registry.observeCatalogEvent('owner', 'local', { method: 'thread/name/updated', params: { threadId: 'fork', threadName: 'New name' } })
+        const next = await registry.list('owner', [legacy])
+        expect(next.sessions[0]?.lastActivityAt).toBe(456_000)
+        expect(native.calls).toHaveLength(calls)
+    })
+
     test('relay registration and Desktop attach preserve endpoint identity, detach and namespace isolation', async () => {
         const registry = new NativeRegistry([])
         const create = (config: NativeEndpointConfig) => {

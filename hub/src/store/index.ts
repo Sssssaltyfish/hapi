@@ -7,6 +7,7 @@ import { MessageStore } from './messageStore'
 import { addMessage } from './messages'
 import { clearCachedStatements } from './statementCache'
 import { backfillLastUserMessageAt } from './sessionUserActivity'
+import { backfillSessionActivity } from './sessionActivity'
 import type { StoredMessage } from './types'
 import { PushStore } from './pushStore'
 import { FcmStore } from './fcmStore'
@@ -60,7 +61,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-const SCHEMA_VERSION: number = 36
+const SCHEMA_VERSION: number = 37
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -410,6 +411,7 @@ export class Store {
             33: () => this.migrateFromV33ToV34(),
             34: () => this.migrateFromV34ToV35(),
             35: () => this.migrateFromV35ToV36(),
+            36: () => this.migrateFromV36ToV37(),
         })
 
         if (currentVersion === 0) {
@@ -454,6 +456,7 @@ export class Store {
             this.migrateFromV33ToV34()
             this.migrateFromV34ToV35()
             this.migrateFromV35ToV36()
+            this.migrateFromV36ToV37()
             this.ensureUsageScanParserVersion()
             this.setUserVersion(SCHEMA_VERSION)
             return
@@ -487,6 +490,7 @@ export class Store {
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
                 last_user_message_at INTEGER,
+                last_activity_at INTEGER,
                 content_revision INTEGER NOT NULL DEFAULT 0,
                 read_revision INTEGER NOT NULL DEFAULT 0,
                 read_state_version INTEGER NOT NULL DEFAULT 0,
@@ -1395,6 +1399,15 @@ export class Store {
     /** v35→v36: WebAuthn credentials that can be exchanged for a web JWT. */
     private migrateFromV35ToV36(): void {
         this.db.exec(PASSKEY_CREDENTIALS_TABLE_SQL)
+    }
+
+    private migrateFromV36ToV37(): void {
+        const columns = this.getSessionColumnNames()
+        if (columns.size === 0 || columns.has('last_activity_at')) return
+        this.db.transaction(() => {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER')
+            if (this.getMessageColumnNames().size > 0) backfillSessionActivity(this.db)
+        })()
     }
 
     private ensureUsageScanParserVersion(): void {

@@ -303,6 +303,7 @@ export class NativeService {
             client.listeners.add((event) => {
                 const params = record(event.params)
                 entry.denials?.observe(threadId, event.method, params)
+                if (params.threadId === threadId) this.catalogEvents.observeThreadActivity(event)
                 this.observeFirstPrompt(threadId, entry, event.method, params)
                 if (event.method === 'turn/started' && params.threadId === threadId)
                     entry.empty = false
@@ -602,6 +603,7 @@ export class NativeService {
             client.listeners.add((event) => {
                 const params = record(event.params)
                 current.denials?.observe(threadId, event.method, params)
+                if (params.threadId === threadId) this.catalogEvents.observeThreadActivity(event)
                 if (event.method === 'thread/settings/updated' && params.threadId === threadId) {
                     current.snapshot = { ...current.snapshot, ...record(params.threadSettings) }
                 }

@@ -15,6 +15,36 @@ function connection() {
 }
 
 describe('Native catalog notifications', () => {
+    test('coalesces content progress into body-free activity, excluding status and heartbeat', async () => {
+        const client = connection(), catalog = new NativeCatalogEvents(() => client as unknown as NativeConnection)
+        const events: NativeEvent[] = []
+        let finish!: () => void, finishTrailing!: () => void
+        const delivered = new Promise<void>(resolve => { finish = resolve })
+        const trailing = new Promise<void>(resolve => { finishTrailing = resolve })
+        const release = await catalog.subscribe(event => {
+            events.push(event)
+            if (event.method === 'hapi/activity') {
+                if (events.filter(value => value.method === 'hapi/activity').length === 1) finish()
+                else finishTrailing()
+            }
+        })
+        client.emit({ method: 'item/reasoning/summaryTextDelta', params: { threadId: 't', delta: 'private thought' } })
+        client.emit({ method: 'item/agentMessage/delta', params: { threadId: 't', delta: 'private text' } })
+        await delivered
+        const activity = events.filter(event => event.method === 'hapi/activity')
+        expect(activity).toHaveLength(1)
+        expect(activity[0]?.params).toEqual({ threadId: 't', at: expect.any(Number) })
+        await new Promise(resolve => setTimeout(resolve, 5))
+        catalog.observeThreadActivity({ method: 'item/commandExecution/outputDelta', params: { threadId: 't', delta: 'private tool output' } })
+        await trailing
+        expect(events.filter(event => event.method === 'hapi/activity')).toHaveLength(2)
+        expect(JSON.stringify(events)).not.toContain('private')
+        await new Promise(resolve => setTimeout(resolve, 1_010))
+        expect((catalog as unknown as { current: { activity: Map<string, unknown> } }).current.activity.size).toBe(0)
+        expect(nativeCatalogEvent({ method: 'hapi/heartbeat', params: { threadId: 't' } })).toBeNull()
+        release()
+    })
+
     test('shares one initialized connection without attaching threads and releases on last listener', async () => {
         const client = connection()
         const catalog = new NativeCatalogEvents(() => client as unknown as NativeConnection)

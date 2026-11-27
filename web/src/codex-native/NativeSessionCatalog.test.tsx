@@ -24,6 +24,12 @@ it('ignores heartbeats and unknown status changes, and scopes catalog refreshes 
     act(() => { receive({ method: 'hapi/heartbeat', params: {} }); receive({ method: 'thread/status/changed', params: { threadId: 'not-tracked' } }) })
     await act(async () => { await vi.advanceTimersByTimeAsync(200) })
     expect(invalidate).not.toHaveBeenCalled()
+    act(() => {
+        receive({ method: 'hapi/activity', params: { threadId: 'tracked', at: 250 } })
+        receive({ method: 'hapi/activity', params: { threadId: 'tracked', at: 200 } })
+    })
+    expect(client.getQueryData<{ sessions: Array<{ lastActivityAt?: number }> }>(queryKeys.sessions)?.sessions[0]?.lastActivityAt).toBe(250)
+    expect(invalidate).not.toHaveBeenCalled()
     act(() => receive({ method: 'thread/status/changed', params: { threadId: 'tracked' } }))
     await act(async () => { await vi.advanceTimersByTimeAsync(200) })
     expect(invalidate).toHaveBeenCalledTimes(1)
