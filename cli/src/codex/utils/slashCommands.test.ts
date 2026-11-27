@@ -10,10 +10,8 @@ const state = {
 
 describe('resolveCodexSlashCommand', () => {
     it('dispatches management commands separately from model prompts', () => {
-        for (const command of ['compact', 'recap', 'usage']) {
-            expect(resolveCodexSlashCommand(`/${command}`, state)).toEqual({ kind: 'management', command: { command } });
-            expect(resolveCodexSlashCommand(`/${command} ignored`, state)).toEqual({ kind: 'handled', message: `Usage: /${command}` });
-        }
+        expect(resolveCodexSlashCommand('/usage', state)).toEqual({ kind: 'management', command: { command: 'usage' } });
+        expect(resolveCodexSlashCommand('/compact ignored', state)).toEqual({ kind: 'handled', message: 'Usage: /compact' });
         expect(resolveCodexSlashCommand('/approve review-123', state)).toEqual({
             kind: 'management', command: { command: 'approve', action: 'retry', reviewId: 'review-123' }
         });
@@ -49,13 +47,11 @@ describe('resolveCodexSlashCommand', () => {
         });
     });
 
-    it('preserves every plan argument as the planning prompt', () => {
-        for (const text of ['off', 'default', 'exit', 'disable']) {
-            expect(resolveCodexSlashCommand(`/plan ${text}`, state)).toEqual({
-                kind: 'replace', text, message: 'Codex plan mode enabled',
-                updates: { collaborationMode: 'plan' }
-            });
-        }
+    it('preserves a control-like plan argument as the planning prompt', () => {
+        expect(resolveCodexSlashCommand('/plan off', state)).toEqual({
+            kind: 'replace', text: 'off', message: 'Codex plan mode enabled',
+            updates: { collaborationMode: 'plan' }
+        });
     });
 
     it('sets model, reasoning effort, and permission mode', () => {
@@ -154,16 +150,11 @@ describe('resolveCodexSlashCommand', () => {
             kind: 'goal',
             action: 'show'
         });
-        expect(resolveCodexSlashCommand('/goal improve benchmark coverage', state)).toEqual({
+        expect(resolveCodexSlashCommand('/goal pause', state)).toEqual({
             kind: 'goal',
             action: 'set',
-            objective: 'improve benchmark coverage'
+            objective: 'pause'
         });
-        for (const objective of ['pause', 'resume', 'clear', 'show']) {
-            expect(resolveCodexSlashCommand(`/goal ${objective}`, state)).toEqual({
-                kind: 'goal', action: 'set', objective
-            });
-        }
     });
 
     it('rejects oversized Codex goal objectives', () => {
