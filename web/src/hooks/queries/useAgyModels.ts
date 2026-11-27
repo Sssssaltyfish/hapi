@@ -7,6 +7,7 @@ import { queryKeys } from '@/lib/query-keys'
 export function useAgyModels(args: {
     api: ApiClient | null
     machineId?: string | null
+    sessionId?: string | null
     enabled?: boolean
 }): {
     availableModels: AgyModelSummary[]
@@ -23,21 +24,26 @@ export function useAgyModels(args: {
     isFetching: boolean
     refetch: () => void
 } {
-    const { api, machineId } = args
-    const enabled = Boolean(args.enabled && api && machineId)
+    const { api, machineId, sessionId } = args
+    const enabled = Boolean(args.enabled && api && (sessionId || machineId))
     // Spent on the very next fetch so mount and focus refetches stay answerable
     // from the machine's cache; only Retry means that cache is not wanted.
     const forceRefreshRef = useRef(false)
 
     const query = useQuery({
-        queryKey: machineId
-            ? queryKeys.machineAgyModels(machineId)
-            : ['machine-agy-models', 'unknown'] as const,
+        queryKey: sessionId
+            ? queryKeys.sessionAgyModels(sessionId)
+            : machineId
+                ? queryKeys.machineAgyModels(machineId)
+                : ['machine-agy-models', 'unknown'] as const,
         queryFn: async () => {
             const refresh = forceRefreshRef.current
             forceRefreshRef.current = false
             if (!api) {
                 throw new Error('API unavailable')
+            }
+            if (sessionId) {
+                return await api.getSessionAgyModels(sessionId)
             }
             if (!machineId) {
                 throw new Error('Agy models target unavailable')

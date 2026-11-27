@@ -106,11 +106,12 @@ export function getClaudeCatalogOptions(catalog: readonly ClaudeModelSummary[], 
 }
 
 function getAgyModelOptions(currentModel?: string | null, customOptions?: ModelOption[]): ModelOption[] {
-    // The built-in list stands in until the machine answers. Neither list carries
-    // a null entry: agy has no mid-session "back to default".
-    const machineOptions = (customOptions ?? []).filter((option) => Boolean(option.value))
-    const options = machineOptions.length > 0
-        ? machineOptions
+    // Undefined retains the legacy machine fallback; an explicitly empty ACP
+    // catalog cannot prove any preset is available. Neither list carries a null
+    // entry: agy has no mid-session "back to default".
+    const catalogOptions = (customOptions ?? []).filter((option) => Boolean(option.value))
+    const options = customOptions !== undefined
+        ? catalogOptions
         : getAgyModelChoices(MODEL_OPTIONS.agy.filter((m) => m.value !== 'auto').map((m) => ({
             modelId: m.value, name: m.label
         }))).map((m) => ({ value: m.modelId, label: m.name }))

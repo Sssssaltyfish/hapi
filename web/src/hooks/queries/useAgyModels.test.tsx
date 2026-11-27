@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import type { PropsWithChildren } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
+import type { AgyModelsResponse } from '@/types/api'
 import { useAgyModels } from './useAgyModels'
 import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
 
@@ -13,6 +14,29 @@ function wrapper(queryClient: QueryClient) {
 }
 
 describe('useAgyModels', () => {
+    it('uses isolated native catalogs for ACP sessions instead of the machine listing', async () => {
+        const getSessionAgyModels = vi.fn<(id: string) => Promise<AgyModelsResponse>>(async (id) => ({
+            success: true, availableModels: [{ modelId: `${id}-model` }], currentModelId: `${id}-model`,
+        }))
+        const getMachineAgyModels = vi.fn()
+        const api = { getSessionAgyModels, getMachineAgyModels } as unknown as ApiClient
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        const { result, rerender } = renderHook(({ sessionId }) => useAgyModels({
+            api, sessionId, machineId: 'same-machine', enabled: true,
+        }), { wrapper: wrapper(queryClient), initialProps: { sessionId: 'first' } })
+        await waitFor(() => expect(result.current.currentModelId).toBe('first-model'))
+        rerender({ sessionId: 'second' })
+        await waitFor(() => expect(result.current.currentModelId).toBe('second-model'))
+        act(() => { result.current.refetch() })
+        await waitFor(() => expect(getSessionAgyModels).toHaveBeenCalledTimes(3))
+        getSessionAgyModels.mockResolvedValueOnce({ success: false, error: 'ACP unavailable' })
+        act(() => { result.current.refetch() })
+        await waitFor(() => expect(result.current.error).toBe('ACP unavailable'))
+        expect(result.current.availableModels).toEqual([])
+        expect(getMachineAgyModels).not.toHaveBeenCalled()
+        queryClient.clear()
+    })
+
     it('forces a re-probe for the retry that follows, then goes back to the cached catalog', async () => {
         const getMachineAgyModels = vi.fn(async () => ({
             success: true,

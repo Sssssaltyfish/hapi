@@ -43,6 +43,7 @@ export const queryKeys = {
     sessionKimiReasoningEffortOptions: (sessionId: string, model: string | null) => ['session-kimi-reasoning-effort-options', sessionId, model] as const,
     sessionGrokReasoningEffortOptions: (sessionId: string) => ['session-grok-reasoning-effort-options', sessionId] as const,
     machineAgyModels: (machineId: string) => ['machine-agy-models', machineId] as const,
+    sessionAgyModels: (sessionId: string) => ['session-agy-models', sessionId] as const,
     machineDshModels: (machineId: string) => ['machine-dsh-models', machineId] as const,
     sessionDshModels: (sessionId: string) => ['session-dsh-models', sessionId] as const,
     machinePiModels: (machineId: string) => ['machine-pi-models', machineId] as const,

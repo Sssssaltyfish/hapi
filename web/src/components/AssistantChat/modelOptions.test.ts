@@ -43,11 +43,12 @@ describe('getModelOptionsForFlavor', () => {
         expect(options[0]).toEqual({ value: 'gemini-9.9-experimental', label: 'gemini-9.9-experimental' })
     })
 
-    it('falls back to the built-in AGY mirror until the machine catalog arrives', () => {
-        const withoutCatalog = getModelOptionsForFlavor('agy', null, [])
-
-        expect(withoutCatalog).toEqual(getModelOptionsForFlavor('agy', null))
-        expect(withoutCatalog.length).toBeGreaterThan(0)
+    it('keeps the legacy AGY fallback separate from an empty native catalog', () => {
+        expect(getModelOptionsForFlavor('agy', null).length).toBeGreaterThan(0)
+        expect(getModelOptionsForFlavor('agy', null, [])).toEqual([])
+        expect(getModelOptionsForFlavor('agy', 'native-current', [])).toEqual([
+            { value: 'native-current', label: 'native-current' }
+        ])
     })
 
     it('returns Gemini model options for gemini flavor', () => {

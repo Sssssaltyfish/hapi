@@ -2527,6 +2527,25 @@ export function createSessionsRoutes(
         }
     })
 
+    app.get('/sessions/:id/agy-models', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
+        if (sessionResult instanceof Response) return sessionResult
+        const metadata = sessionResult.session.metadata
+        if (metadata?.flavor !== 'agy' || metadata.agyProtocol !== 'acp') {
+            return c.json({ success: false, error: 'Live Antigravity models require an ACP session' }, 400)
+        }
+        try {
+            return c.json(await engine.listAgyModelsForSession(sessionResult.sessionId))
+        } catch (error) {
+            if (error instanceof RpcTargetMissingError) {
+                return c.json({ success: false, error: error.message, code: RPC_TARGET_MISSING_ERROR_CODE }, 503)
+            }
+            return c.json({ success: false, error: error instanceof Error ? error.message : 'Failed to list Antigravity models' }, 500)
+        }
+    })
+
     app.get('/sessions/:id/dsh-models', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) return engine

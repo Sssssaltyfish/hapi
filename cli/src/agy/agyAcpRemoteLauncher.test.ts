@@ -67,7 +67,7 @@ class FakeAgyBackend {
         if (this.resumeError) throw this.resumeError;
         return config.sessionId;
     }
-    getSessionModelsMetadata() {
+    getSessionModelsMetadata(): ReturnType<AcpSdkBackend['getSessionModelsMetadata']> {
         return { availableModels: [], currentModelId: this.currentModelId };
     }
     async setMode(_sessionId: string, modeId: string): Promise<void> {
@@ -307,6 +307,53 @@ describe('AgyAcpRemoteLauncher', () => {
 
     afterEach(() => {
         vi.clearAllMocks();
+    });
+
+    it('waits for startup and serves the negotiated session catalog without another agent process', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        let ready!: () => void;
+        backend.initializeGate = new Promise(resolve => { ready = resolve; });
+        const models = {
+            availableModels: [{ modelId: 'gemini-next-high', name: 'Gemini Next (High)' }],
+            currentModelId: 'gemini-next-high'
+        };
+        vi.spyOn(backend, 'getSessionModelsMetadata').mockReturnValue(models);
+        const { run, created } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.calls).toEqual(['initialize']));
+        const handler = client.rpcHandlerManager.handlers.get(RPC_METHODS.ListAgyModels)!;
+        let answered = false;
+        const listing = handler().then(result => { answered = true; return result; });
+        await Promise.resolve();
+        expect(answered).toBe(false);
+        ready();
+        expect(await listing).toEqual({ success: true, ...models });
+        expect(await session.readAcpModels!()).toEqual({ success: true, ...models });
+        expect(created).toEqual([backend]);
+        expect(backend.setModelCalls).toEqual([]);
+        queue.close();
+        await run;
+        expect(session.readAcpModels).toBeNull();
+        expect(await handler()).toMatchObject({ success: false });
+    });
+
+    it('does not serve a dead backend catalog and follows the replacement ACP session', async () => {
+        const { session, queue, client } = makeSession();
+        const first = new FakeAgyBackend();
+        const second = new FakeAgyBackend();
+        const models = { availableModels: [{ modelId: 'replacement-only' }], currentModelId: 'replacement-only' };
+        vi.spyOn(second, 'getSessionModelsMetadata').mockReturnValue(models);
+        const { run, created } = launch(session, [first, second]);
+        await vi.waitFor(() => expect(client.rpcHandlerManager.handlers.has(RPC_METHODS.Abort)).toBe(true));
+        const handler = client.rpcHandlerManager.handlers.get(RPC_METHODS.ListAgyModels)!;
+        first.alive = false;
+        expect(await handler()).toMatchObject({ success: false });
+        queue.push('continue', REVIEW, 'after-restart');
+        await vi.waitFor(() => expect(second.prompts).toHaveLength(1));
+        expect(await handler()).toEqual({ success: true, ...models });
+        expect(created).toEqual([first, second]);
+        queue.close();
+        await run;
     });
 
     it('opens a new conversation, sends text prompts, and reports ready', async () => {

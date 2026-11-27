@@ -4,6 +4,7 @@ import { AgentSessionBase } from '@/agent/sessionBase';
 import type { AgyMode, PermissionMode } from './types';
 import type { LocalLaunchExitReason } from '@/agent/localLaunchPolicy';
 import type { SessionEffort, SessionModel } from '@/api/types';
+import type { AgyModelsResponse } from '@hapi/protocol';
 
 type LocalLaunchFailure = {
     message: string;
@@ -18,6 +19,8 @@ type LocalLaunchFailure = {
 export class AgySession extends AgentSessionBase<AgyMode> {
     readonly startedBy: 'runner' | 'terminal';
     localLaunchFailure: LocalLaunchFailure | null = null;
+    /** Reads the running ACP session; absent for the legacy stream-json driver. */
+    readAcpModels: (() => Promise<AgyModelsResponse>) | null = null;
 
     constructor(opts: {
         api: ApiClient;

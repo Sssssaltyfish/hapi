@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
+import type { AgyModelsResponse } from '@hapi/protocol'
 import type { MessageQueue2 } from '@/utils/MessageQueue2'
 import type { AgyMode } from './types'
 
@@ -175,6 +176,30 @@ describe('runAgy model and effort config', () => {
         })
         await runAgy({ model: 'gemini-4-argon-medium', workingDirectory: '/tmp' })
         expect(mocks.cleanup).toHaveBeenCalledOnce()
+    })
+
+    it('validates an ACP model change against the running session rather than the machine catalog', async () => {
+        const nativeModels = vi.fn<() => Promise<AgyModelsResponse>>(async () => ({
+            success: true,
+            availableModels: [{ modelId: 'gemini-4-argon-low' }, { modelId: 'gemini-4-argon-high' }],
+        }))
+        mocks.loop.mockImplementation(async ({ onSessionReady }: { onSessionReady: (instance: unknown) => void }) => {
+            onSessionReady({
+                readAcpModels: nativeModels,
+                setPermissionMode: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), pushKeepAlive: vi.fn(),
+            })
+            const handler = getConfigHandler()
+            // The machine allows max but this ACP session offers low/high only.
+            await expect(handler({ effort: 'max' })).rejects.toThrow('does not support effort max')
+            // Low exists only on this ACP session, not in the machine listing.
+            await expect(handler({ effort: 'low' })).resolves.toEqual({
+                applied: { model: 'gemini-4-argon', effort: 'low' },
+            })
+            nativeModels.mockResolvedValueOnce({ success: false, error: 'ACP unavailable' })
+            await expect(handler({ effort: 'high' })).rejects.toThrow('ACP unavailable')
+        })
+        await runAgy({ model: 'gemini-4-argon-high', workingDirectory: '/tmp' })
+        expect(mocks.listModels).toHaveBeenCalledOnce() // Launch only; runtime requests read ACP.
     })
 
     it('rejects an invalid RPC effort before changing runtime state', async () => {

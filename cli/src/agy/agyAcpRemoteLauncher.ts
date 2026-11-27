@@ -2,7 +2,7 @@ import React from 'react';
 import { randomUUID } from 'node:crypto';
 import type { RawJSONLines } from '@/claude/types';
 import { statSync, watch, type BigIntStats, type FSWatcher } from 'node:fs';
-import { RPC_METHODS, splitAgyModelSelection } from '@hapi/protocol';
+import { RPC_METHODS, splitAgyModelSelection, type AgyModelsResponse } from '@hapi/protocol';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
 import { logger } from '@/ui/logger';
 import { RemoteModeDisplay } from '@/ui/ink/RemoteModeDisplay';
@@ -377,6 +377,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             RPC_METHODS.ListSlashCommands,
             async () => await this.handleListSlashCommands()
         );
+        session.readAcpModels = () => this.handleListModels();
+        session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ListAgyModels, session.readAcpModels);
         try {
             await this.startBackend(session.sessionId);
         } catch (error) {
@@ -844,6 +846,26 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         for (const resolve of this.availableCommandsWaiters.splice(0)) {
             resolve();
         }
+    }
+
+    private async handleListModels(): Promise<AgyModelsResponse> {
+        // Use this session's negotiated catalog, not a second `agy models`
+        // process whose account, defaults or cached listing may differ.
+        await this.startBackendPromise?.catch(() => {});
+        const backend = this.backend;
+        const sessionId = this.acpSessionId;
+        if (this.shouldExit || !backend || this.backendLost || !backend.isTransportAlive() || !sessionId) {
+            return { success: false, error: 'Antigravity ACP session is not available' };
+        }
+        const models = backend.getSessionModelsMetadata(sessionId);
+        if (!models) {
+            return { success: false, error: 'Antigravity ACP model metadata is not available' };
+        }
+        return {
+            success: true,
+            availableModels: models.availableModels.map(({ modelId, name }) => ({ modelId, name })),
+            currentModelId: models.currentModelId
+        };
     }
 
     private async handleListSlashCommands(): Promise<ListSlashCommandsResponse> {
@@ -2187,6 +2209,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     protected async cleanup(): Promise<void> {
+        this.session.readAcpModels = null;
         this.clearAbortHandlers(this.session.client.rpcHandlerManager);
         this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.SteerQueuedMessage, async () => ({
             steered: false,

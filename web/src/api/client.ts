@@ -1343,6 +1343,10 @@ export class ApiClient {
         )
     }
 
+    async getSessionAgyModels(sessionId: string): Promise<AgyModelsResponse> {
+        return await this.request<AgyModelsResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/agy-models`)
+    }
+
     async getMachineClaudeModels(machineId: string): Promise<ClaudeModelsResponse> {
         return await this.request<ClaudeModelsResponse>(
             `/api/machines/${encodeURIComponent(machineId)}/claude-models`

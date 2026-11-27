@@ -6802,6 +6802,10 @@ export class SyncEngine {
         ) as RpcListPiModelsResponse
     }
 
+    async listAgyModelsForSession(sessionId: string): Promise<RpcListAgyModelsResponse> {
+        return await this.rpcGateway.listAgyModelsForSession(sessionId)
+    }
+
     async listPiModelsForSession(sessionId: string): Promise<RpcListPiModelsResponse> {
         return await this.modelListCache.get(
             `${sessionId}|pi-models`,

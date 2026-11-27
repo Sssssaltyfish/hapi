@@ -132,7 +132,11 @@ export async function runAgy(opts: {
                 await initialized;
                 let selection;
                 if (config.model !== undefined || config.effort !== undefined) {
-                    const models = await listAgyModels();
+                    const nativeModels = await sessionWrapperRef.current?.readAcpModels?.();
+                    if (nativeModels && !nativeModels.success) {
+                        throw new Error(nativeModels.error ?? 'Antigravity ACP model metadata is not available');
+                    }
+                    const models = nativeModels ?? await listAgyModels();
                     const model = config.model === undefined ? sessionModel : config.model;
                     const effort = config.effort !== undefined
                         ? config.effort

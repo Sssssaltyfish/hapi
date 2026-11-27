@@ -631,6 +631,31 @@ describe('sessions routes', () => {
         })
     })
 
+    it('reads an ACP catalog only through the resolved active session in the caller namespace', async () => {
+        const session = createSession({ metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy', agyProtocol: 'acp' } })
+        const captured: string[] = []
+        const catalog = { success: true, availableModels: [{ modelId: 'native-model', name: 'Native model' }], currentModelId: 'native-model' }
+        const engine: Partial<SyncEngine> = {
+            resolveSessionAccess: (_id, namespace) => namespace === session.namespace
+                ? { ok: true, sessionId: session.id, session }
+                : { ok: false, reason: 'access-denied' },
+            listAgyModelsForSession: async id => { captured.push(id); return catalog },
+        }
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => { c.set('namespace', c.req.header('x-test-namespace') ?? 'default'); await next() })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
+        const response = await app.request('/api/sessions/session-1/agy-models')
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual(catalog)
+        expect((await app.request('/api/sessions/session-1/agy-models', { headers: { 'x-test-namespace': 'other' } })).status).toBe(403)
+        session.active = false
+        expect((await app.request('/api/sessions/session-1/agy-models')).status).toBe(409)
+        session.active = true
+        session.metadata!.agyProtocol = undefined
+        expect((await app.request('/api/sessions/session-1/agy-models')).status).toBe(400)
+        expect(captured).toEqual(['session-1'])
+    })
+
     it('returns a stable code when the DSH session model RPC target is absent', async () => {
         const session = createSession({
             metadata: { path: '/tmp/project', host: 'localhost', flavor: 'dsh' }

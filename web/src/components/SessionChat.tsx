@@ -181,9 +181,8 @@ export function resolvePiContextWindow(
 }
 
 /**
- * Composer options for an agy session, from the same machine catalog New Session
- * reads. `undefined` until the machine answers, so the picker falls back to the
- * built-in list rather than rendering empty.
+ * Concrete model families from an AGY catalog. The caller distinguishes an
+ * empty native catalog from the legacy machine-catalog fallback.
  */
 export function buildAgyComposerModelOptions(
     availableModels: AgyModelSummary[]
@@ -1401,28 +1400,30 @@ function SessionChatInner(props: SessionChatProps) {
         sessionCliModelSkus,
         props.session.model
     ])
+    const agyAcpSessionId = agentFlavor === 'agy' && props.session.metadata?.agyProtocol === 'acp' ? props.session.id : undefined
     const agyModelsState = useAgyModels({
         api: props.api,
         machineId: sessionMachineId,
-        enabled: agentFlavor === 'agy' && props.session.active && Boolean(sessionMachineId)
+        sessionId: agyAcpSessionId,
+        enabled: agentFlavor === 'agy' && props.session.active && Boolean(sessionMachineId || agyAcpSessionId)
     })
-    // Options only: the composer has no surface for a catalog warning, so a
-    // machine whose sign-in has lapsed shows its last known list here and New
-    // Session is where that gets explained.
+    // An ACP session's empty/failed catalog must not offer unverified presets.
+    // Legacy sessions retain the existing machine-catalog fallback.
     const agyModelOptions = useMemo(() => (
         agentFlavor === 'agy'
-            ? buildAgyComposerModelOptions(agyModelsState.availableModels)
+            ? buildAgyComposerModelOptions(agyModelsState.availableModels) ?? (agyAcpSessionId ? [] : undefined)
             : undefined
-    ), [agentFlavor, agyModelsState.availableModels])
+    ), [agentFlavor, agyModelsState.availableModels, agyAcpSessionId])
     const agyChoices = useMemo(() => getAgyModelChoices(
         agyModelsState.availableModels.length > 0
             ? agyModelsState.availableModels
-            : AGY_MODEL_PRESETS.map((modelId) => ({ modelId, name: AGY_MODEL_LABELS[modelId] }))
-    ), [agyModelsState.availableModels])
-    const agySelection = splitAgyModelSelection(props.session.model)
-    const agySelectedChoice = agyChoices.find((choice) => choice.modelId === props.session.model)
+            : agyAcpSessionId ? [] : AGY_MODEL_PRESETS.map((modelId) => ({ modelId, name: AGY_MODEL_LABELS[modelId] }))
+    ), [agyModelsState.availableModels, agyAcpSessionId])
+    const agySelectedModel = props.session.model ?? (agyAcpSessionId ? agyModelsState.currentModelId : null)
+    const agySelection = splitAgyModelSelection(agySelectedModel)
+    const agySelectedChoice = agyChoices.find((choice) => choice.modelId === agySelectedModel)
         ?? agyChoices.find((choice) => choice.modelId === agySelection.model)
-    const agyCurrentModel = agySelectedChoice?.modelId ?? props.session.model
+    const agyCurrentModel = agySelectedChoice?.modelId ?? agySelectedModel
     const agyCurrentEffort = agySelectedChoice?.supportedEfforts.length
         ? props.session.effort ?? agySelection.effort
         : null
