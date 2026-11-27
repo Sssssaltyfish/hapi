@@ -35,8 +35,11 @@ import { createGitRoutes } from './routes/git'
 import { createCliRoutes } from './routes/cli'
 import { createCodexDesktopRoutes } from './routes/codexDesktop'
 import { createLocalSessionRoutes } from './routes/localSessions/createLocalSessionRoutes'
-import { PI_LOCAL_SESSION_SOURCE, OPENCODE_LOCAL_SESSION_SOURCE, CLAUDE_LOCAL_SESSION_SOURCE } from './routes/localSessions/sources'
 import { createCursorLocalSessionRoutes } from './routes/cursorLocalSessions'
+import { PI_LOCAL_SESSION_SOURCE, OPENCODE_LOCAL_SESSION_SOURCE, CLAUDE_LOCAL_SESSION_SOURCE } from './routes/localSessions/sources'
+import { createCodexNativeRoutes } from './routes/codexNative'
+import { NativeRegistry } from '../codexNative/registry'
+import { nativeSessionMiddleware } from '../codexNative/sessionMiddleware'
 import { createPushRoutes } from './routes/push'
 import { createDevicesRoutes } from './routes/devices'
 import { createVoiceRoutes } from './routes/voice'
@@ -310,6 +313,7 @@ function serveEmbeddedAsset(
 }
 
 export function createWebApp(options: {
+    nativeRegistry?: NativeRegistry
     getSyncEngine: () => SyncEngine | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
@@ -327,6 +331,7 @@ export function createWebApp(options: {
     app.use('*', logger())
 
     const configuration = getConfiguration()
+    const nativeRegistry = options.nativeRegistry ?? new NativeRegistry(undefined, undefined, { dataDir: configuration.dataDir })
     const corsOrigins = options.corsOrigins ?? configuration.corsOrigins
     const corsOriginOption = corsOrigins.includes('*') ? '*' : corsOrigins
     const corsMiddleware = cors({
@@ -378,7 +383,7 @@ export function createWebApp(options: {
         }
     }))
 
-    app.route('/cli', createCliRoutes(options.getSyncEngine))
+    app.route('/cli', createCliRoutes(options.getSyncEngine, nativeRegistry))
 
     app.route('/api', createAuthRoutes(options.jwtSecret, options.store))
     app.route('/api', createBindRoutes(options.jwtSecret, options.store))
@@ -395,8 +400,9 @@ export function createWebApp(options: {
     app.use('/api/*', createAuthMiddleware(options.jwtSecret))
     app.route('/api', createFeaturesRoutes())
     app.route('/api', createPasskeyManagementRoutes(passkeyDeps))
-    app.route('/api', createEventsRoutes(options.getSseManager, options.getSyncEngine, options.getVisibilityTracker))
-    app.route('/api', createSessionsRoutes(options.getSyncEngine))
+    app.use('/api/sessions/*', nativeSessionMiddleware(nativeRegistry, options.getSyncEngine))
+    app.route('/api', createEventsRoutes(options.getSseManager, options.getSyncEngine, options.getVisibilityTracker, nativeRegistry))
+    app.route('/api', createSessionsRoutes(options.getSyncEngine, { nativeRegistry }))
     app.route('/api', createMessagesRoutes(options.getSyncEngine))
     app.route('/api', createPermissionsRoutes(options.getSyncEngine))
     app.route('/api', createMachinesRoutes(options.getSyncEngine, { dataDir: configuration.dataDir }))
@@ -404,6 +410,7 @@ export function createWebApp(options: {
     app.route('/api', createHubSettingsRoutes(configuration.dataDir, options.getSyncEngine))
     app.route('/api', createUsageRoutes(options.store, options.getSyncEngine))
     app.route('/api', createActivityRoutes(options.store))
+    app.route('/api', createCodexNativeRoutes(nativeRegistry))
     app.route('/api', createGitRoutes(options.getSyncEngine))
     // 中文注释：这里提供两类 Codex 辅助能力：扫描本地 transcript 以导入到 Hapi，以及按需重启 Codex Desktop 客户端。
     app.route('/api', createCodexDesktopRoutes({
@@ -575,6 +582,7 @@ from GitHub Pages instead of through the relay tunnel.
 }
 
 export async function startWebServer(options: {
+    nativeRegistry?: NativeRegistry
     getSyncEngine: () => SyncEngine | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
@@ -589,6 +597,7 @@ export async function startWebServer(options: {
     const isCompiled = isBunCompiled()
     const embeddedAssetMap = isCompiled ? await loadEmbeddedAssetMap() : null
     const app = createWebApp({
+        nativeRegistry: options.nativeRegistry,
         getSyncEngine: options.getSyncEngine,
         getSseManager: options.getSseManager,
         getVisibilityTracker: options.getVisibilityTracker,

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { z } from 'zod';
+import { isCodexDesktopOwned } from '@hapi/protocol';
 import { ApiClient } from '@/api/api';
 import { readRunnerState } from '@/persistence';
 import { isProcessAlive, killProcessByChildProcess } from '@/utils/process';
@@ -12,8 +13,9 @@ import { runSharedRuntime, type RuntimeReady } from './runtime';
 export async function runtimeControl(runtime: CodexRuntimeRecord, method: string, sessionId: string): Promise<unknown> {
     if (!runtimeAlive(runtime)) throw new Error('Shared runtime is not alive');
     if (runtime.kind === 'attached') {
-        const { attachedRuntimeControl } = await import('./attachedControl');
-        return attachedRuntimeControl(runtime, method, sessionId);
+        if (method !== 'hapi/stopSession') throw new Error('Legacy Desktop workers only accept a stop request');
+        const { stopLegacyAttachedWorker } = await import('./attachedControl');
+        return stopLegacyAttachedWorker(runtime, sessionId);
     }
     const client = new CodexAppServerClient({ endpoint: runtime.endpoint, token: runtime.token });
     client.setServerRequestHandler(() => {});
@@ -59,7 +61,7 @@ export async function runSharedCodex(raw: SharedLaunchOptions): Promise<void> {
     if (options.existingSessionId && !options.reservedSessionId) {
         const api = await ApiClient.create();
         const session = await api.getSession(options.existingSessionId);
-        if (session.metadata?.codexRuntime?.kind === 'attached') throw new Error('Use hapi attach for this external thread; owned resume is disabled');
+        if (isCodexDesktopOwned(session.metadata)) throw new Error('Use hapi attach for this Desktop thread; it is managed by the native Hub connection');
         const runtime = await findRuntime(session.id);
         if (runtime) {
             if (options.startedBy === 'runner') throw new Error('Shared session is already running; attach instead of spawning another execution');

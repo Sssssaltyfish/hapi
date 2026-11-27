@@ -6,6 +6,7 @@ import {
     CreateOrLoadSessionRequestSchema,
     ClearOpencodeSessionCallbackRequestSchema,
     CursorMigrateToAcpRequestSchema,
+    isCodexDesktopOwned,
     PROTOCOL_VERSION,
     SetExternalRefsRequestSchema,
     UpsertExternalRefRequestSchema,
@@ -21,6 +22,7 @@ import { parseAccessToken } from '../../utils/accessToken'
 import { acceptsGzip } from '../sseCompression'
 import type { Machine, Session, SyncEngine } from '../../sync/syncEngine'
 import { SessionIdentityConflictError, SessionNotAdoptableError } from '../../store/sessions'
+import { parseNativeSessionId, type NativeRegistry } from '../../codexNative/registry'
 
 const bearerSchema = z.string().regex(/^Bearer\s+(.+)$/i)
 
@@ -74,7 +76,7 @@ function clearErrorStatus(code: string): 403 | 404 | 409 | 500 {
                 : 500
 }
 
-export function createCliRoutes(getSyncEngine: () => SyncEngine | null): Hono<CliEnv> {
+export function createCliRoutes(getSyncEngine: () => SyncEngine | null, nativeRegistry?: NativeRegistry): Hono<CliEnv> {
     const app = new Hono<CliEnv>()
 
     app.use('*', async (c, next) => {
@@ -116,6 +118,34 @@ export function createCliRoutes(getSyncEngine: () => SyncEngine | null): Hono<Cl
         }
     })
 
+    app.post('/codex-desktop/:operation', async c => {
+        const operation = c.req.param('operation')
+        if (operation !== 'attach' && operation !== 'detach') return c.json({ error: 'Unknown Desktop operation' }, 404)
+        const engine = getSyncEngine()
+        if (!nativeRegistry || !engine) return c.json({ error: 'Desktop registry unavailable' }, 503)
+        const id = z.string().min(1).max(512)
+        const request = operation === 'attach'
+            ? z.object({ machineId: id, endpointId: id, threadId: id, mode: z.enum(['manual', 'auto']) }).strict()
+            : z.object({ machineId: id, sessionId: id }).strict()
+        const parsed = request.safeParse(await c.req.json().catch(() => null))
+        if (!parsed.success) return c.json({ error: 'Invalid Desktop operation' }, 400)
+        const namespace = c.get('namespace')
+        const input = parsed.data
+        const access = resolveMachineForNamespace(engine, input.machineId, namespace)
+        if (!access.ok) return c.json({ error: access.error }, access.status)
+        try {
+            await nativeRegistry.refresh()
+            const result = 'threadId' in input
+                ? await nativeRegistry.attachDesktop(namespace, input.machineId, input.endpointId, input.threadId, input.mode,
+                    sessionId => engine.handleRealtimeEvent({ type: 'session-added', namespace, sessionId }))
+                : await nativeRegistry.detachDesktop(namespace, input.machineId, input.sessionId,
+                    sessionId => engine.handleRealtimeEvent({ type: 'session-removed', namespace, sessionId }))
+            return c.json(result)
+        } catch (error) {
+            return c.json({ error: error instanceof Error ? error.message : 'Desktop operation failed' }, 409)
+        }
+    })
+
     app.post('/sessions', async (c) => {
         const engine = getSyncEngine()
         if (!engine) {
@@ -128,6 +158,10 @@ export function createCliRoutes(getSyncEngine: () => SyncEngine | null): Hono<Cl
         }
 
         const namespace = c.get('namespace')
+        const id = parsed.data.id
+        if (isCodexDesktopOwned(parsed.data.metadata) || (id && parseNativeSessionId(id))) {
+            return c.json({ error: 'Desktop threads must be attached through their native endpoint' }, 409)
+        }
         const machineInput = parsed.data.machine
         if (machineInput) {
             const existingMachine = engine.getMachine(machineInput.id)
@@ -188,6 +222,21 @@ export function createCliRoutes(getSyncEngine: () => SyncEngine | null): Hono<Cl
             }
             throw error
         }
+    })
+
+    app.post('/sessions/:id/native-archive', async (c) => {
+        const engine = getSyncEngine()
+        if (!engine) return c.json({ error: 'Not ready' }, 503)
+        const body = z.object({ machineId: z.string().min(1), threadId: z.string().min(1) }).safeParse(await c.req.json().catch(() => null))
+        if (!body.success) return c.json({ error: 'Invalid body' }, 400)
+        const access = resolveSessionForNamespace(engine, c.req.param('id'), c.get('namespace'))
+        if (!access.ok) return c.json({ error: access.error }, access.status)
+        const metadata = access.session.metadata
+        if (metadata?.machineId !== body.data.machineId || metadata?.flavor !== 'codex' || metadata?.codexSessionId !== body.data.threadId) {
+            return c.json({ error: 'Native session mapping mismatch' }, 409)
+        }
+        if (metadata.lifecycleState !== 'archived' || access.session.active) engine.reconcileNativeArchive(access.sessionId)
+        return c.json({ ok: true })
     })
 
     app.get('/sessions/resumable', (c) => {

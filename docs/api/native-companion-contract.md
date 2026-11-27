@@ -20,6 +20,35 @@ apps also provide interactive sessions and chat; see the [native app guide](../g
 and [client contract](./client-contract/index.md). The hub retains direct-FCM
 support for `wear` registrations; the repository does not include a Wear OS app.
 
+### Codex Desktop sessions
+
+The phone session list includes tracked Desktop threads under their canonical
+`codex-native:<endpoint>:<thread>` IDs. Opening one reads the daemon's history
+in pages. The ordinary phone endpoints handle sending text and attachments,
+queue inspection, cancellation, steering, interrupt, model and reasoning effort
+selection, and replies to blocking command approvals, file approvals and user
+questions. Opening the session's event stream subscribes to that thread with
+historical turns excluded. On reconnect the phone reconciles with REST.
+Messages and pending requests stay in Codex. The Hub keeps a bounded set of
+cursor positions in memory to translate the phone's numeric history cursors.
+An expired cursor returns a fresh tail snapshot.
+
+Background push for Desktop conversations is unavailable. The endpoint's catalog
+events report thread status and directory changes. A status such as
+`waitingOnApproval` carries neither the request ID nor the prompt. Codex replays
+the actual request to a client subscribed to that thread. The Hub releases that
+subscription after the last viewer leaves. A future push implementation would
+need a notification preference for followed Desktop threads, a listener that
+can receive or recover authoritative requests and turn outcomes while the phone
+is closed, and a way to pass a transient session snapshot to the existing
+notification channels. Ordinary runner sessions continue to use the background
+push contract below.
+
+Desktop's asynchronous message questions, specialized approval forms, and
+some rich history items have additional presentation and controls in the
+Desktop and web clients. Phone sessions do not provide Desktop file browsing,
+scheduled sends, scratchlists, or Hub input translation.
+
 ---
 
 ## Native device registration

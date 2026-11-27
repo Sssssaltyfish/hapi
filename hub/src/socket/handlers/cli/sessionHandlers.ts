@@ -1,5 +1,6 @@
 import type { ClientToServerEvents } from '@hapi/protocol'
 import { z } from 'zod'
+import { isCodexDesktopOwned } from '@hapi/protocol'
 import { randomUUID } from 'node:crypto'
 import type { CopilotAgentMode } from '@hapi/protocol'
 import type { AgentState, BackgroundTask, CodexCollaborationMode, Metadata, PermissionMode } from '@hapi/protocol/types'
@@ -331,6 +332,10 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         }
 
         const { sid, metadata, expectedVersion } = parsed.data
+        if (isCodexDesktopOwned(metadata)) {
+            cb({ result: 'error' })
+            return
+        }
         // Fresh resolve: preserveHubOwnedMetadata below merges against
         // sessionAccess.value.metadata, so the base must be the live row.
         // A memo-stale base would drop a concurrently-set hub-owned key or
@@ -478,7 +483,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         onSessionReady?.(data)
     })
 
-    socket.on('messages-consumed', (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean }) => {
+    socket.on('messages-consumed', (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean; invokedAt?: number }) => {
         if (!data || typeof data.sid !== 'string' || !Array.isArray(data.localIds)) {
             return
         }
@@ -491,7 +496,8 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             emitAccessError('session', data.sid, sessionAccess.reason)
             return
         }
-        const invokedAt = Date.now()
+        const invokedAt = typeof data.invokedAt === 'number' && Number.isFinite(data.invokedAt) && data.invokedAt >= 0
+            ? data.invokedAt : Date.now()
         let sessionUpdatedAt: number
         try {
             sessionUpdatedAt = store.recordMessagesConsumed(

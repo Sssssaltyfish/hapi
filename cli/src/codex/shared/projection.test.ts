@@ -167,12 +167,24 @@ describe('shared history projection', () => {
             { id: 'ok', type: 'commandExecution', command: 'echo ok', status: 'completed', exitCode: 0 }
         ];
         for (const item of items) await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn', item });
-        const results = () => send.mock.calls.map(([body]) => parentThreadId ? body.message : body).filter(body => body.type === 'tool-call-result');
+        const results = () => send.mock.calls.map(([body]) => parentThreadId ? body.message : body).filter(body => body?.type === 'tool-call-result');
         expect(results().map(body => body.is_error)).toEqual([true, true, true, false]);
         expect(results()[0].output).toMatchObject({ command: 'sleep 100', exit_code: -1, duration_ms: 2000 });
         projection.reset(); send.mockClear();
         await projection.history({ turns: [{ id: 'turn', status: 'completed', items }] });
         expect(results().map(body => body.is_error)).toEqual([true, true, true, false]);
+    });
+    it('replays native timestamps and acknowledges the first user input once across item start and completion', async () => {
+        const send = vi.fn(), user = vi.fn(), committed = vi.fn(async () => {});
+        const session = { getMetadata: () => ({}), updateMetadata() {}, sendAgentMessage: send, sendUserMessage: user } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', committed);
+        const content = [{ type: 'text', text: 'Question' }];
+        await projection.history({ turns: [{ id: 'turn', startedAt: 1, completedAt: 3, status: 'completed', items: [
+            { type: 'userMessage', id: 'prompt', content }, { type: 'agentMessage', id: 'answer', text: 'Final answer' }
+        ] }] });
+        expect(user.mock.calls).toEqual([['Question', undefined, 'codex:thread:user:prompt', 1000]]);
+        expect(committed).toHaveBeenCalledWith('codex:thread:user:prompt', content, 1000);
+        expect(send).toHaveBeenCalledWith(expect.objectContaining({ message: 'Final answer' }), expect.any(String), 3000);
     });
     it.each([undefined, 'root'])('publishes only final summaries in live output and history replay (parent: %s)', async parentThreadId => {
         const send = vi.fn();
@@ -194,7 +206,8 @@ describe('shared history projection', () => {
         expect(bodies.filter(body => extractNotifySummary(body.message))).toHaveLength(1);
         projection.reset(); send.mockClear();
         await projection.history({ turns: [{ id: 'turn', status: 'completed', items }] });
-        expect(send.mock.calls).toEqual(live);
+        expect(send.mock.calls.filter(([body]) => body.type !== 'agent-run-update')).toEqual(live);
+        if (parentThreadId) expect(send.mock.lastCall?.[0]).toMatchObject({ type: 'agent-run-update', status: 'completed' });
     });
 
     it('keeps plan cards distinct across native turns and stable within each turn', async () => {
@@ -239,7 +252,7 @@ describe('shared history projection', () => {
         const original = send.mock.calls.slice(1, 3);
         projection.reset(); send.mockClear();
         await projection.history({ turns: [{ id: 'turn', status: 'completed', items: [item] }] });
-        expect(send.mock.calls).toEqual(original);
+        expect(send.mock.calls.filter(([body]) => body.type !== 'agent-run-update')).toEqual(original);
     });
 
     it('waits for final proposal content after an active snapshot', async () => {

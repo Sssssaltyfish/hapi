@@ -4,15 +4,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { Hono } from 'hono'
+import type { SyncEvent } from '@hapi/protocol'
 import type { SyncEngine } from '../../sync/syncEngine'
 import { createConfiguration, getConfiguration, resetConfigurationForTests } from '../../configuration'
 import { writeAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
 import { createCliRoutes } from './cli'
 import { SessionIdentityConflictError } from '../../store/sessions'
+import { NativeRegistry } from '../../codexNative/registry'
+import { NativeService } from '../../codexNative/service'
 
-function createApp(engine: Partial<SyncEngine>) {
+function createApp(engine: Partial<SyncEngine>, nativeRegistry?: NativeRegistry) {
     const app = new Hono()
-    app.route('/cli', createCliRoutes(() => engine as SyncEngine))
+    app.route('/cli', createCliRoutes(() => engine as SyncEngine, nativeRegistry))
     return app
 }
 
@@ -84,6 +87,47 @@ describe('cli shutdown preparation', () => {
 })
 
 describe('cli resume routes', () => {
+    it('attaches and detaches a Desktop through the machine and namespace owning its daemon', async () => {
+        const endpoint = { id: 'desk', label: 'Desktop', namespace: 'team', endpoint: 'unix:///private/daemon', legacyMachineIds: ['mac'] }
+        const service = new NativeService(endpoint)
+        const loaded = mock(async (id: string) => ({ id, cwd: '/repo' }))
+        service.readLoadedDesktopThread = loaded
+        const emit = mock((_event: SyncEvent) => {})
+        const machine = { id: 'mac', namespace: 'team' }
+        const app = createApp({
+            getMachine: () => machine,
+            getMachineByNamespace: (id: string, namespace: string) => id === machine.id && namespace === machine.namespace ? machine : undefined,
+            handleRealtimeEvent: emit,
+        } as never, new NativeRegistry([endpoint], () => service))
+        const call = (op: string, body: Record<string, string>, token: string) => app.request('/cli/codex-desktop/' + op, {
+            method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body),
+        })
+        const attach = { machineId: 'mac', endpointId: 'desk', threadId: 'thread', mode: 'auto' }
+        expect((await call('attach', attach, 'wrong')).status).toBe(401)
+        expect((await call('attach', attach, 'test-token:foreign')).status).toBe(403)
+        expect(loaded).not.toHaveBeenCalled()
+        const sessionId = 'codex-native:desk:thread'
+        expect(await (await call('attach', attach, 'test-token:team')).json()).toEqual({ sessionId, visible: true })
+        expect(await (await call('detach', { machineId: 'mac', sessionId }, 'test-token:team')).json()).toEqual({ sessionId })
+        expect(emit.mock.calls).toEqual([
+            [{ type: 'session-added', namespace: 'team', sessionId }],
+            [{ type: 'session-removed', namespace: 'team', sessionId }],
+        ])
+    })
+    it('reconciles only the exact machine/native-thread mapping and requires machine authentication', async () => {
+        const reconcile = mock(() => {})
+        const session = {id:'s1',active:false,metadata:{machineId:'m1',flavor:'codex',codexSessionId:'t1'}}
+        const app = createApp({resolveSessionAccess: () => ({ok:true,session,sessionId:'s1'}), reconcileNativeArchive:reconcile} as never)
+        const post = (machineId:string, threadId:string, authenticated=true) => app.request('/cli/sessions/s1/native-archive',{
+            method:'POST',headers:{'Content-Type':'application/json',...(authenticated?authHeaders():{})},body:JSON.stringify({machineId,threadId})})
+        expect((await post('m1','t1',false)).status).toBe(401)
+        expect((await post('wrong','t1')).status).toBe(409)
+        expect((await post('m1','wrong')).status).toBe(409)
+        expect(reconcile).not.toHaveBeenCalled()
+        expect((await post('m1','t1')).status).toBe(200)
+        expect(reconcile).toHaveBeenCalledWith('s1')
+    })
+
     it('returns local resumable sessions', async () => {
         const app = createApp({
             listLocalResumableSessions: () => [{

@@ -1,22 +1,20 @@
-import { describe, expect, it } from 'vitest';
-import { attachedRuntimeControl, startAttachedControl } from './attachedControl';
+import { expect, it, vi } from 'vitest';
+import { stopLegacyAttachedWorker } from './attachedControl';
 import type { CodexRuntimeRecord } from './registry';
 
-describe('attached worker control', () => {
-    it('authenticates local detach and refuses native proxying or remote control endpoints', async () => {
-        let detached = false;
-        const control = await startAttachedControl('sid', () => { detached = true; });
-        try {
-            expect((await fetch(`${control.endpoint}/detach/sid`, { method: 'POST' })).status).toBe(401);
-            expect((await fetch(`${control.endpoint}/native-rpc`, { method: 'POST', headers: { Authorization: `Bearer ${control.token}` } })).status).toBe(404);
-            expect(detached).toBe(false);
-            const runtime: CodexRuntimeRecord = { id: 'test', pid: process.pid, marker: 'test', kind: 'attached',
-                command: '', args: [], codexHome: '/tmp/test', hub: 'test', authHash: 'test', endpoint: control.endpoint,
-                token: control.token, sessions: { sid: { threadId: 'native', namespace: 'test', active: true } } };
-            await expect(attachedRuntimeControl(runtime, 'hapi/attach', 'sid')).rejects.toThrow('only support detach');
-            await expect(attachedRuntimeControl({ ...runtime, endpoint: 'http://example.com' }, 'hapi/detach', 'sid')).rejects.toThrow('Invalid');
-            expect(await attachedRuntimeControl(runtime, 'hapi/stopSession', 'sid')).toEqual({ success: true });
-            expect(detached).toBe(true);
-        } finally { await control.close(); }
-    });
+it('only stops an active pre-upgrade worker through its authenticated local control', async () => {
+    const runtime: CodexRuntimeRecord = {
+        id: 'worker', pid: 1, marker: 'old', kind: 'attached', command: '', args: [], codexHome: '/home',
+        endpoint: 'http://127.0.0.1:12345', hub: 'local', authHash: 'hash', token: 'fixture-token',
+        sessions: { sid: { active: true, threadId: 'thread', namespace: 'default' } }
+    };
+    const post = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ success: true }));
+    try {
+        await expect(stopLegacyAttachedWorker({ ...runtime, endpoint: 'http://remote:12345' }, 'sid')).rejects.toThrow();
+        expect(post).not.toHaveBeenCalled();
+        await expect(stopLegacyAttachedWorker(runtime, 'sid')).resolves.toEqual({ success: true });
+        expect(post).toHaveBeenCalledWith('http://127.0.0.1:12345/detach/sid', expect.objectContaining({
+            method: 'POST', headers: { Authorization: 'Bearer fixture-token' }, redirect: 'error'
+        }));
+    } finally { post.mockRestore(); }
 });

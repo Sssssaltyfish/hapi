@@ -1,4 +1,4 @@
-import { mergeClaudeSessionIdHistory, mergeReadState } from '@hapi/protocol'
+import { isCodexDesktopOwned, mergeClaudeSessionIdHistory, mergeReadState } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
@@ -170,7 +170,7 @@ function isDistinctNativeIdentity(
 ): boolean {
     // An attached projection is not an owned engine or another post-rewrite
     // view of the same native thread. Never merge their transcripts/queues.
-    if (field === 'codexSessionId' && a.codexRuntime?.bindingId !== b.codexRuntime?.bindingId) return true
+    if (isCodexDesktopOwned(a) || isCodexDesktopOwned(b)) return true
     if (field !== 'codexSessionId' && field !== 'claudeSessionId' && field !== 'cursorSessionId') return false
     return typeof a.machineId === 'string'
         && typeof b.machineId === 'string'
@@ -2128,6 +2128,9 @@ export class SessionCache {
         const newStored = this.store.sessions.getSessionByNamespace(newSessionId, namespace)
         if (!oldStored || !newStored) {
             throw new Error('Session not found for merge')
+        }
+        if (isCodexDesktopOwned(oldStored.metadata) || isCodexDesktopOwned(newStored.metadata)) {
+            throw new Error('Desktop session history is managed by the native endpoint')
         }
 
         // A resume/dedup may replace the row. Transfer title ownership before

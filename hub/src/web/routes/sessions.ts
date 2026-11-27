@@ -1,4 +1,6 @@
 import { compareSessionSummaries } from '@hapi/protocol'
+import { CodexGoalControlRequestSchema } from '@hapi/protocol/codexGoalControl'
+import { SideQuestionClientIdSchema, SideQuestionConflict, SideQuestionRequestSchema } from '@hapi/protocol/sideQuestion'
 import {
     AcknowledgeModelErrorRequestSchema,
     AttachedJobPatchSchema,
@@ -9,12 +11,15 @@ import {
     SessionReadStateRequestSchema,
     CursorMigrateToAcpRequestSchema,
     DeleteUploadRequestSchema,
+    FOLLOW_SESSION_REDIRECTS_HEADER,
+    isCodexDesktopOwned,
     ForkConversationRequestSchema,
     ForkPreviewRequestSchema,
     BranchConversationRequestSchema,
     ImplementCodexPlanRequestSchema,
     InitChunkedUploadRequestSchema,
-    getPermissionModesForFlavor,
+    getPermissionModesForSession,
+    SessionConfigOptionRequestSchema,
     isLiveLifecycleState,
     isPermissionModeAllowedForFlavor,
     RenameSessionRequestSchema,
@@ -60,6 +65,7 @@ import {
 } from '../../store/messageContentSearch'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
+import type { NativeRegistry } from '../../codexNative/registry'
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 const UPLOAD_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
@@ -69,6 +75,7 @@ const MAX_CONTENT_SEARCH_REQUEST_BYTES = MAX_CONTENT_SEARCH_SESSION_SCOPE_BYTES 
 const MAX_CONTENT_SEARCH_QUERY_CHARACTERS = 200
 
 export type SessionsRouteOptions = {
+    nativeRegistry?: NativeRegistry
     isGithubPrAwarenessEnabled?: () => boolean
 }
 
@@ -216,10 +223,11 @@ export function createSessionsRoutes(
     getSyncEngine: () => SyncEngine | null,
     options: SessionsRouteOptions = {}
 ): Hono<WebAppEnv> {
+    const { nativeRegistry } = options
     const app = new Hono<WebAppEnv>()
     const isGithubPrAwarenessEnabled = options.isGithubPrAwarenessEnabled ?? defaultGithubPrAwarenessEnabled
 
-    app.get('/sessions', (c) => {
+    app.get('/sessions', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) {
             return engine
@@ -234,6 +242,8 @@ export function createSessionsRoutes(
         const order = c.req.query('order')
         // Peer discovery lists live sessions only, filtered before limit truncation.
         const activeOnly = c.req.query('active') === 'true'
+        await nativeRegistry?.refresh()
+        const nativeEnabled = Boolean(nativeRegistry?.visible(namespace).length)
 
         let sessionRecords = engine.getSessionsByNamespace(namespace)
             .filter((session) => !activeOnly || session.active)
@@ -244,7 +254,7 @@ export function createSessionsRoutes(
                 }
                 return compareSessionSummaries(a, b)
             })
-        if (limit !== null) {
+        if (limit !== null && !nativeEnabled) {
             sessionRecords = sessionRecords.slice(0, limit)
         }
         const scheduledCounts = engine.getFutureScheduledMessageCounts(sessionRecords.map((session) => session.id))
@@ -270,6 +280,27 @@ export function createSessionsRoutes(
                 nextScheduledAt: nextScheduledAt.get(session.id) ?? null
             }
         })
+
+        if (nativeEnabled && nativeRegistry) {
+            const nativeEndpointId = c.req.query('nativeEndpointId')
+            const result = await nativeRegistry.list(namespace, sessionRecords, {
+                endpointId: nativeEndpointId,
+                cursor: c.req.query('nativeCursor'),
+                projectId: c.req.query('nativeProjectId'),
+                catalog: c.req.query('nativeCatalog'),
+                limit: nativeEndpointId ? limit ?? undefined : undefined
+            })
+            const legacySummaries = new Map(sessions.map(summary => [summary.id, summary]))
+            result.sessions = result.sessions.map(summary => legacySummaries.get(summary.id) ?? summary)
+            if (activeOnly) result.sessions = result.sessions.filter(session => session.active)
+            result.sessions.sort((a, b) => order === 'updatedAt' ? b.updatedAt - a.updatedAt : compareSessionSummaries(a, b))
+            if (limit !== null && !nativeEndpointId) {
+                // A limited aggregate is a preview, not a cursor page. Native
+                // pagination uses an explicit endpoint and its complete page.
+                return c.json({ sessions: result.sessions.slice(0, limit), serverTime: Date.now() })
+            }
+            return c.json({ ...result, serverTime: Date.now() })
+        }
 
         return c.json({ sessions, serverTime: Date.now() })
     })
@@ -515,12 +546,18 @@ export function createSessionsRoutes(
         return c.json(result.payload)
     })
 
-    app.get('/sessions/:id', (c) => {
+    app.get('/sessions/:id', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) {
             return engine
         }
 
+        if (nativeRegistry) {
+            const followRedirects = c.req.header(FOLLOW_SESSION_REDIRECTS_HEADER) === '1'
+            const access = engine.resolveSessionAccess(c.req.param('id'), c.get('namespace'), { followRedirects })
+            const native = await nativeRegistry.resolve(c.get('namespace'), c.req.param('id'), access.ok ? access.session : undefined)
+            if (native) return c.json({ session: native })
+        }
         const sessionResult = requireSessionFromParam(c, engine)
         if (sessionResult instanceof Response) {
             return sessionResult
@@ -1333,6 +1370,53 @@ export function createSessionsRoutes(
         return c.json(outcome, status)
     })
 
+    app.post('/sessions/:id/btw', async c => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const access = requireSessionFromParam(c, engine, { requireActive: true })
+        if (access instanceof Response) return access
+        const parsed = SideQuestionRequestSchema.safeParse(await c.req.json().catch(() => null))
+        if (!parsed.success) return c.json({ error: 'Invalid side question' }, 400)
+        try {
+            return c.json(await engine.askSideQuestion(access.sessionId, c.get('namespace'), parsed.data))
+        } catch (error) {
+            return c.json({ error: error instanceof Error ? error.message : 'Side question failed.' },
+                error instanceof SideQuestionConflict ? 409 : 502)
+        }
+    })
+
+    app.post('/sessions/:id/btw/:clientId/cancel', async c => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const access = requireSessionFromParam(c, engine, { requireActive: true })
+        if (access instanceof Response) return access
+        const parsed = SideQuestionClientIdSchema.safeParse(c.req.param('clientId'))
+        if (!parsed.success) return c.json({ error: 'Invalid side question ID' }, 400)
+        try {
+            return c.json(await engine.cancelSideQuestion(access.sessionId, c.get('namespace'), parsed.data))
+        } catch (error) {
+            return c.json({ error: error instanceof Error ? error.message : 'Side question could not be canceled.' },
+                error instanceof SideQuestionConflict ? 409 : 502)
+        }
+    })
+
+    app.post('/sessions/:id/codex/goal', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const access = requireSessionFromParam(c, engine, { requireActive: true })
+        if (access instanceof Response) return access
+        if (access.session.metadata?.flavor !== 'codex' || !access.session.metadata.capabilities?.concurrentClients) {
+            return c.json({ error: 'An active shared Codex session is required' }, 409)
+        }
+        const parsed = CodexGoalControlRequestSchema.safeParse(await c.req.json().catch(() => null))
+        if (!parsed.success) return c.json({ error: 'Invalid goal control' }, 400)
+        try {
+            return c.json(await engine.controlCodexGoal(access.sessionId, c.get('namespace'), parsed.data))
+        } catch (error) {
+            return c.json({ error: error instanceof Error ? error.message : 'Goal update could not be confirmed' }, 502)
+        }
+    })
+
     app.post('/sessions/:id/codex/plan/implement', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) return engine
@@ -1391,6 +1475,26 @@ export function createSessionsRoutes(
         return c.json({ ok: true })
     })
 
+    app.post('/sessions/:id/config-option', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const access = requireSessionFromParam(c, engine, { requireActive: true })
+        if (access instanceof Response) return access
+        const parsed = SessionConfigOptionRequestSchema.safeParse(await c.req.json().catch(() => null))
+        if (!parsed.success) return c.json({ error: 'Invalid configuration option' }, 400)
+        const { configId, value } = parsed.data
+        const option = access.session.metadata?.sessionConfigOptions?.find(option => option.id === configId)
+        if (access.session.metadata?.flavor !== 'dsh' || !option?.options.some(choice => choice.value === value)) {
+            return c.json({ error: 'This configuration option is not available for this session' }, 400)
+        }
+        try {
+            await engine.setSessionConfigOption(access.sessionId, configId, value)
+            return c.json({ ok: true })
+        } catch (error) {
+            return c.json({ error: error instanceof Error ? error.message : 'Failed to select the agent configuration' }, 409)
+        }
+    })
+
     app.post('/sessions/:id/permission-mode', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) {
@@ -1411,12 +1515,15 @@ export function createSessionsRoutes(
         const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
         const mode = parsed.data.mode
 
-        const allowedModes = getPermissionModesForFlavor(flavor)
+        const allowedModes = getPermissionModesForSession(sessionResult.session.metadata)
         if (allowedModes.length === 0) {
             return c.json({ error: 'Permission mode not supported for session flavor' }, 400)
         }
 
-        if (!isPermissionModeAllowedForFlavor(mode, flavor)) {
+        if (!allowedModes.includes(mode)) {
+            if (mode === 'safe-yolo' && sessionResult.session.metadata?.capabilities?.concurrentClients) {
+                return c.json({ error: 'Safe Yolo is not available for shared sessions' }, 400)
+            }
             return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
         }
         if (flavor === 'opencode' && mode === 'plan' && sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
@@ -2142,7 +2249,7 @@ export function createSessionsRoutes(
     // tiann/hapi#1404 — session-attached long-running jobs (works while agent idle).
     const JOB_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 
-    function resolveJobOwnerSession(
+    function findJobOwnerSession(
         c: Context<WebAppEnv>,
         engine: SyncEngine
     ): { requestedSessionId: string; sessionId: string; session: Session } | Response {
@@ -2189,6 +2296,14 @@ export function createSessionsRoutes(
             sessionId: access.sessionId,
             session: access.session,
         }
+    }
+
+    function resolveJobOwnerSession(c: Context<WebAppEnv>, engine: SyncEngine) {
+        const owner = findJobOwnerSession(c, engine)
+        if (!(owner instanceof Response) && c.req.method !== 'GET' && c.req.method !== 'HEAD' && isCodexDesktopOwned(owner.session.metadata)) {
+            return c.json({ error: 'Desktop session history is read-only', code: 'native_session_direct_api' }, 409)
+        }
+        return owner
     }
 
     function resolveJobKey(
