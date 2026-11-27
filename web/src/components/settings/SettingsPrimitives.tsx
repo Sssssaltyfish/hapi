@@ -27,9 +27,25 @@ export function CheckIcon(props: { className?: string }) {
     )
 }
 
+export function SettingsDisclosure(props: { label: string; value?: ReactNode; description?: string; open?: boolean; children: ReactNode }) {
+    return (
+        <details className="group" open={props.open}>
+            <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm hover:bg-[var(--app-subtle-bg)]">
+                <span className="min-w-0 flex-1">
+                    <span className="block font-medium">{props.label}</span>
+                    {props.description && <span className="mt-0.5 block text-xs text-[var(--app-hint)]">{props.description}</span>}
+                </span>
+                {props.value && <span className="flex items-center gap-2 text-[var(--app-hint)]">{props.value}</span>}
+                <ChevronRightIcon className="h-4 w-4 shrink-0 text-[var(--app-hint)] group-open:rotate-90" />
+            </summary>
+            {props.children}
+        </details>
+    )
+}
+
 export function SettingsPageContent(props: { description?: string; children: ReactNode }) {
     return (
-        <div className="mx-auto w-full max-w-[720px] space-y-5 pl-3 pr-[10px] py-4 lg:px-6 lg:py-6">
+        <div className="mx-auto w-full max-w-[720px] space-y-6 px-1 py-4 sm:px-4 lg:py-6">
             {props.description ? <p className="text-sm text-[var(--app-hint)]">{props.description}</p> : null}
             {props.children}
         </div>
@@ -39,9 +55,9 @@ export function SettingsPageContent(props: { description?: string; children: Rea
 export function SettingsSection(props: { title?: string; description?: string; children: ReactNode }) {
     return (
         <section>
-            {props.title ? <h2 className="mb-2 text-base font-semibold text-[var(--app-fg)]">{props.title}</h2> : null}
-            {props.description ? <p className="mb-2 text-sm text-[var(--app-hint)]">{props.description}</p> : null}
-            <div className="overflow-hidden rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] shadow-sm divide-y divide-[var(--app-divider)]">
+            {props.title ? <h2 className="mb-1 px-3 text-base font-semibold text-[var(--app-fg)]">{props.title}</h2> : null}
+            {props.description ? <p className="mb-2 px-3 text-sm text-[var(--app-hint)]">{props.description}</p> : null}
+            <div className="divide-y divide-[var(--app-divider)]">
                 {props.children}
             </div>
         </section>
@@ -69,7 +85,7 @@ export function SettingsSwitch(props: { label: string; description?: string; che
         <SettingsRow label={props.label} description={props.description} disabled={props.disabled} trailing={
             <label className={`relative inline-flex h-6 w-11 items-center ${props.disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
                 <input type="checkbox" checked={props.checked} disabled={props.disabled} onChange={(event) => props.onChange(event.target.checked)} className="peer sr-only" aria-label={props.label} />
-                <span className={`absolute inset-0 rounded-full transition-colors ${props.disabled ? 'bg-[var(--app-border)]' : 'bg-[var(--app-border)] peer-checked:bg-[var(--app-link)]'}`} />
+                <span className={`absolute inset-0 rounded-full transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--app-link)] ${props.disabled ? 'bg-[var(--app-border)]' : 'bg-[var(--app-border)] peer-checked:bg-[var(--app-link)]'}`} />
                 <span className="absolute left-0.5 h-5 w-5 rounded-full bg-[var(--app-bg)] shadow-sm transition-transform peer-checked:translate-x-5" />
             </label>
         } />
@@ -96,9 +112,9 @@ export function SettingsChoiceGroup<T extends string | number>(props: {
                     ? 'grid-cols-3'
                     : 'grid-cols-2'
     return (
-        <div className={`${props.columns === 6 ? 'px-1 sm:px-3' : 'px-3'} py-3`}>
+        <div className="px-3 py-3">
             <SettingsFieldLabel hidden={props.hideLabel} description={props.description}>{props.label}</SettingsFieldLabel>
-            <div role="radiogroup" aria-label={props.label} className={`grid ${columns} ${props.columns === 6 ? 'gap-px sm:gap-1' : 'gap-2'}`}>
+            <div role="radiogroup" aria-label={props.label} className={`grid ${columns} gap-0.5 rounded-lg bg-[var(--app-subtle-bg)] p-1`}>
                 {props.options.map((option) => {
                     const selected = props.value === option.value
                     return (
@@ -108,9 +124,9 @@ export function SettingsChoiceGroup<T extends string | number>(props: {
                             role="radio"
                             aria-checked={selected}
                             onClick={() => props.onChange(option.value)}
-                            className={`min-w-0 rounded-lg border ${props.columns === 6 ? 'px-0 text-xs tracking-tight sm:text-sm sm:tracking-normal' : 'px-2 text-sm'} py-2 text-center transition-colors ${selected
-                                ? 'border-[var(--app-link)] bg-[var(--app-subtle-bg)] text-[var(--app-link)]'
-                                : 'border-[var(--app-border)] text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)]'}`}
+                            className={`min-w-0 rounded-md ${props.columns === 6 ? 'px-0 text-xs sm:text-sm' : 'px-2 text-sm'} py-2 text-center transition-colors focus-visible:outline-[var(--app-link)] ${selected
+                                ? 'bg-[var(--app-bg)] text-[var(--app-link)] shadow-sm'
+                                : 'text-[var(--app-fg)] hover:bg-[var(--app-bg)]/60'}`}
                         >
                             <span className="block whitespace-normal break-words font-medium leading-snug">{option.label}</span>
                             {option.description ? <span className="mt-0.5 block whitespace-normal break-words text-xs leading-snug text-[var(--app-hint)]">{option.description}</span> : null}
