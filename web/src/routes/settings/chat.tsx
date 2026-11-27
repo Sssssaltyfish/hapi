@@ -80,7 +80,7 @@ export default function SettingsChatPage() {
             setPasteThresholdDraft(String(longPaste.threshold))
         }
     }
-    const { terminalToolDisplayMode, setTerminalToolDisplayMode, toolGroupingMode, setToolGroupingMode } = useToolDisplayPreferences()
+    const { terminalToolDisplayMode, setTerminalToolDisplayMode, toolGroupingMode, setToolGroupingMode, groupReasoning, setGroupReasoning } = useToolDisplayPreferences()
     const { toolGroupsCollapsed, setToolGroupsCollapsed } = useToolGroupCollapse()
     const { reasoningCollapsed, setReasoningCollapsed } = useReasoningCollapse()
     const disclosureDuration = useDisclosureDuration()
@@ -157,6 +157,12 @@ export default function SettingsChatPage() {
                     options={getToolGroupingModeOptions().map(option => ({ value: option.value, label: t(option.labelKey) }))}
                     onChange={setToolGroupingMode}
                     columns={3}
+                />
+                <SettingsSwitch
+                    label={t('settings.chat.groupReasoning')}
+                    checked={groupReasoning}
+                    disabled={toolGroupingMode === 'legacy'}
+                    onChange={setGroupReasoning}
                 />
                 <SettingsSwitch
                     label={t('settings.chat.toolGroupsCollapsed')}

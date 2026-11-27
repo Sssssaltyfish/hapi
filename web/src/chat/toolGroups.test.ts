@@ -259,7 +259,7 @@ describe('Codex activity headings', () => {
         ])
     })
 
-    it('associates only an immediately preceding reasoning heading', () => {
+    it('uses the reasoning heading as the title when it joins the tools', () => {
         const reasoning = makeToolBlock('reasoning-1', 'CodexReasoning', { title: 'Inspecting authentication' })
         const visible = buildVisibleChatBlocks([
             reasoning,
@@ -267,9 +267,20 @@ describe('Codex activity headings', () => {
             makeToolBlock('read-2', 'Read', { file_path: 'session.ts' }),
         ], { hasMoreMessages: false, groupingMode: 'grouped' })
 
-        expect(visible).toHaveLength(2)
-        expect(isToolGroupBlock(visible[1])).toBe(true)
-        expect(isToolGroupBlock(visible[1]) ? visible[1].activityTitle : null).toBe('Inspecting authentication')
+        expect(visible).toHaveLength(1)
+        expect(visible[0]).toMatchObject({ kind: 'tool-group', activityTitle: 'Inspecting authentication', tools: [reasoning, { id: 'read-1' }, { id: 'read-2' }] })
+    })
+
+    it('applies the reasoning switch to runner and native records without grouping across a user prompt', () => {
+        for (const meta of [undefined, { nativeCodexRecord: true, codexTurnId: 'turn' }]) {
+            const reason: ChatBlock = { kind: 'agent-reasoning', id: 'thought', localId: null, createdAt: 1, text: 'Reviewing', meta }
+            const blocks = [reason, makeToolBlock('read', 'Read', {}, { meta }), makeUserTextBlock('next'), { ...reason, id: 'lone' }]
+            const options = { hasMoreMessages: false, groupingMode: 'grouped' as const }
+            const grouped = buildVisibleChatBlocks(blocks, { ...options, groupReasoning: true })
+            expect(grouped.map(block => block.kind)).toEqual(['tool-group', 'user-text', 'agent-reasoning'])
+            expect(buildVisibleChatBlocks(blocks, { ...options, groupReasoning: false })).toEqual(blocks)
+            expect(buildVisibleChatBlocks(blocks, { ...options, groupingMode: 'legacy' })).toEqual(blocks)
+        }
     })
 
     it('does not carry a heading across a text boundary', () => {

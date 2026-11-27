@@ -1600,6 +1600,7 @@ export default {
   'settings.chat.terminalToolDisplay.detailed': 'Detailed',
   'settings.chat.terminalToolDisplay.detailed.desc': 'Output preview',
   'settings.chat.toolGrouping': 'Tool grouping',
+  'settings.chat.groupReasoning': 'Include reasoning in tool groups',
   'settings.chat.toolGrouping.grouped': 'Combined',
   'settings.chat.toolGrouping.classified': 'By activity',
   'settings.chat.toolGrouping.legacy': 'Separate calls',

@@ -1,5 +1,5 @@
 import type { ThreadMessageLike } from '@assistant-ui/react'
-import { buildVisibleChatBlocks, getToolGroupEntries, type ToolGroupingMode, type VisibleChatBlock, type VisibleChatBlockRole } from '@/chat/toolGroups'
+import { buildVisibleChatBlocks, getToolGroupEntries, type ToolGroupingPreferences, type VisibleChatBlock, type VisibleChatBlockRole } from '@/chat/toolGroups'
 import type { ChatBlock } from '@/chat/types'
 import type { HistoryDirection } from './history-page-cache'
 
@@ -101,7 +101,7 @@ function sameBlocks(a: readonly VisibleChatBlock[], b: readonly VisibleChatBlock
 }
 
 /** Merge only fragments already proven to share a row by source identity. */
-function mergeRowBlocks(previous: readonly VisibleChatBlock[], incoming: readonly VisibleChatBlock[], sourceOrder: readonly string[], toolGroupsCollapsed?: boolean, groupingMode?: ToolGroupingMode): readonly VisibleChatBlock[] {
+function mergeRowBlocks(previous: readonly VisibleChatBlock[], incoming: readonly VisibleChatBlock[], sourceOrder: readonly string[], toolGroupsCollapsed?: boolean, grouping?: ToolGroupingPreferences): readonly VisibleChatBlock[] {
     if (previous.length === 0) return incoming
     if (incoming.length === 0) return previous
     if (sameBlocks(previous, incoming)) return previous
@@ -116,8 +116,7 @@ function mergeRowBlocks(previous: readonly VisibleChatBlock[], incoming: readonl
     return buildVisibleChatBlocks(order.map(id => byKey.get(id)!), {
         hasMoreMessages: groups[0]?.needsOlderHistory ?? false,
         previousGroups,
-        previousGroupingMode: groupingMode,
-        groupingMode,
+        ...grouping,
         toolGroupsCollapsed: toolGroupsCollapsed ?? !(groups[0]?.defaultOpen ?? previousGroups[0]?.defaultOpen ?? false),
     })
 }
@@ -169,7 +168,7 @@ export class StableChatTimeline {
         locators?: ReadonlyMap<string, TimelineHistoryLocator>,
         toolGroupsCollapsed?: boolean,
         continuousDirection?: HistoryDirection,
-        groupingMode?: ToolGroupingMode,
+        grouping?: ToolGroupingPreferences,
     ): TimelineProjection[] {
         const locatableAliases = incoming.flatMap(source => source.sourceIds.filter(alias => locators?.has(alias)))
         const hasKnownHistory = [...this.known.values()].some(row => row.locators.size > 0)
@@ -249,8 +248,8 @@ export class StableChatTimeline {
                 previous.touched = ++this.clock
             } else {
                 let blocks = previous?.blocks ?? []
-                for (const merged of mergedPayloads) blocks = mergeRowBlocks(blocks, merged.blocks, row.sourceOrder, source.toolGroupsCollapsed, groupingMode)
-                blocks = source.role === 'assistant' ? mergeRowBlocks(blocks, source.blocks, row.sourceOrder, source.toolGroupsCollapsed, groupingMode) : source.blocks
+                for (const merged of mergedPayloads) blocks = mergeRowBlocks(blocks, merged.blocks, row.sourceOrder, source.toolGroupsCollapsed, grouping)
+                blocks = source.role === 'assistant' ? mergeRowBlocks(blocks, source.blocks, row.sourceOrder, source.toolGroupsCollapsed, grouping) : source.blocks
                 const message = source.project(row.id, blocks, previous?.projection.message ?? mergedPayloads[0]?.projection.message)
                 // Count serialized artifacts as well as text: tools and images
                 // can carry much larger payloads than their visible labels.
@@ -273,8 +272,7 @@ export class StableChatTimeline {
                 const blocks = buildVisibleChatBlocks(flat, {
                     hasMoreMessages: previousGroups[0]?.needsOlderHistory ?? false,
                     previousGroups,
-                    previousGroupingMode: groupingMode,
-                    groupingMode,
+                    ...grouping,
                     toolGroupsCollapsed,
                 })
                 if (sameBlocks(blocks, payload.blocks)) continue

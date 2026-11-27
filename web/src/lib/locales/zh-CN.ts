@@ -1598,6 +1598,7 @@ export default {
   'settings.chat.terminalToolDisplay.detailed': '详细',
   'settings.chat.terminalToolDisplay.detailed.desc': '输出预览',
   'settings.chat.toolGrouping': '工具分组',
+  'settings.chat.groupReasoning': '将思考并入工具分组',
   'settings.chat.toolGrouping.grouped': '合并',
   'settings.chat.toolGrouping.classified': '按活动分类',
   'settings.chat.toolGrouping.legacy': '逐条显示',

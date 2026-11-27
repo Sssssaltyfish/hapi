@@ -1387,6 +1387,7 @@ export default {
   'settings.chat.terminalToolDisplay.detailed': 'Подробно',
   'settings.chat.terminalToolDisplay.detailed.desc': 'Просмотр вывода',
   'settings.chat.toolGrouping': 'Группировка инструментов',
+  'settings.chat.groupReasoning': 'Включать рассуждения в группы инструментов',
   'settings.chat.toolGrouping.grouped': 'Объединять',
   'settings.chat.toolGrouping.classified': 'По действию',
   'settings.chat.toolGrouping.legacy': 'Отдельные вызовы',

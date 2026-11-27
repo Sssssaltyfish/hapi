@@ -7,13 +7,13 @@ describe('tool display preferences', () => {
     it.each([['grouped', 'compact', 'grouped'], ['compact', 'compact', 'classified'], ['detailed', 'detailed', 'classified']])(
         'migrates the upstream %s choice without changing its grouping', (saved, verbosity, grouping) => {
             localStorage.setItem('hapi-tool-card-display-mode', saved)
-            expect(getToolDisplayPreferences()).toEqual({ terminalToolDisplayMode: verbosity, toolGroupingMode: grouping })
+            expect(getToolDisplayPreferences()).toEqual({ groupReasoning: true, terminalToolDisplayMode: verbosity, toolGroupingMode: grouping })
         })
     it('prefers the saved fork choices over the old upstream setting', () => {
         localStorage.setItem('hapi-tool-card-display-mode', 'detailed')
         localStorage.setItem('hapi-terminal-tool-display-mode', 'minimal')
         localStorage.setItem('hapi-tool-grouping-mode', 'legacy')
-        expect(getToolDisplayPreferences()).toEqual({ terminalToolDisplayMode: 'minimal', toolGroupingMode: 'legacy' })
+        expect(getToolDisplayPreferences()).toEqual({ groupReasoning: true, terminalToolDisplayMode: 'minimal', toolGroupingMode: 'legacy' })
     })
     it('keeps legacy cross-tab changes observable before a new record is saved', () => {
         const consumer = renderHook(useToolDisplayPreferences)
@@ -28,6 +28,6 @@ describe('tool display preferences', () => {
         localStorage.setItem('hapi-tool-display-preferences', '{')
         localStorage.setItem('hapi-terminal-tool-display-mode', 'minimal')
         localStorage.setItem('hapi-tool-grouping-mode', 'classified')
-        expect(getToolDisplayPreferences()).toEqual({ terminalToolDisplayMode: 'minimal', toolGroupingMode: 'classified' })
+        expect(getToolDisplayPreferences()).toEqual({ groupReasoning: true, terminalToolDisplayMode: 'minimal', toolGroupingMode: 'classified' })
     })
 })

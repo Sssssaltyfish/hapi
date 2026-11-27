@@ -833,7 +833,8 @@ function SessionChatInner(props: SessionChatProps) {
         return applyCapabilities(suggestions)
     }, [props.autocompleteSuggestions, sideQuestionSupported, t])
     const navigate = useNavigate()
-    const { toolGroupingMode } = useToolDisplayPreferences()
+    const { toolGroupingMode, groupReasoning } = useToolDisplayPreferences()
+    const grouping = useMemo(() => ({ groupingMode: toolGroupingMode, groupReasoning }), [toolGroupingMode, groupReasoning])
     const { conciseChatMode, setConciseChatMode } = useConciseChatMode()
     const [historyActionPending, setHistoryActionPending] = useState(false)
     const [branchPoint, setBranchPoint] = useState<{ messageLocalId?: string; messageId?: string } | null>(null)
@@ -897,7 +898,7 @@ function SessionChatInner(props: SessionChatProps) {
     const focusComposerRef = useRef<(() => void) | null>(null)
     const blocksByIdRef = useRef<Map<string, ChatBlock>>(new Map())
     const visibleGroupsRef = useRef<ToolGroupBlock[]>([])
-    const visibleGroupsModeRef = useRef(toolGroupingMode)
+    const previousGroupingRef = useRef(grouping)
     const [rememberedTailBoundary, setRememberedTailBoundary] = useState<CompletedBoundaryMemory | null>(null)
     const [forceScrollToken, setForceScrollToken] = useState(0)
     const uploadDraftSnapshotRef = useRef<{ text: string; attachments: AttachmentDraftInput[] }>({
@@ -1955,12 +1956,11 @@ function SessionChatInner(props: SessionChatProps) {
     const visibleBlocks = useMemo(
         () => buildVisibleChatBlocks(threadBlocks, {
             hasMoreMessages: props.hasMoreMessages,
-            previousGroups: visibleGroupsRef.current,
-            previousGroupingMode: visibleGroupsModeRef.current,
-            groupingMode: toolGroupingMode,
+            previousGroups: previousGroupingRef.current === grouping ? visibleGroupsRef.current : undefined,
+            ...grouping,
             toolGroupsCollapsed
         }),
-        [threadBlocks, props.hasMoreMessages, toolGroupingMode, toolGroupsCollapsed]
+        [threadBlocks, props.hasMoreMessages, grouping, toolGroupsCollapsed]
     )
 
     // Fork-current must compare against assistant-ui message ids (`kind:id`),
@@ -2007,19 +2007,18 @@ function SessionChatInner(props: SessionChatProps) {
         // assistant fork point across them.
         () => resolveAssistantForkPointsForCanonicalBlocks(reconciled.blocks, {
             hasMoreMessages: props.hasMoreMessages,
-            previousGroups: visibleGroupsRef.current,
-            previousGroupingMode: visibleGroupsModeRef.current,
-            groupingMode: toolGroupingMode,
+            previousGroups: previousGroupingRef.current === grouping ? visibleGroupsRef.current : undefined,
+            ...grouping,
             toolGroupsCollapsed
         }, props.session.metadata?.conversationHistoryPoints),
-        [reconciled.blocks, props.hasMoreMessages, toolGroupingMode, toolGroupsCollapsed,
+        [reconciled.blocks, props.hasMoreMessages, grouping, toolGroupsCollapsed,
             props.session.metadata?.conversationHistoryPoints]
     )
 
     useEffect(() => {
-        visibleGroupsModeRef.current = toolGroupingMode
+        previousGroupingRef.current = grouping
         visibleGroupsRef.current = visibleBlocks.filter(isToolGroupBlock)
-    }, [toolGroupingMode, visibleBlocks])
+    }, [grouping, visibleBlocks])
 
     // "N new messages" counts rendered blocks, not raw messages: a subagent run
     // is dozens of sidechain messages but a single Task card, and a tool_use +
@@ -2417,10 +2416,10 @@ function SessionChatInner(props: SessionChatProps) {
         session: props.session,
         blocks: visibleBlocks,
         toolGroupsCollapsed,
-        toolGroupingMode,
+        grouping,
         historyLocators,
         nativeHistoryDirection: props.nativeHistoryDirection,
-        cacheResetRevision: JSON.stringify([native ? props.conversationHistoryRevision : historyEpoch, rewindRevision, conciseViewActive, toolGroupingMode]),
+        cacheResetRevision: JSON.stringify([native ? props.conversationHistoryRevision : historyEpoch, rewindRevision, conciseViewActive, toolGroupingMode, groupReasoning]),
         messagesVersion: props.messagesVersion,
         historyVersion: props.historyVersion,
         viewMode: props.viewMode,

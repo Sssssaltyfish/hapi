@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
-import { getToolGroupEntries, getToolGroupEntryAnchor, isActiveNativeCodexReasoning, type ToolGroupBlock } from '@/chat/toolGroups'
+import { getToolGroupEntries, getToolGroupEntryAnchor, isActiveNativeCodexReasoning, isNativeCodexReasoning, type ToolGroupBlock } from '@/chat/toolGroups'
 import type { ChatToolCall, ToolCallBlock } from '@/chat/types'
 import { getCodexCommandActions, type CodexCommandAction } from '@/chat/codexCommandPresentation'
 import type { SessionMetadataSummary } from '@/types/api'
@@ -195,6 +195,7 @@ function CodexExplorationRows(props: {
 export function ToolGroupCard(props: {
     block: ToolGroupBlock
     metadata: SessionMetadataSummary | null
+    streaming?: boolean
 }) {
     const { t } = useTranslation()
     const ctx = useHappyChatContext()
@@ -231,7 +232,10 @@ export function ToolGroupCard(props: {
     const toolCount = props.block.tools.length
     const activityCount = entries.filter(entry => entry.kind === 'agent-event').length
     const latestReasoning = entries.findLast(entry => entry.kind === 'agent-reasoning')
-    const running = runningTool || (latestReasoning !== undefined && isActiveNativeCodexReasoning(latestReasoning))
+    const reasoningActive = latestReasoning !== undefined && (isNativeCodexReasoning(latestReasoning)
+        ? isActiveNativeCodexReasoning(latestReasoning)
+        : props.streaming === true && entries.at(-1) === latestReasoning)
+    const running = runningTool || reasoningActive
     const reasoningPreview = running ? latestReasoning?.text : undefined
     const primaryTitle = toolCount > 0 ? formatGroupedHeaderTitle(props.block, t)
         : t(latestReasoning ? 'toolGroup.workProcess' : 'toolGroup.agentActivity')
@@ -336,7 +340,7 @@ export function ToolGroupCard(props: {
                         <div className="flex flex-col gap-2">
                             {entries.map((entry) => {
                                 if (entry.kind === 'agent-reasoning') {
-                                    return <NativeReasoning key={entry.id} block={entry} className="px-1" />
+                                    return <NativeReasoning key={entry.id} block={entry} active={entry === latestReasoning && reasoningActive} className="px-1" />
                                 }
                                 if (entry.kind === 'agent-event') {
                                     const createdAt = new Date(entry.createdAt)
@@ -351,7 +355,7 @@ export function ToolGroupCard(props: {
                                     )
                                 }
                                 const tool = entry
-                                if (exploration && !minimal) {
+                                if (exploration && !minimal && tool.tool.name !== 'CodexReasoning') {
                                     return <CodexExplorationRows key={tool.id} tool={tool} onSelect={setSelectedToolId} />
                                 }
                                 const compactAgent = getCompactCodexAgentTool(tool)

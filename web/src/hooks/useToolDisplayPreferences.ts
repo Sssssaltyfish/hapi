@@ -2,12 +2,17 @@ import { useSyncExternalStore } from 'react'
 import type { ToolGroupingMode } from '@/chat/toolGroups'
 
 export type TerminalToolDisplayMode = 'minimal' | 'compact' | 'detailed'
-export type ToolDisplayPreferences = { terminalToolDisplayMode: TerminalToolDisplayMode; toolGroupingMode: ToolGroupingMode }
+export type ToolDisplayPreferences = {
+    terminalToolDisplayMode: TerminalToolDisplayMode
+    toolGroupingMode: ToolGroupingMode
+    groupReasoning: boolean
+}
 
 const STORAGE_KEY = 'hapi-tool-display-preferences'
 const LEGACY_KEYS = ['hapi-terminal-tool-display-mode', 'hapi-tool-card-display-mode', 'hapi-tool-grouping-mode']
 const listeners = new Set<() => void>()
-let snapshot: ToolDisplayPreferences = { terminalToolDisplayMode: 'compact', toolGroupingMode: 'grouped' }
+const defaults: ToolDisplayPreferences = { terminalToolDisplayMode: 'compact', toolGroupingMode: 'grouped', groupReasoning: true }
+let snapshot = defaults
 let memoryOnly: ToolDisplayPreferences | null = null
 
 function verbosity(value: unknown): TerminalToolDisplayMode | undefined {
@@ -19,7 +24,7 @@ function grouping(value: unknown): ToolGroupingMode | undefined {
 
 export function getToolDisplayPreferences(): ToolDisplayPreferences {
     if (memoryOnly) return memoryOnly
-    let next: ToolDisplayPreferences = { terminalToolDisplayMode: 'compact', toolGroupingMode: 'grouped' }
+    let next: ToolDisplayPreferences
     try {
         let saved: Partial<ToolDisplayPreferences> | null = null
         try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as Partial<ToolDisplayPreferences> | null } catch { /* Read legacy values if the new record is malformed. */ }
@@ -31,9 +36,12 @@ export function getToolDisplayPreferences(): ToolDisplayPreferences {
             toolGroupingMode: grouping(saved?.toolGroupingMode)
                 ?? grouping(localStorage.getItem('hapi-tool-grouping-mode'))
                 ?? (unified === 'compact' || unified === 'detailed' ? 'classified' : 'grouped'),
+            groupReasoning: saved?.groupReasoning !== false,
         }
     } catch { next = snapshot }
-    if (next.terminalToolDisplayMode !== snapshot.terminalToolDisplayMode || next.toolGroupingMode !== snapshot.toolGroupingMode) snapshot = next
+    if (next.terminalToolDisplayMode !== snapshot.terminalToolDisplayMode
+        || next.toolGroupingMode !== snapshot.toolGroupingMode
+        || next.groupReasoning !== snapshot.groupReasoning) snapshot = next
     return snapshot
 }
 
@@ -66,12 +74,13 @@ export function getToolGroupingModeOptions(): ReadonlyArray<{ value: ToolGroupin
 }
 const setTerminalToolDisplayMode = (terminalToolDisplayMode: TerminalToolDisplayMode) => updatePreference({ terminalToolDisplayMode })
 const setToolGroupingMode = (toolGroupingMode: ToolGroupingMode) => updatePreference({ toolGroupingMode })
-const serverSnapshot: ToolDisplayPreferences = { terminalToolDisplayMode: 'compact', toolGroupingMode: 'grouped' }
+const setGroupReasoning = (groupReasoning: boolean) => updatePreference({ groupReasoning })
 
 export function useToolDisplayPreferences() {
     return {
-        ...useSyncExternalStore(subscribe, getToolDisplayPreferences, () => serverSnapshot),
+        ...useSyncExternalStore(subscribe, getToolDisplayPreferences, () => defaults),
         setTerminalToolDisplayMode,
         setToolGroupingMode,
+        setGroupReasoning,
     }
 }

@@ -315,6 +315,7 @@ export function HappyToolMessage(props: ToolCallMessagePartProps) {
                 <ToolGroupCard
                     block={artifact}
                     metadata={ctx.metadata}
+                    streaming={props.status.type === 'running'}
                 />
             </div>
         )
