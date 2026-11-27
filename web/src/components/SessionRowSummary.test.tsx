@@ -731,7 +731,7 @@ describe('SessionRowSummary time label', () => {
         // Expired after a quiet spell: updatedAt is old, the stop time is recent.
         const quiet = { updatedAt: now - 12 * 60 * 60_000, activeAt: now - 5 * 60_000, backgroundTaskCount: 0 }
         const row = (active: boolean, showStoppedTime?: boolean) => (
-            <I18nProvider><SessionRowSummary session={makeSummary({ ...quiet, active })} showStoppedTime={showStoppedTime} /></I18nProvider>
+            <I18nProvider><SessionRowSummary session={makeSummary({ ...quiet, active })} timeMode={showStoppedTime ? 'stopped' : undefined} /></I18nProvider>
         )
         const view = render(row(false, true))
         expect(screen.getByText('5m ago')).toBeInTheDocument()

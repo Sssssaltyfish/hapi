@@ -1870,6 +1870,7 @@ export class SyncEngine {
     }
 
     private expireInactive(): void {
+        this.sessionCache.flushActivityUpdates()
         const expired = this.sessionCache.expireInactive()
         // Sort by most recent first so dedup keeps the newest session when multiple
         // duplicates for the same agent thread expire in the same sweep.

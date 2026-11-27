@@ -271,6 +271,7 @@ type DbSessionRow = {
     created_at: number
     updated_at: number
     last_user_message_at: number | null
+    last_activity_at: number | null
     pinned: number
     global_pinned: number
     metadata: string | null
@@ -299,6 +300,7 @@ function toStoredSession(row: DbSessionRow): StoredSession {
         createdAt: row.created_at,
         updatedAt: row.updated_at,
         lastUserMessageAt: row.last_user_message_at ?? undefined,
+        lastActivityAt: row.last_activity_at ?? undefined,
         contentRevision: row.content_revision,
         readState: { readRevision: row.read_revision, version: row.read_state_version, manualUnread: row.manual_unread === 1 },
         pinned: row.pinned === 1,

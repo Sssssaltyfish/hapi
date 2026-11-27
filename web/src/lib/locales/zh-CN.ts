@@ -136,6 +136,7 @@ export default {
   'sessions.view.label': '排序与筛选',
   'sessions.view.sort': '排序方式',
   'sessions.view.sort.lastMessage': '最后消息',
+  'sessions.view.sort.lastActivity': '最近活动',
   'sessions.view.sort.created': '创建时间',
   'sessions.view.activeFirst': '活跃优先',
   'sessions.view.status': '显示',

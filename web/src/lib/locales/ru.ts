@@ -86,6 +86,7 @@ export default {
   'sessions.view.label': 'Сортировка и фильтр',
   'sessions.view.sort': 'Сортировать по',
   'sessions.view.sort.lastMessage': 'Последнему сообщению',
+  'sessions.view.sort.lastActivity': 'Последней активности',
   'sessions.view.sort.created': 'Дате создания',
   'sessions.view.activeFirst': 'Сначала активные',
   'sessions.view.status': 'Показывать',

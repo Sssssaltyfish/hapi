@@ -30,9 +30,10 @@ describe('SessionListViewMenu', () => {
     it('applies choices and stays open so they can be combined', () => {
         const { onChange } = renderMenu()
         fireEvent.click(screen.getByRole('menuitemradio', { name: 'Date created' }))
+        fireEvent.click(screen.getByRole('menuitemradio', { name: 'Last activity' }))
         fireEvent.click(screen.getByRole('menuitemradio', { name: 'Archived only' }))
         fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Active first' }))
-        expect(onChange.mock.calls).toEqual([[{ sort: 'created' }], [{ status: 'archived' }], [{ activeFirst: false }]])
+        expect(onChange.mock.calls).toEqual([[{ sort: 'created' }], [{ sort: 'last-activity' }], [{ status: 'archived' }], [{ activeFirst: false }]])
         expect(screen.getByRole('menu')).toBeTruthy()
     })
 

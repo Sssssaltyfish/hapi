@@ -136,6 +136,7 @@ export default {
   'sessions.view.label': 'Sort and filter',
   'sessions.view.sort': 'Sort by',
   'sessions.view.sort.lastMessage': 'Last message',
+  'sessions.view.sort.lastActivity': 'Last activity',
   'sessions.view.sort.created': 'Date created',
   'sessions.view.activeFirst': 'Active first',
   'sessions.view.status': 'Show',

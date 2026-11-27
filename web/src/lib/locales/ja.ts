@@ -123,6 +123,7 @@ export default {
   'sessions.view.label': '並べ替えとフィルター',
   'sessions.view.sort': '並べ替え',
   'sessions.view.sort.lastMessage': '最終メッセージ',
+  'sessions.view.sort.lastActivity': '最終アクティビティ',
   'sessions.view.sort.created': '作成日',
   'sessions.view.activeFirst': 'アクティブを先頭に',
   'sessions.view.status': '表示',

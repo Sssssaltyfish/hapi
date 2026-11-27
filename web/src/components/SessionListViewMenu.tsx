@@ -42,6 +42,7 @@ function SortFilterIcon(props: { className?: string }) {
 
 const SORT_OPTIONS: Array<{ value: SessionListSort; labelKey: string }> = [
     { value: 'last-message', labelKey: 'sessions.view.sort.lastMessage' },
+    { value: 'last-activity', labelKey: 'sessions.view.sort.lastActivity' },
     { value: 'created', labelKey: 'sessions.view.sort.created' }
 ]
 
