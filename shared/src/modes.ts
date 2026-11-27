@@ -63,7 +63,7 @@ export const PERMISSION_MODE_LABELS: Record<PermissionMode, string> = {
     'read-only': 'Read Only',
     'safe-yolo': 'Safe Yolo',
     yolo: 'Yolo',
-    'request-review': 'Request Review',
+    'request-review': 'AGY Default',
     'always-proceed': 'Always Proceed'
 }
 
@@ -156,7 +156,6 @@ export type SteeringSessionMetadata = {
     flavor?: string | null
     cursorSessionId?: string | null
     cursorSessionProtocol?: 'acp' | 'stream-json' | null
-    agyProtocol?: 'acp' | null
     capabilities?: { steering?: boolean }
 }
 

@@ -21,6 +21,7 @@ import {
     resolveAgyAcpModelId
 } from './agyAcpRemoteLauncher';
 import { generationTimeMs } from '@/agent/generationClock';
+import * as queuedSkills from '@/utils/queuedSkillReference';
 
 vi.mock('@/ui/ink/RemoteModeDisplay', () => ({ RemoteModeDisplay: () => null }));
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
@@ -321,7 +322,7 @@ describe('AgyAcpRemoteLauncher', () => {
         expect(session.sessionId).toBe('agy-conv-new');
         const metadata = client.updateMetadata.mock.calls
             .reduce((current, [update]) => (update as (m: object) => object)(current), {});
-        expect(metadata).toMatchObject({ agySessionId: 'agy-conv-new', agyProtocol: 'acp', summary: { text: 'hello' } });
+        expect(metadata).toMatchObject({ agySessionId: 'agy-conv-new', summary: { text: 'hello' } });
         expect(backend.prompts).toEqual([[{ type: 'text', text: 'hello' }]]);
         expect(client.sendAgentMessage).toHaveBeenCalledWith({ type: 'message', message: 'answer' });
         expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['local-1']);
@@ -423,12 +424,13 @@ describe('AgyAcpRemoteLauncher', () => {
         queue.push('three', { ...flashLow, effort: 'high' }, 'c');
         queue.push('four', { ...flashLow, effort: 'high', permissionMode: 'plan' }, 'd');
         queue.push('five', { ...flashLow, effort: 'high', permissionMode: 'acceptEdits' }, 'e');
+        queue.push('six', { ...flashLow, effort: 'high', permissionMode: 'auto' }, 'f');
         queue.close();
 
         await launch(session, [backend]).run;
 
-        expect(backend.prompts).toHaveLength(5);
-        expect(backend.setModeCalls).toEqual(['default', 'default', 'default', 'plan', 'accept-edits']);
+        expect(backend.prompts).toHaveLength(6);
+        expect(backend.setModeCalls).toEqual(['default', 'default', 'default', 'plan', 'accept-edits', 'auto']);
         expect(backend.setModelCalls).toEqual(['gemini-3.8-flash-low', 'gemini-3.8-flash-high']);
     });
 
@@ -442,6 +444,39 @@ describe('AgyAcpRemoteLauncher', () => {
         await launch(session, [backend]).run;
 
         expect(backend.setModelCalls).toEqual(['gemini-3.8-flash-low', 'gemini-4-argon-medium']);
+    });
+
+    it('restores the prompt when AGY declines native Auto on this machine', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        vi.spyOn(backend, 'setMode').mockRejectedValueOnce(new Error('Auto mode is not available'));
+        queue.push('edit the file', { permissionMode: 'auto' }, 'a');
+        queue.close();
+        await launch(session, [backend]).run;
+        expect(backend.prompts).toHaveLength(0);
+        expect(sessionEvents(client)).toContainEqual({ type: 'abort-restore', text: 'edit the file' });
+        expect(sessionEvents(client)).toContainEqual({ type: 'error', message: expect.stringContaining('Auto mode is not available') });
+    });
+
+    it('expands a discovered skill at the start of the ACP prompt and keeps its attachment references', async () => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        const discover = vi.spyOn(queuedSkills, 'hasQueuedSkill').mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+        try {
+            const prefix = 'Attached: spec.md\n\n';
+            const mode = { ...REVIEW, skillReference: { name: 'audit', offset: prefix.length } };
+            const message = prefix + '$audit docs';
+            queue.pushIsolated(message, mode, 'a');
+            queue.pushIsolated(message, mode, 'b');
+            queue.close();
+            await launch(session, [backend]).run;
+            expect(backend.prompts).toEqual([
+                [{ type: 'text', text: '/audit docs\n\nAttached: spec.md' }],
+                [{ type: 'text', text: message }],
+            ]);
+        } finally {
+            discover.mockRestore();
+        }
     });
 
     it('restores the prompt instead of running it on the wrong model', async () => {
@@ -863,7 +898,7 @@ describe('AgyAcpRemoteLauncher steer', () => {
         await run;
     });
 
-    it('tells the hub the session runs on agy acp before agy has started', async () => {
+    it('preserves early messages when steering is requested during ACP startup', async () => {
         const { session, queue, client } = makeSession();
         const backend = new FakeAgyBackend();
         let started!: () => void;
@@ -871,9 +906,6 @@ describe('AgyAcpRemoteLauncher steer', () => {
         const { run } = launch(session, [backend]);
         await vi.waitFor(() => expect(backend.calls).toEqual(['initialize']));
 
-        const metadata = client.updateMetadata.mock.calls
-            .reduce((current, [update]) => (update as (m: object) => object)(current), {});
-        expect(metadata).toMatchObject({ agyProtocol: 'acp' });
         queue.push('early', REVIEW, 'early-1');
         const steer = (client.rpcHandlerManager.handlers as Handlers).get(RPC_METHODS.SteerQueuedMessage);
         expect(await steer?.({ localId: 'early-1' })).toEqual({ steered: false, error: 'No active steerable turn' });

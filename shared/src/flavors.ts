@@ -76,11 +76,6 @@ function defineFlavor<const TModes extends readonly PermissionMode[]>(
     }
 }
 
-// Only sessions running on agy acp can steer.
-function isAgyAcpSession(metadata: SteeringSessionMetadata): boolean {
-    return metadata.agyProtocol === 'acp'
-}
-
 // Legacy stream-json sessions cannot steer, including pre-ACP sessions with only an id.
 function isCursorAcpSession(metadata: SteeringSessionMetadata): boolean {
     return metadata.cursorSessionProtocol !== 'stream-json'
@@ -91,13 +86,13 @@ const agy = defineFlavor({
     label: 'Antigravity',
     capabilities: new Set([Capabilities.ModelChange, Capabilities.Effort]),
     permissionReplyStyle: 'generic',
-    permissionModes: ['request-review', 'acceptEdits', 'plan', 'always-proceed'],
+    permissionModes: ['request-review', 'auto', 'acceptEdits', 'plan', 'always-proceed'],
     decisionToolNamePrefix: null,
     ownPermissionFormState: false,
     migratesYoloToggle: true,
     creatable: true,
     // Concurrent ACP `session/prompt` (`agy acp`); agy answers the interrupted request at once and folds the steer in after any running tool call finishes.
-    steering: { activeTurnState: 'steeringActive', supportsSession: isAgyAcpSession },
+    steering: { activeTurnState: 'steeringActive' },
 })
 
 const claude = defineFlavor({
