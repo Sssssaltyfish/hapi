@@ -22,6 +22,7 @@ import { hashObject } from '@/utils/deterministicJson';
 
 
 const harness = vi.hoisted(() => ({
+    v1RestPort: 48273,
     backendOverride: null as AcpSdkBackend | null,
     transcriptFetchImpl: null as null | (() => Promise<Response>),
     servePid: null as number | null,
@@ -128,7 +129,7 @@ vi.mock('ink', () => ({
 }));
 
 vi.mock('./utils/opencodeBackend', () => ({
-    allocateFreePort: vi.fn(async () => 48273),
+    allocateFreePort: vi.fn(async () => harness.v1RestPort),
     createOpencodeBackend: vi.fn((opts?: Record<string, unknown>) => {
         harness.createBackendArgs.push(opts ?? {});
         if (harness.backendOverride) return harness.backendOverride;
@@ -805,6 +806,23 @@ afterEach(async () => {
     }
 });
 
+
+// The mock ACP backend never binds its REST port. Give unconfigured requests
+// a deterministic connection failure. Tests that exercise REST responses
+// install their own fetch handler.
+beforeEach(() => {
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        const port = Number(url.port);
+        if (url.hostname === '127.0.0.1' && (port === harness.v1RestPort || port === harness.discoveredPort)) {
+            return Promise.reject(new TypeError('OpenCode test server is offline'));
+        }
+        return originalFetch(input, init);
+    });
+});
+
+afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('opencodeRemoteLauncher inline model switch', () => {
 
