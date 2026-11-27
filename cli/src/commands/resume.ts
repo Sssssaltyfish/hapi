@@ -112,7 +112,8 @@ async function dispatchLocalResume(target: LocalResumeTarget): Promise<void> {
             startingMode: 'remote',
             // Spawn-time sandbox preset only (dsh has no runtime mode RPC):
             // read-only/yolo pin DSH_PERMISSION_MODE on the respawned child.
-            permissionMode: base.permissionMode as string | undefined
+            permissionMode: base.permissionMode as string | undefined,
+            model: target.model ?? undefined
         })
         return
     }

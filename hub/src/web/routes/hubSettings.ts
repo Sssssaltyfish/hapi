@@ -20,7 +20,8 @@ function toHubSettings(settings: Settings): HubSettingsResponse {
         sessionSummaryInChat: settings.sessionSummaryInChat === true,
         autoBridgeTransientModelErrors: settings.autoBridgeTransientModelErrors === true,
         translateInputByDefault: settings.translateInputByDefault === true,
-        peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults)
+        peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults),
+        ...(settings.modelFilters ? { modelFilters: settings.modelFilters } : {})
     }
 }
 
@@ -101,6 +102,9 @@ export function createHubSettingsRoutes(
                     current,
                     parsed.data.peerSpawnDefaults
                 )
+            }
+            if (parsed.data.modelFilters !== undefined) {
+                settings.modelFilters = { ...current.modelFilters, ...parsed.data.modelFilters }
             }
             return {
                 settings,

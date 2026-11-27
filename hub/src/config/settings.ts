@@ -66,6 +66,8 @@ export interface Settings {
      * Default off: render/copy strip the footer; store stays raw.
      */
     sessionSummaryInChat?: boolean
+    /** Model picker visibility only; does not change provider catalogs or sessions. */
+    modelFilters?: Record<string, string[]>
     /**
      * When true, Cursor CLI sessions auto-enqueue a one-shot bridge after a
      * transient model error. Default off. Survives hub/CLI restarts.

@@ -7,6 +7,7 @@ class FakeCliSocket {
     readonly handlers = new Map<string, (data: unknown, ack?: (response: unknown) => void) => void>()
     readonly emitted: Array<{ event: string; data: unknown }> = []
     readonly rooms: string[] = []
+    readonly disconnect = mock()
     data: { namespace?: string } = {}
     handshake = { auth: {} as Record<string, unknown> }
 
@@ -38,6 +39,58 @@ const anyRegistry = new Proxy({}, { get: () => () => {} }) as never
 const fakeIo = { of: () => ({ to: () => ({ emit: () => {} }) }) } as never
 
 describe('cli handler session-access memo', () => {
+    it('rejects obsolete Desktop worker registration and protects a stored history from a multiplexed socket', () => {
+        const store = new Store(':memory:')
+        try {
+            const session = store.sessions.getOrCreateSession('legacy', {
+                flavor: 'codex', nativeCodex: { endpointId: 'host', threadId: 'thread', available: false }
+            }, null, 'default')
+            const register = mock()
+            const deps = { io: fakeIo, store, rpcRegistry: { register } as never, terminalRegistry: anyRegistry }
+            const worker = new FakeCliSocket()
+            worker.data.namespace = 'default'
+            worker.handshake.auth = { sessionId: session.id }
+            registerCliHandlers(worker as unknown as CliSocketWithData, deps)
+            expect(worker.disconnect).toHaveBeenCalledWith(true)
+            expect(worker.rooms).toHaveLength(0)
+            expect(worker.handlers.size).toBe(0)
+
+            const multiplex = new FakeCliSocket()
+            multiplex.data.namespace = 'default'
+            registerCliHandlers(multiplex as unknown as CliSocketWithData, deps)
+            multiplex.trigger('message', { sid: session.id, message: 'stale worker' })
+            multiplex.trigger('rpc-register', { method: `${session.id}:steer-queued-message` })
+            multiplex.trigger('rpc-register', { method: 'codex-native:host:thread:steer-queued-message' })
+            expect(register).not.toHaveBeenCalled()
+            expect(store.messages.getAllMessages(session.id)).toHaveLength(0)
+        } finally {
+            store.close()
+        }
+    })
+    it.each([false, true])('recovers pending dispatch only after the last worker disconnects (another worker: %s)', (anotherWorker) => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('pending-disconnect', null, null, 'default')
+        store.messages.addMessage(session.id, { text: 'pending' }, 'pending-local')
+        store.messages.setMessagesDeliveryState(session.id, ['pending-local'], 'dispatching')
+        const rooms = new Map<string, Set<string>>()
+        if (anotherWorker) rooms.set(`session:${session.id}`, new Set(['other-worker']))
+        const socket = new FakeCliSocket()
+        socket.data = { namespace: 'default' }
+        socket.handshake.auth = { sessionId: session.id }
+        const events = mock()
+        registerCliHandlers(socket as unknown as CliSocketWithData, {
+            io: { of: () => ({ adapter: { rooms }, to: () => ({ emit() {} }) }) } as never,
+            store, rpcRegistry: anyRegistry,
+            terminalRegistry: { removeByCliSocket: () => [] } as never, onWebappEvent: events,
+        })
+        socket.trigger('disconnect', undefined)
+        expect(store.messages.getUninvokedLocalMessages(session.id)[0]).toMatchObject({
+            invokedAt: null, deliveryState: 'indeterminate'
+        })
+        expect(store.messages.getUninvokedLocalMessages(session.id)[0]?.deliveryPending).toBe(anotherWorker ? true : undefined)
+        expect(events).toHaveBeenCalledTimes(anotherWorker ? 0 : 1)
+        store.close()
+    })
     it('serves repeated events for one session from the per-socket cache', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession('memo-burst', null, null, 'default')

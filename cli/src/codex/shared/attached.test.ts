@@ -3,7 +3,7 @@ import { createServer } from 'node:net';
 import { chmod, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { AttachedOptionsSchema, assertAttachableRoot, requireLoadedThread, validateAttachedEndpoint } from './attached';
+import { assertAttachableRoot, loadedThreadIds, validateAttachedEndpoint } from './attached';
 import type { CodexAppServerClient } from '../codexAppServerClient';
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -31,17 +31,19 @@ describe('explicit external attachment preflight', () => {
     });
     it('paginates loaded threads without ever sending a resume or start', async () => {
         const request = vi.fn().mockResolvedValueOnce({ data: ['other'], nextCursor: 'next' }).mockResolvedValueOnce({ data: ['root'] });
-        await requireLoadedThread({ request } as unknown as CodexAppServerClient, 'root');
+        const ids: string[] = [];
+        for await (const id of loadedThreadIds({ request } as unknown as CodexAppServerClient)) ids.push(id);
+        expect(ids).toEqual(['other', 'root']);
         expect(request.mock.calls).toEqual([['thread/loaded/list', { cursor: undefined }], ['thread/loaded/list', { cursor: 'next' }]]);
-        request.mockResolvedValue({ data: [] });
-        await expect(requireLoadedThread({ request } as unknown as CodexAppServerClient, 'absent')).rejects.toThrow('not loaded');
+        request.mockResolvedValue({ data: [], nextCursor: 'again' });
+        await expect(async () => { for await (const _ of loadedThreadIds({ request } as unknown as CodexAppServerClient)) {} }).rejects.toThrow('repeated');
     });
-    it('only accepts persistent roots and strict non-injecting options', () => {
+    it('only accepts persistent roots ', () => {
         const thread = { id: 'root', cwd: '/tmp/work', source: 'vscode' };
         expect(assertAttachableRoot(thread, 'root')).toBe('/tmp/work');
         for (const change of [{ id: 'other' }, { cwd: 'relative' }, { parentThreadId: 'parent' }, { ephemeral: true }, { source: { subAgent: {} } }]) {
             expect(() => assertAttachableRoot({ ...thread, ...change }, 'root')).toThrow();
         }
-        expect(() => AttachedOptionsSchema.parse({ endpoint: 'unix:///tmp/a', threadId: 'root', permissionMode: 'yolo' })).toThrow();
+
     });
 });

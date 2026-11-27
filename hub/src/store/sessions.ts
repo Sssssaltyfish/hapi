@@ -1,4 +1,5 @@
 import type { Database } from 'bun:sqlite'
+import { isCodexDesktopOwned } from '@hapi/protocol'
 import { prepareCached } from './statementCache'
 import { bumpSessionDeletionEpoch } from './sessionInvalidation'
 import { randomUUID } from 'node:crypto'
@@ -340,7 +341,11 @@ export function getOrCreateSession(
         if (requestedId && existing.id !== requestedId) {
             throw new SessionIdentityConflictError('Session tag is already bound to a different id')
         }
-        return toStoredSession(existing)
+        const session = toStoredSession(existing)
+        if (isCodexDesktopOwned(session.metadata) && !isCodexDesktopOwned(metadata)) {
+            throw new SessionIdentityConflictError('Session tag belongs to a Desktop thread')
+        }
+        return session
     }
 
     const now = Date.now()
@@ -473,6 +478,9 @@ export function adoptPreallocatedSession(
         const existing = getSessionByNamespace(db, id, namespace)
         if (!existing) {
             throw new SessionNotAdoptableError('Session not found')
+        }
+        if (isCodexDesktopOwned(existing.metadata)) {
+            throw new SessionNotAdoptableError('Desktop sessions cannot be adopted by a runner')
         }
 
         // Already adopted with this tag — idempotent reload (same as getOrCreate match).

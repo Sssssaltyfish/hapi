@@ -1,25 +1,23 @@
 import type { CommandDefinition } from './types';
 import { initializeToken } from '@/ui/tokenInit';
-import { authAndSetupMachineIfNeeded } from '@/ui/auth';
 import { maybeAutoStartServer } from '@/utils/autoStartServer';
 import { CodexAppServerClient } from '@/codex/codexAppServerClient';
 import { initializeSharedClient } from '@/codex/shared/launch';
-import { assertAttachableRoot, loadedThreadIds, runAttachedRuntime, validateAttachedEndpoint, type AttachedOptions } from '@/codex/shared/attached';
-import { findRuntime } from '@/codex/shared/registry';
-import { runtimeControl } from '@/codex/shared/frontend';
+import { assertAttachableRoot, loadedThreadIds, validateAttachedEndpoint } from '@/codex/shared/attached';
+import { attachDesktopThread, connectDesktopRelay, desktopIdentity, detachDesktopThread } from '@/codex/shared/desktopBridgeApi';
 import { record } from '@/codex/shared/gateway';
 
-const HELP = `Experimental external Codex bridge (explicit external endpoint required).
-  hapi attach <native-thread-id> --socket /absolute/path.sock [--new-view]
+const HELP = `Connect a loaded Desktop thread to the HAPI native directory (macOS).
+  hapi attach <native-thread-id> --socket /absolute/path.sock
   hapi attach --socket /absolute/path.sock --list
-  hapi detach <hapi-session-id>
+  hapi detach <codex-native-session-id>
 
-The thread must already be loaded in the external app-server. Runs in the
-foreground; Ctrl-C, detach and End session disconnect HAPI only. This command
-does not configure desktop sharing. For automatic ChatGPT sync, see hapi codex-desktop setup.`;
+An existing Desktop connector is reused. When this process supplies the
+connection, keep it running and use Ctrl-C to disconnect. Detach hides the
+thread in HAPI. Use hapi codex-desktop setup for automatic discovery.`;
 
-export function parseAttachArgs(args: string[]): AttachedOptions & { list: boolean } {
-    let endpoint: string | undefined; let threadId: string | undefined; let newView = false; let list = false;
+export function parseAttachArgs(args: string[]): { endpoint: string; threadId: string; list: boolean } {
+    let endpoint: string | undefined; let threadId: string | undefined; let list = false;
     for (let i = 0; i < args.length; i++) {
         const arg = args[i];
         if (arg === '--socket') {
@@ -27,13 +25,13 @@ export function parseAttachArgs(args: string[]): AttachedOptions & { list: boole
             const path = args[++i];
             if (!path || path.startsWith('-')) throw new Error('Missing --socket path');
             endpoint = path.startsWith('unix://') ? path : `unix://${path}`;
-        } else if (arg === '--new-view') newView = true;
+        } else if (arg === '--new-view') throw new Error('Desktop history uses a single native session. Reattach without --new-view.');
         else if (arg === '--list') list = true;
         else if (arg.startsWith('-') || threadId) throw new Error(`Unexpected attach argument: ${arg}`);
         else threadId = arg;
     }
-    if (!endpoint || list && (threadId || newView) || !list && !threadId) throw new Error(HELP);
-    return { endpoint, threadId: threadId ?? '', newView, list };
+    if (!endpoint || list && threadId || !list && !threadId) throw new Error(HELP);
+    return { endpoint, threadId: threadId ?? '', list };
 }
 
 async function listLoaded(endpoint: string): Promise<void> {
@@ -57,10 +55,25 @@ export const attachCommand: CommandDefinition = {
             if (process.platform !== 'darwin') throw new Error('External desktop attachment is currently supported only on macOS');
             const { list, ...options } = parseAttachArgs(commandArgs);
             if (list) return await listLoaded(options.endpoint);
-            await initializeToken(); await maybeAutoStartServer(); await authAndSetupMachineIfNeeded();
-            await runAttachedRuntime(options, ({ sessionId }) => {
-                console.log(`Attached HAPI session: ${sessionId}\nCtrl-C detaches HAPI only; the external thread keeps running.`);
-            });
+            await initializeToken(); await maybeAutoStartServer();
+            const identity = await desktopIdentity();
+            const abort = new AbortController();
+            const stop = () => abort.abort();
+            const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
+            for (const signal of signals) process.on(signal, stop);
+            try {
+                const relay = await connectDesktopRelay(identity, options.endpoint, abort.signal);
+                try {
+                    const result = await attachDesktopThread(identity, relay.endpointId, options.threadId, 'manual', abort.signal);
+                    console.log(`Attached HAPI session: ${result.sessionId}`);
+                    if (relay.active) {
+                        console.log('This process supplies the Desktop connection. Press Ctrl-C to disconnect.');
+                        await relay.closed;
+                    }
+                } finally { relay.close(); }
+            } finally {
+                for (const signal of signals) process.off(signal, stop);
+            }
         } catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; }
     }
 };
@@ -72,10 +85,8 @@ export const detachCommand: CommandDefinition = {
         try {
             if (commandArgs.length !== 1 || commandArgs[0].startsWith('-')) throw new Error('Usage: hapi detach <hapi-session-id>');
             await initializeToken();
-            const runtime = await findRuntime(commandArgs[0]);
-            if (!runtime || runtime.kind !== 'attached') throw new Error('No live attached worker for this session; owned runtimes are not detached by this command');
-            await runtimeControl(runtime, 'hapi/detach', commandArgs[0]);
-            console.log('HAPI detached; the external app-server and native queue were left intact.');
+            await detachDesktopThread(await desktopIdentity(), commandArgs[0]);
+            console.log('Desktop thread hidden in HAPI.');
         } catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; }
     }
 };
