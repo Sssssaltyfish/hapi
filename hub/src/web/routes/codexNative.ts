@@ -13,7 +13,7 @@ import { createNativeMentionsRoutes } from './nativeMentions'
 import { createNativeCreationRoutes } from './nativeCreation'
 import { createNativeVisibilityRoutes } from './nativeVisibility'
 import { nativeThreadCommandRequest, NativeThreadCommandError } from '../../codexNative/threadCommands'
-import { queueNativeInput } from '../../codexNative/queueInput'
+import { NativeSubmissionConflict, submitNativeMessage } from '../../codexNative/submission'
 
 const limit = (value: string | undefined) =>
     Math.min(100, Math.max(1, Number.parseInt(value ?? '50', 10) || 50))
@@ -88,7 +88,7 @@ export function createCodexNativeRoutes(
     app.onError((error, c) =>
         c.json(
             { error: error.message },
-            /outside the native thread workspace|Symbolic links/.test(error.message)
+            error instanceof NativeSubmissionConflict ? 409 : /outside the native thread workspace|Symbolic links/.test(error.message)
                 ? 403
                 : /Invalid file path|File path is too deep/.test(error.message)
                   ? 400
@@ -366,15 +366,7 @@ export function createCodexNativeRoutes(
                 (parsed.data.attachments ?? []).map((attachment) => attachment.path)
             ))
         )
-        if (expectedTurnId)
-            return c.json(
-                (await getService(c).control(c.req.param('id'), 'turn/steer', {
-                    input,
-                    clientUserMessageId: clientId,
-                    expectedTurnId,
-                })) as NativeRecord
-            )
-        return c.json(await queueNativeInput(getService(c), c.req.param('id'), input, clientId))
+        return c.json(await submitNativeMessage(endpoint.service, c.req.param('id'), input, clientId, expectedTurnId))
     })
     app.post('/codex-native/threads/:id/interrupt', async (c) => {
         const parsed = interruptSchema.safeParse(await c.req.json())

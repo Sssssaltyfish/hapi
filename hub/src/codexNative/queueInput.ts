@@ -1,5 +1,18 @@
 import type { NativeService } from './service'
-import { record, type NativeRecord } from './transport'
+import { record, text, type NativeRecord } from './transport'
+
+export async function* nativeQueuePages(native: NativeService, threadId: string) {
+    let cursor: string | undefined
+    const seen = new Set<string>()
+    do {
+        const page = record(await native.control(threadId, 'thread/queue/list', { limit: 100, cursor }))
+        if (!Array.isArray(page.data)) throw new Error('Invalid native queue response')
+        yield page.data.map(record)
+        cursor = text(page.nextCursor)
+        if (cursor && seen.has(cursor)) throw new Error('Native queue pagination did not advance')
+        if (cursor) seen.add(cursor)
+    } while (cursor)
+}
 
 /** The daemon owns queued input; a later start failure must not undo acceptance. */
 export async function queueNativeInput(

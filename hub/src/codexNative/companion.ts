@@ -10,7 +10,7 @@ import { companionHistory } from './companionHistory'
 import { companionDecision } from './companionRequests'
 import { nativeMachineError } from './machineSettings'
 import { activeNativeTurn, findQueued, nativeQueuePages, steerNativeQueued } from './queueControl'
-import { queueNativeInput } from './queueInput'
+import { submitNativeMessage, NativeSubmissionConflict } from './submission'
 import type { NativeRegistry } from './registry'
 import { record, text } from './transport'
 
@@ -43,9 +43,7 @@ export async function nativeCompanionAction(
             const input = prompt ? await service.messageInput(threadId, prompt) : []
             input.push(...await attachmentInputs(service, config, threadId, (attachments ?? []).map(file => file.path)))
             const turn = deliveryMode === 'steer' ? await activeNativeTurn(service, threadId) : null
-            if (turn && typeof turn.id === 'string')
-                await service.control(threadId, 'turn/steer', { expectedTurnId: turn.id, input, clientUserMessageId: clientId })
-            else await queueNativeInput(service, threadId, input, clientId)
+            await submitNativeMessage(service, threadId, input, clientId, typeof turn?.id === 'string' ? turn.id : undefined)
             return c.json({ ok: true })
         }
         if (path === '/messages/queued-state' && method === 'POST') {
@@ -149,7 +147,7 @@ export async function nativeCompanionAction(
             return c.json({ success: true })
         }
     } catch (error) {
-        return c.json({ error: nativeMachineError(error, config) }, 502)
+        return c.json({ error: nativeMachineError(error, config) }, error instanceof NativeSubmissionConflict ? 409 : 502)
     }
     return undefined
 }
