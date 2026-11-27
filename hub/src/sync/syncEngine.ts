@@ -55,7 +55,6 @@ import { recoverPendingSteering } from './pendingSteering'
 import { runnerOutlinePage, type OutlineContinuation } from './conversationOutline'
 import { createTitleSuggestionService, type TitleSuggestionService } from './titleSuggestion'
 import { createInputTranslationService, type InputTranslationService } from './inputTranslation'
-import { createPromptTitle } from './promptTitle'
 import { resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
 import { buildForkSessionSummary } from './forkSessionSummary'
 import { isMachineSpawnPreallocatedStub } from '../store/sessions'
@@ -356,7 +355,6 @@ export class SyncEngine {
             if (event.type === 'message-received') {
                 if (isUserInputMessage(event.message.content)) {
                     this.sessionCache.refreshLastUserMessageAt(event.sessionId)
-                    this.recordPromptTitle(event.sessionId, event.message.content)
                 }
                 if (!this.sessionCache.getSession(event.sessionId)?.hasConversationContent
                     && hasConversationMessageContent(event.message.content)) {
@@ -843,6 +841,15 @@ export class SyncEngine {
         // Emit chat updates before ledger capture so SSE is not blocked on
         // synchronous SQLite ingest (cold review m5).
         this.eventPublisher.emit(event)
+
+        // This is the runtime boundary, unlike MessageService's synthetic
+        // session-end consumption SSE. Title lookup runs after this chat event.
+        if (event.type === 'messages-consumed') {
+            void this.automaticTitleSuggestionService.onInputConsumed(event.sessionId, { localIds: event.localIds })
+        } else if (event.type === 'message-received' && event.message.invokedAt !== null
+            && isUserInputMessage(event.message.content)) {
+            void this.automaticTitleSuggestionService.onInputConsumed(event.sessionId, { messageId: event.message.id })
+        }
 
         if (event.type === 'message-received' && event.sessionId && 'message' in event && event.message) {
             if (extractMessageEventType(event) === 'ready') {
@@ -6672,18 +6679,6 @@ export class SyncEngine {
         this.piResumeQuarantinedIds.delete(session.id)
         this.piUnexpectedTempOriginalIds.delete(childSessionId)
         return true
-    }
-
-    private recordPromptTitle(sessionId: string, content: unknown): void {
-        const metadata = this.sessionCache.getSession(sessionId)?.metadata
-        if (!metadata || metadata.name?.trim() || metadata.summary?.text?.trim() || metadata.promptTitle) return
-        const title = createPromptTitle(content)
-        if (!title) return
-        try {
-            this.sessionCache.updatePromptTitle(sessionId, title)
-        } catch {
-            // A display-only title must never interrupt message delivery.
-        }
     }
 
     private triggerDedupIfNeeded(sessionId: string): void {

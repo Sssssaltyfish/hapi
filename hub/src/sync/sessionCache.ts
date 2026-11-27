@@ -1651,7 +1651,8 @@ export class SessionCache {
             if (!session) return false
 
             const metadata = session.metadata
-            if (metadata?.name?.trim() || metadata?.summary?.text?.trim() || metadata?.titleSuggestionAutoAttemptedAt !== undefined) {
+            if (metadata?.name?.trim() || metadata?.summary?.text?.trim() || metadata?.titleLocked
+                || metadata?.acpManualTitle || metadata?.titleSuggestionAutoAttemptedAt !== undefined) {
                 return false
             }
 
@@ -1685,7 +1686,7 @@ export class SessionCache {
             if (!session) return false
 
             const metadata = session.metadata
-            if (metadata?.name?.trim() || metadata?.summary?.text?.trim()) {
+            if (metadata?.name?.trim() || metadata?.summary?.text?.trim() || metadata?.titleLocked || metadata?.acpManualTitle) {
                 return false
             }
 
