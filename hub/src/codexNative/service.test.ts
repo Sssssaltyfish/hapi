@@ -140,6 +140,24 @@ test('the reply HTTP response waits for native resolution', async () => {
     } finally { release(); service.dispose() }
 })
 describe('native bridge boundaries', () => {
+    test('concurrent and repeated messages POSTs dispatch one input per client ID for queue and steer', async () => {
+        const { service, clients } = fixture()
+        const app = routes(service, 'owner')
+        const submit = (clientId: string, expectedTurnId?: string) =>
+            app.request('/api/codex-native/threads/thread/messages', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ text: 'same text', clientId, expectedTurnId }),
+            })
+        for (const [id, target] of [['queued-id', undefined], ['steered-id', 'active-turn']] as const) {
+            const concurrent = await Promise.all([submit(id, target), submit(id, target)])
+            expect(concurrent.map(r => r.status)).toEqual([200, 200])
+            expect((await submit(id, target)).status).toBe(200)
+        }
+        const writes = clients.flatMap(c => c.calls).filter(c => c.method === 'thread/queue/add' || c.method === 'turn/steer')
+        expect(writes.map(c => c.method)).toEqual(['thread/queue/add', 'turn/steer'])
+        expect(clients.flatMap(c => c.calls).filter(c => c.method === 'thread/items/list')).toHaveLength(1)
+        expect(clients.flatMap(c => c.calls).filter(c => c.method === 'thread/queue/list')).toHaveLength(1)
+    })
     test('reopening a Desktop session whose daemon unloaded it never sends a cold resume', async () => {
         const { service, clients } = fixture()
         service.setDesktopAccess(async () => true)
@@ -158,6 +176,7 @@ describe('native bridge boundaries', () => {
         expect(clients.flatMap(client => client.calls)).toEqual([
             { method: 'thread/queue/list', params: { threadId: 'thread', limit: 100, cursor: undefined } },
             { method: 'thread/queue/list', params: { threadId: 'thread', limit: 100, cursor: 'queue-page-2' } },
+            { method: 'thread/items/list', params: { threadId: 'thread', limit: 16, sortDirection: 'desc' } },
             { method: 'turn/steer', params: { threadId: 'thread', expectedTurnId: 'active-turn', clientUserMessageId: 'original-message',
                 input: [{ type: 'text', text: 'original input', text_elements: [] }, { type: 'localImage', path: '/repo/image.png' }] } },
             { method: 'thread/queue/delete', params: { threadId: 'thread', queuedSubmissionId: 'queued' } },
@@ -175,7 +194,7 @@ describe('native bridge boundaries', () => {
         })
         expect(response.status).toBe(502)
         expect(await response.json()).toEqual({ error: 'expected turn is no longer active' })
-        expect(clients.flatMap(client => client.calls).map(call => call.method)).toEqual(['thread/queue/list', 'turn/steer'])
+        expect(clients.flatMap(client => client.calls).map(call => call.method)).toEqual(['thread/queue/list', 'thread/items/list', 'turn/steer'])
     })
     test('reports accepted delivery separately from a later queue cleanup failure', async () => {
         const { service, clients } = fixture(client => { client.queueDeleteFailure = 'queue cleanup disconnected' })
@@ -189,7 +208,7 @@ describe('native bridge boundaries', () => {
         expect(await response.json()).toEqual({ accepted: true, turnId: 'active-turn', cleanupError: 'queue cleanup disconnected' })
         await request()
         expect(clients.flatMap(client => client.calls).filter(call => call.method === 'turn/steer')
-            .map(call => (call.params as { clientUserMessageId: string }).clientUserMessageId)).toEqual(['original-message', 'original-message'])
+            .map(call => (call.params as { clientUserMessageId: string }).clientUserMessageId)).toEqual(['original-message'])
     })
     test('reads and cancels the daemon queue directly with namespace isolation', async () => {
         const { service, clients } = fixture()
@@ -493,6 +512,8 @@ describe('native bridge boundaries', () => {
             accepted: true,
         })
         expect(clients.flatMap((c) => c.calls).map((c) => c.method)).toEqual([
+            'thread/items/list',
+            'thread/queue/list',
             'thread/queue/add',
             'thread/turns/list',
         ])
