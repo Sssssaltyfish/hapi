@@ -141,7 +141,7 @@ async function startTurn() {
         await launched
         session.stopKeepAlive()
     }
-    return { client, queue, steer, stop, onNativeInputSubmitted }
+    return { client, queue, session, steer, stop, onNativeInputSubmitted }
 }
 
 describe('claudeRemoteLauncher steer', () => {
@@ -154,12 +154,15 @@ describe('claudeRemoteLauncher steer', () => {
         harness.denyPendingForSteer.mockClear()
     })
 
-    it('writes the queued row into the running turn and acks it once Claude picks it up', async () => {
-        const { client, queue, steer, stop, onNativeInputSubmitted } = await startTurn()
+    it.each(['rpc', 'automatic'] as const)('writes a %s queued row and acks it once Claude picks it up', async (route) => {
+        const turn = await startTurn()
+        const { client, queue, session, stop, onNativeInputSubmitted } = turn
+        const steer = route === 'automatic' ? (localId: string) => session.steerQueuedMessage(localId) : turn.steer
         try {
             queue.push('Also run lint', DEFAULT_MODE, 'steer-1')
 
             await expect(steer('steer-1')).resolves.toEqual({ steered: true })
+            expect(session.isSteeringPending('steer-1')).toBe(true)
             expect(harness.steered).toEqual(['Also run lint'])
             expect(harness.denyPendingForSteer).toHaveBeenCalledOnce()
             expect(client.setSteerDeliveryState).toHaveBeenCalledWith(['steer-1'], 'dispatching')
@@ -171,6 +174,7 @@ describe('claudeRemoteLauncher steer', () => {
 
             harness.deliveries[0]!(true)
             await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-1'], { steered: true }))
+            await vi.waitFor(() => expect(session.isSteeringPending('steer-1')).toBe(false))
             expect(queue.cancelByLocalId('steer-1')).toBe('consumed')
             expect(client.getMetadata().conversationHistoryPoints).toEqual({ 'steer-1': true })
             expect(client.getMetadata().conversationHistoryEntryIds).toEqual({ 'steer-1': harness.steerUuids[0] })

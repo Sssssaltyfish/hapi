@@ -150,6 +150,11 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
 
         const session = this.session;
         const messageBuffer = this.messageBuffer;
+        const pendingSteerIds = new Set<string>();
+        let unregisterQueuedSteer: (() => void) | null = null;
+        session.client.updateMetadata(metadata => ({
+            ...metadata, capabilities: { ...metadata?.capabilities, steering: true }
+        }));
 
         session.requestRemoteRestart = () => this.requestRestart();
 
@@ -189,106 +194,111 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         // Per-message steer from the waiting queue (web "Steer" button), the
         // same as Ctrl+X Ctrl+S in the Claude TUI: the row is written to the
         // running process and Claude folds it in at its next tool boundary.
-        session.client.rpcHandlerManager.registerHandler(
-            RPC_METHODS.SteerQueuedMessage,
-            async (payload: unknown) => {
-                const localId = typeof (payload as { localId?: unknown } | null)?.localId === 'string'
-                    ? (payload as { localId: string }).localId
-                    : '';
-                if (!localId) {
-                    return { steered: false, error: 'Missing localId' };
-                }
-                const active = this.steerTarget;
-                if (!active || active.signal.aborted) {
-                    return { steered: false, error: 'No active steerable turn' };
-                }
-                const taken = session.queue.takeByLocalId(localId);
-                if (!taken) {
-                    return { steered: false, error: 'Message not in queue' };
-                }
-                if (taken.item.isolate || parseSpecialCommand(taken.item.message).type !== null) {
-                    session.queue.restoreReservation(taken);
-                    return { steered: false, error: 'Control commands cannot be steered' };
-                }
-                if (taken.item.modeHash !== active.modeHash) {
-                    session.queue.restoreReservation(taken);
-                    return { steered: false, error: 'Queued message mode differs from the active turn' };
-                }
-                if (!session.queue.beginReservationDispatch(taken)) {
-                    return { steered: false, error: 'Steer cancelled' };
-                }
-                const dispatchStatePersisted = await session.client.setSteerDeliveryState([localId], 'dispatching');
-                if (!dispatchStatePersisted) {
-                    session.queue.markReservationIndeterminate(taken);
-                    session.client.emitSteerIndeterminate([localId]);
-                    return { steered: false, error: 'Steer state is indeterminate' };
-                }
-                const restoreQueuedReservation = async (): Promise<boolean> => {
-                    if (!taken.originIndeterminate) {
-                        const persisted = await session.client.setSteerDeliveryState([localId], 'queued');
-                        if (!persisted) {
-                            session.queue.markReservationIndeterminate(taken);
-                            session.client.emitSteerIndeterminate([localId]);
-                            return false;
-                        }
-                    }
-                    if (taken.state !== 'dispatching' || !session.queue.restoreReservation(taken)) {
+        const steerQueuedMessage = async (payload: unknown): Promise<{ steered: boolean; error?: string }> => {
+            const localId = typeof (payload as { localId?: unknown } | null)?.localId === 'string'
+                ? (payload as { localId: string }).localId
+                : '';
+            if (!localId) {
+                return { steered: false, error: 'Missing localId' };
+            }
+            const active = this.steerTarget;
+            if (!active || active.signal.aborted) {
+                return { steered: false, error: 'No active steerable turn' };
+            }
+            const taken = session.queue.takeByLocalId(localId);
+            if (!taken) {
+                return { steered: false, error: 'Message not in queue' };
+            }
+            if (taken.item.isolate || parseSpecialCommand(taken.item.message).type !== null) {
+                session.queue.restoreReservation(taken);
+                return { steered: false, error: 'Control commands cannot be steered' };
+            }
+            if (taken.item.modeHash !== active.modeHash) {
+                session.queue.restoreReservation(taken);
+                return { steered: false, error: 'Queued message mode differs from the active turn' };
+            }
+            if (!session.queue.beginReservationDispatch(taken)) {
+                return { steered: false, error: 'Steer cancelled' };
+            }
+            pendingSteerIds.add(localId);
+            const dispatchStatePersisted = await session.client.setSteerDeliveryState([localId], 'dispatching');
+            if (!dispatchStatePersisted) {
+                pendingSteerIds.delete(localId);
+                session.queue.markReservationIndeterminate(taken);
+                session.client.emitSteerIndeterminate([localId]);
+                return { steered: false, error: 'Steer state is indeterminate' };
+            }
+            const restoreQueuedReservation = async (): Promise<boolean> => {
+                pendingSteerIds.delete(localId);
+                if (!taken.originIndeterminate) {
+                    const persisted = await session.client.setSteerDeliveryState([localId], 'queued');
+                    if (!persisted) {
+                        session.queue.markReservationIndeterminate(taken);
                         session.client.emitSteerIndeterminate([localId]);
                         return false;
                     }
-                    return true;
-                };
-                if (taken.state !== 'dispatching') {
+                }
+                if (taken.state !== 'dispatching' || !session.queue.restoreReservation(taken)) {
                     session.client.emitSteerIndeterminate([localId]);
-                    return { steered: false, error: 'Steer cancelled' };
+                    return false;
                 }
-                if (this.steerTarget !== active || active.signal.aborted) {
-                    await restoreQueuedReservation();
-                    return { steered: false, error: 'Active turn changed' };
-                }
-
-                const deliveredText = session.expandSkillReference(taken.item.message);
-                session.client.notePendingHubPromptEcho(deliveredText, [localId]);
-                const delivery = active.target.steer(deliveredText);
-                if (!delivery) {
-                    session.client.discardPendingHubPromptEcho(localId);
-                    await restoreQueuedReservation();
-                    return { steered: false, error: 'Active turn changed' };
-                }
-                permissionHandler.denyPendingForSteer();
-                void delivery.delivered.then(async (delivered) => {
-                    if (delivered) {
-                        // Agent output preceding the pickup is already in the
-                        // outgoing queue; send it first so the steered row is
-                        // stamped after it, not above it.
-                        await messageQueue.flush();
-                        session.queue.commitReservation(taken);
-                        messageBuffer.addMessage(taken.item.message, 'user');
-                        // Steered messages become real native user turns only
-                        // once Claude echoes pickup; publish history locators
-                        // and run rewind branch proof then.
-                        recordHistoryPoint(localId, delivery.uuid);
-                        session.client.emitMessagesConsumed([localId], { steered: true });
-                        return;
-                    }
-                    session.client.discardPendingHubPromptEcho(localId);
-                    if (active.signal.aborted) {
-                        // Abort killed the process with the row unacknowledged:
-                        // hold it for explicit Retry/Cancel instead of replaying
-                        // it into a turn the user just stopped.
-                        if (session.queue.markReservationIndeterminate(taken)) {
-                            session.client.emitSteerIndeterminate([localId]);
-                        }
-                        return;
-                    }
-                    // Claude exited before it ever picked the row up, so it was
-                    // never part of the conversation: queue it again.
-                    await restoreQueuedReservation();
-                }).catch((error) => {
-                    logger.debug('[remote]: steered message settlement failed', error);
-                });
-                return { steered: true };
+                return true;
+            };
+            if (taken.state !== 'dispatching') {
+                pendingSteerIds.delete(localId);
+                session.client.emitSteerIndeterminate([localId]);
+                return { steered: false, error: 'Steer cancelled' };
             }
+            if (this.steerTarget !== active || active.signal.aborted) {
+                await restoreQueuedReservation();
+                return { steered: false, error: 'Active turn changed' };
+            }
+
+            const deliveredText = session.expandSkillReference(taken.item.message);
+            session.client.notePendingHubPromptEcho(deliveredText, [localId]);
+            const delivery = active.target.steer(deliveredText);
+            if (!delivery) {
+                session.client.discardPendingHubPromptEcho(localId);
+                await restoreQueuedReservation();
+                return { steered: false, error: 'Active turn changed' };
+            }
+            permissionHandler.denyPendingForSteer();
+            void delivery.delivered.then(async (delivered) => {
+                if (delivered) {
+                    // Agent output preceding the pickup is already in the
+                    // outgoing queue; send it first so the steered row is
+                    // stamped after it, not above it.
+                    await messageQueue.flush();
+                    session.queue.commitReservation(taken);
+                    messageBuffer.addMessage(taken.item.message, 'user');
+                    // Steered messages become real native user turns only
+                    // once Claude echoes pickup; publish history locators
+                    // and run rewind branch proof then.
+                    recordHistoryPoint(localId, delivery.uuid);
+                    session.client.emitMessagesConsumed([localId], { steered: true });
+                    return;
+                }
+                session.client.discardPendingHubPromptEcho(localId);
+                if (active.signal.aborted) {
+                    // Abort killed the process with the row unacknowledged:
+                    // hold it for explicit Retry/Cancel instead of replaying
+                    // it into a turn the user just stopped.
+                    if (session.queue.markReservationIndeterminate(taken)) {
+                        session.client.emitSteerIndeterminate([localId]);
+                    }
+                    return;
+                }
+                // Claude exited before it ever picked the row up, so it was
+                // never part of the conversation: queue it again.
+                await restoreQueuedReservation();
+            }).catch((error) => {
+                logger.debug('[remote]: steered message settlement failed', error);
+            }).finally(() => pendingSteerIds.delete(localId));
+            return { steered: true };
+        };
+        session.client.rpcHandlerManager.registerHandler(RPC_METHODS.SteerQueuedMessage, steerQueuedMessage);
+        unregisterQueuedSteer = session.registerQueuedSteerHandler(
+            localId => steerQueuedMessage({ localId }), localId => pendingSteerIds.has(localId)
         );
 
         const sdkToLogConverter = new SDKToLogConverter({
@@ -308,6 +318,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         let ongoingToolCalls = new Map<string, { parentToolCallId: string | null }>();
 
         function onMessage(message: SDKMessage) {
+            if (message.type === 'rate_limit_event') session.client.noteProviderRateLimit?.(message.rate_limit_info);
             formatClaudeMessageForInk(message, messageBuffer);
             permissionHandler.onMessage(message);
 
@@ -1034,6 +1045,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 pending = null;
             }
         } finally {
+            unregisterQueuedSteer?.();
             if (this.permissionHandler) {
                 this.permissionHandler.reset();
             }
@@ -1041,6 +1053,9 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
     }
 
     protected async cleanup(): Promise<void> {
+        this.session.client.updateMetadata(metadata => ({
+            ...metadata, capabilities: { ...metadata?.capabilities, steering: false }
+        }));
         this.clearAbortHandlers(this.session.client.rpcHandlerManager);
         this.session.requestRemoteRestart = null;
         this.steerTarget = null;

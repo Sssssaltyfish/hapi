@@ -36,6 +36,7 @@ import {
 import { CURSOR_AUTO_MODEL_ID, cursorSpawnModelId, isCursorAutoModelId } from '@hapi/protocol';
 import { CURSOR_PLAN_CONTINUE } from './utils/cursorPlanContinue';
 import { cursorPassThroughStatusMessage, parseCursorSpecialCommand } from './cursorSpecialCommands';
+import { registerAcpSlashCommandCatalog } from '@/modules/common/slashCommands';
 import { buildCursorModelsSeedPayload, seedCursorModelsCache } from '@/modules/common/cursorModels';
 import { readSharedCursorModelsCache } from '@/modules/common/cursorModelsSharedCache';
 import type { AcpSdkBackend } from '@/agent/backends/acp';
@@ -107,6 +108,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     private shutdownRequested = false;
     private replacementBackend: AcpSdkBackend | null = null;
     private readonly backendDisconnects = new WeakMap<AcpSdkBackend, Promise<void>>();
+    private unregisterQueuedSteer: (() => void) | null = null;
     private acpSessionId: string | null = null;
     private permissionAdapter: PermissionAdapter | null = null;
     private extensionAdapter: CursorExtensionAdapter | null = null;
@@ -536,6 +538,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             throw new Error('Failed to establish Cursor ACP session');
         }
         this.acpSessionId = acpSessionId;
+        registerAcpSlashCommandCatalog(session.client, backend, 'cursor', session.path, acpSessionId);
         this.spawnedWithCliAuto = cursorSpawnModelId(spawnModel) === CURSOR_AUTO_MODEL_ID;
 
         if (acpSessionId !== resumeSessionId) {
@@ -602,9 +605,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         // Soft steer = Cursor GUI "Send" (next-opportune / soft inject): fire a
         // concurrent session/prompt without canceling the in-flight turn. Abort
         // remains the hard stop path (GUI "Stop & send").
-        session.client.rpcHandlerManager.registerHandler(
-            RPC_METHODS.SteerQueuedMessage,
-            async (payload: unknown) => {
+        const steerQueuedMessage = async (payload: unknown) => {
                 const localId = typeof (payload as { localId?: unknown } | null)?.localId === 'string'
                     ? (payload as { localId: string }).localId
                     : '';
@@ -801,8 +802,9 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                     });
                 });
                 return { steered: true };
-            }
-        );
+            };
+        session.client.rpcHandlerManager.registerHandler(RPC_METHODS.SteerQueuedMessage, steerQueuedMessage);
+        this.unregisterQueuedSteer = session.registerQueuedSteerHandler(steerQueuedMessage);
 
         // Restart / resume: hub metadata may still hold an unresolved error from
         // the previous process. Hydrate before the queue loop so the first newer
@@ -1496,6 +1498,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 RPC_METHODS.BridgeModelError,
                 async () => ({ ok: false, reason: 'session_ended' })
             );
+            this.unregisterQueuedSteer?.();
+            this.unregisterQueuedSteer = null;
             this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.SteerQueuedMessage, async () => ({
                 steered: false,
                 error: 'Session ending'

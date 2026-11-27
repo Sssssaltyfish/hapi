@@ -87,7 +87,8 @@ const harness = vi.hoisted(() => {
         discardPendingHubPromptEcho: () => {},
         discardPendingHubPromptEchoText: () => {},
         onUserMessage: (handler: any) => { harness.userMessageHandler = handler },
-        onCancelQueuedMessage: (handler: any) => { harness.cancelQueuedMessageHandler = handler }
+        onCancelQueuedMessage: (handler: any) => { harness.cancelQueuedMessageHandler = handler },
+        onRetryQueuedMessage: () => {}
     }
     return {
         state,
