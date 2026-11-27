@@ -1097,6 +1097,19 @@ export class ApiClient {
         })
     }
 
+    async createSessionMediaUrl(
+        sessionId: string,
+        media: { path: string; mimeType: string } | { generatedImageId: string },
+        signal?: AbortSignal,
+    ): Promise<{ url: string; expiresAt: number }> {
+        const { ticket, expiresAt } = await this.request<{ ticket: string; expiresAt: number }>('/api/media/tickets', {
+            method: 'POST',
+            body: JSON.stringify({ sessionId, ...media }),
+            signal,
+        })
+        return { url: this.buildUrl(`/api/media/${encodeURIComponent(ticket)}`), expiresAt }
+    }
+
     async listSessionDirectory(sessionId: string, path?: string): Promise<ListDirectoryResponse> {
         const params = new URLSearchParams()
         if (path) {

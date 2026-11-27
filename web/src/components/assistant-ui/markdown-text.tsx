@@ -47,6 +47,7 @@ export { classifyScheme, denyOnlyTransform, isExternalHttpHref } from '@/lib/mar
 import { ResponseAnnotationReference } from '@/components/AssistantChat/ResponseAnnotationReference'
 import { parseNativeThreadHref } from '@hapi/protocol/sessionCitation'
 import { useQuery } from '@tanstack/react-query'
+import { MarkdownMediaPreview, useMarkdownMediaSource } from './markdown-inline-media'
 
 import type { MarkdownTextPrimitiveProps } from '@assistant-ui/react-markdown'
 
@@ -753,6 +754,7 @@ function revealMarkdownFragment(link: HTMLAnchorElement, fragment: string): void
 
 function A(props: ComponentPropsWithoutRef<'a'>) {
     const chat = useOptionalHappyChatContext()
+    const linkedInlineMedia = useContext(AssistantMediaLinkContext)
     // useContext must be called unconditionally before any early return so that
     // the Rules of Hooks are satisfied regardless of whether `filePath` is set.
     // isAllowed comes exclusively from the shared context. Every call site
@@ -783,7 +785,7 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
         if (!chat) {
             return <>{props.children}</>
         }
-        const split = renderSplitInteractiveImageLink(
+        const split = linkedInlineMedia ? null : renderSplitInteractiveImageLink(
             props.children,
             fileBase,
             (children, key) => (
@@ -797,7 +799,7 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
     }
 
     if (targetSessionId) {
-        const split = renderSplitInteractiveImageLink(
+        const split = linkedInlineMedia ? null : renderSplitInteractiveImageLink(
             props.children,
             fileBase,
             (children, key) => (
@@ -814,7 +816,7 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
         ? resolveMarkdownRelativePath(fileBase.filePath, props.href, fileBase.workspacePath)
         : null
     if (fileBase && relativeFilePath) {
-        const split = renderSplitInteractiveImageLink(
+        const split = linkedInlineMedia ? null : renderSplitInteractiveImageLink(
             props.children,
             fileBase,
             (children, key) => (
@@ -879,7 +881,7 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
             if (!chat) {
                 return <InertMarkdownHref href={href ?? windowsPathFromHref ?? ''} className={props.className}>{props.children}</InertMarkdownHref>
             }
-            const split = renderSplitInteractiveImageLink(
+            const split = linkedInlineMedia ? null : renderSplitInteractiveImageLink(
                 props.children,
                 fileBase,
                 (children, key) => (
@@ -959,7 +961,7 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
         ctx?.openUri(url, scheme)
     }
 
-    const split = renderSplitInteractiveImageLink(
+    const split = linkedInlineMedia ? null : renderSplitInteractiveImageLink(
         props.children,
         fileBase,
         (children, key) => (
@@ -1124,6 +1126,35 @@ function Image(props: ComponentPropsWithoutRef<'img'>) {
     return <ChatMarkdownImage {...props} />
 }
 
+const AssistantMediaLinkContext = createContext(false)
+
+function AssistantMediaImage(props: ComponentPropsWithoutRef<'img'>) {
+    const linked = useContext(AssistantMediaLinkContext)
+    const source = useMarkdownMediaSource(typeof props.src === 'string' ? props.src : undefined, true)
+    if (linked && source && !source.mimeType.startsWith('image/')) return <>{props.alt}</>
+    return source
+        ? <MarkdownMediaPreview source={source} label={props.alt ?? ''} imageProps={props} linkedImage={linked} />
+        : <Image {...props} />
+}
+
+function hasAssistantMediaImage(children: ReactNode): boolean {
+    return Children.toArray(children).some(child => isValidElement<{ children?: ReactNode }>(child)
+        && (child.type === assistantMediaComponents.img || hasAssistantMediaImage(child.props.children)))
+}
+
+function AssistantMediaAnchor(props: ComponentPropsWithoutRef<'a'>) {
+    const source = useMarkdownMediaSource(props.href, false)
+    const linkedImage = hasAssistantMediaImage(props.children)
+    const anchor = linkedImage
+        ? <AssistantMediaLinkContext.Provider value={true}><A {...props} /></AssistantMediaLinkContext.Provider>
+        : <A {...props} />
+    if (!source || (linkedImage && source.mimeType.startsWith('image/'))) return anchor
+
+    const fileName = source.src.split(/[\\/]/).pop() ?? source.src
+    const label = typeof props.children === 'string' ? props.children : props.title ?? fileName
+    return <>{anchor}<MarkdownMediaPreview source={source} label={label} /></>
+}
+
 type DefaultComponentsMap = {
     [key: string]: ComponentType<any>
     code: ComponentType<any>
@@ -1132,7 +1163,7 @@ type DefaultComponentsMap = {
     SyntaxHighlighter: ComponentType<any>
 }
 
-export const defaultComponents: DefaultComponentsMap = memoizeMarkdownComponents({
+const markdownComponents = {
     SyntaxHighlighter,
     CodeHeader,
     pre: Pre,
@@ -1159,16 +1190,26 @@ export const defaultComponents: DefaultComponentsMap = memoizeMarkdownComponents
     th: Th,
     td: Td,
     img: Image,
-} as const) as unknown as DefaultComponentsMap
+} as const
 
-export function MarkdownText({ smooth }: { smooth?: boolean } = {}) {
+export const defaultComponents = memoizeMarkdownComponents(markdownComponents) as unknown as DefaultComponentsMap
+export const assistantMediaComponents = memoizeMarkdownComponents({
+    ...markdownComponents,
+    img: AssistantMediaImage,
+    a: AssistantMediaAnchor,
+}) as unknown as DefaultComponentsMap
+
+export function MarkdownText({ smooth, inlineMedia }: {
+    smooth?: boolean; inlineMedia?: boolean
+} = {}) {
+    const baseComponents = inlineMedia ? assistantMediaComponents : defaultComponents
     return (
         <UriConfirmProvider>
             <MarkdownTextPrimitive
                 smooth={smooth}
                 remarkPlugins={MARKDOWN_PLUGINS}
                 rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
-                components={defaultComponents}
+                components={baseComponents}
                 componentsByLanguage={MARKDOWN_COMPONENTS_BY_LANGUAGE}
                 urlTransform={denyOnlyTransform}
                 className={cn(MARKDOWN_CLASSNAME)}

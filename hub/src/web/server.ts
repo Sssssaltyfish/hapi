@@ -32,6 +32,7 @@ import { createStorageRoutes } from './routes/storage'
 import { createUsageRoutes } from './routes/usage'
 import { createActivityRoutes } from './routes/activity'
 import { createGitRoutes } from './routes/git'
+import { createMediaRoutes } from './routes/media'
 import { createCliRoutes } from './routes/cli'
 import { createCodexDesktopRoutes } from './routes/codexDesktop'
 import { createLocalSessionRoutes } from './routes/localSessions/createLocalSessionRoutes'
@@ -328,22 +329,30 @@ export function createWebApp(options: {
 }): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
-    app.use('*', logger())
+    const log = logger()
+    app.use('*', (c, next) => c.req.path.startsWith('/api/media/') && c.req.path !== '/api/media/tickets'
+        ? next() // The URL is a capability. Keep it out of the request log.
+        : log(c, next))
 
     const configuration = getConfiguration()
     const nativeRegistry = options.nativeRegistry ?? new NativeRegistry(undefined, undefined, { dataDir: configuration.dataDir })
+    const media = createMediaRoutes(options.getSyncEngine, nativeRegistry, configuration.media, options.jwtSecret)
     const corsOrigins = options.corsOrigins ?? configuration.corsOrigins
     const corsOriginOption = corsOrigins.includes('*') ? '*' : corsOrigins
     const corsMiddleware = cors({
         origin: corsOriginOption,
-        allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+        allowMethods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
         // last-event-id: browsers attach it to EventSource reconnects for
         // SSE replay; allow it in case a browser preflights the request.
-        allowHeaders: ['authorization', 'content-type', 'last-event-id', FOLLOW_SESSION_REDIRECTS_HEADER]
+        allowHeaders: ['authorization', 'content-type', 'last-event-id', FOLLOW_SESSION_REDIRECTS_HEADER, 'range', 'if-none-match', 'if-range'],
+        exposeHeaders: ['Accept-Ranges', 'Content-Range', 'ETag']
     })
     app.use('/health', corsMiddleware)
     app.use('/api/*', corsMiddleware)
     app.use('/cli/*', corsMiddleware)
+
+    // Media tickets serve byte ranges with exact lengths.
+    app.route('/api', media.publicRoutes)
 
     // Gzip JSON API and Web static asset responses (HTML, JS, CSS, SVG, TTF,
     // manifest). /cli/* stays uncompressed and /api/events uses sync-flushed
@@ -400,6 +409,7 @@ export function createWebApp(options: {
     app.use('/api/*', createAuthMiddleware(options.jwtSecret))
     app.route('/api', createFeaturesRoutes())
     app.route('/api', createPasskeyManagementRoutes(passkeyDeps))
+    app.route('/api', media.authenticatedRoutes)
     app.use('/api/sessions/*', nativeSessionMiddleware(nativeRegistry, options.getSyncEngine))
     app.route('/api', createEventsRoutes(options.getSseManager, options.getSyncEngine, options.getVisibilityTracker, nativeRegistry))
     app.route('/api', createSessionsRoutes(options.getSyncEngine, { nativeRegistry }))

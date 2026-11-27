@@ -12,6 +12,7 @@ import {
     MARKDOWN_COMPONENTS_BY_LANGUAGE,
     MARKDOWN_CLASSNAME,
     defaultComponents,
+    assistantMediaComponents,
     denyOnlyTransform,
     MarkdownFileBaseContext,
     UriConfirmProvider,
@@ -29,6 +30,7 @@ interface MarkdownRendererProps {
     className?: string
     preserveSingleLineBreaks?: boolean
     defer?: MarkdownTextPrimitiveProps['defer']
+    inlineMedia?: boolean
     nativeSkillLinks?: boolean
     /** Render outside assistant-ui thread context (file pane, fixtures). */
     standalone?: boolean
@@ -123,12 +125,13 @@ function StandaloneMarkdownContent(props: MarkdownRendererProps) {
 }
 
 function MarkdownContent(props: MarkdownRendererProps) {
+    const baseComponents = props.inlineMedia ? assistantMediaComponents : defaultComponents
     const mergedComponents = props.components || props.nativeSkillLinks
-        ? { ...defaultComponents,
+        ? { ...baseComponents,
             ...(props.nativeSkillLinks ? nativeSkillComponents : {}),
             ...props.components,
         }
-        : defaultComponents
+        : baseComponents
     const basePlugins = props.preserveSingleLineBreaks ? MARKDOWN_PLUGINS_WITH_BREAKS : MARKDOWN_PLUGINS
     const remarkPlugins = useMemo(() => props.nativeSkillLinks ? [...basePlugins, remarkNativeSkillLinks] : basePlugins,
         [basePlugins, props.nativeSkillLinks])
