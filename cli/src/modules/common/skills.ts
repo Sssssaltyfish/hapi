@@ -2,6 +2,7 @@ import { access, open, readdir, readFile, stat } from 'fs/promises';
 import { basename, dirname, join, resolve } from 'path';
 import { homedir } from 'os';
 import { parse as parseYaml } from 'yaml';
+import { ensureBundledSkills } from '@/runtime/bundledSkills';
 
 export interface SkillSummary {
     name: string;
@@ -315,18 +316,20 @@ async function discoverSkills(workingDirectory?: string, options: { flavor?: str
     const pluginRoots = await listPluginCacheSkillsRoots(flavor);
     const adminRoot = getAdminSkillsRoot();
     const includeAdminRoots = flavor === 'codex';
-    const [projectSkillDirs, userSkillDirs, pluginSkillDirs, adminSkillDirs] = await Promise.all([
+    const [projectSkillDirs, userSkillDirs, pluginSkillDirs, adminSkillDirs, bundledSkillDirs] = await Promise.all([
         Promise.all(projectRoots.map(async (root) => await listTopLevelSkillDirs(root, { includeCodexSystem: shouldIncludeCodexSystem(root, flavor) }))).then((dirs) => dirs.flat()),
         Promise.all(userRoots.map(async (root) => await listTopLevelSkillDirs(root, { includeCodexSystem: shouldIncludeCodexSystem(root, flavor) }))).then((dirs) => dirs.flat()),
         Promise.all(pluginRoots.map(async (root) => await listTopLevelSkillDirs(root, { includeCodexSystem: false }))).then((dirs) => dirs.flat()),
         includeAdminRoots ? listTopLevelSkillDirs(adminRoot, { includeCodexSystem: true }) : [],
+        ensureBundledSkills().then((root) => listTopLevelSkillDirs(root)),
     ]);
 
-    const [projectSkills, userSkills, pluginSkills, adminSkills] = await Promise.all([
+    const [projectSkills, userSkills, pluginSkills, adminSkills, bundledSkills] = await Promise.all([
         readSkillsFromDirs(projectSkillDirs),
         readSkillsFromDirs(userSkillDirs),
         readSkillsFromDirs(pluginSkillDirs),
         readSkillsFromDirs(adminSkillDirs),
+        readSkillsFromDirs(bundledSkillDirs),
     ]);
 
     const dedupedSkills = new Map<string, DiscoveredSkill>();
@@ -335,6 +338,7 @@ async function discoverSkills(workingDirectory?: string, options: { flavor?: str
         ...userSkills,
         ...pluginSkills,
         ...adminSkills,
+        ...bundledSkills,
     ]) {
         if (!dedupedSkills.has(skill.name)) {
             dedupedSkills.set(skill.name, skill);
