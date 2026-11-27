@@ -12,7 +12,7 @@ import { isObject, safeStringify } from '@hapi/protocol'
 import { renderEventLabel } from '@/chat/presentation'
 import type { ChatBlock, CliOutputBlock, CodexReview, RoundSummary, UsageData } from '@/chat/types'
 import type { AgentEvent, AgentReasoningBlock, ToolCallBlock } from '@/chat/types'
-import type { ToolGroupBlock, ToolGroupingMode, VisibleChatBlock } from '@/chat/toolGroups'
+import type { ToolGroupBlock, ToolGroupingPreferences, VisibleChatBlock } from '@/chat/toolGroups'
 import { getToolGroupEntries, isActiveNativeCodexReasoning, isNativeCodexReasoning, visibleBlockRole } from '@/chat/toolGroups'
 import type { AttachmentMetadata, MessageStatus as HappyMessageStatus, Session } from '@/types/api'
 import { orderItemsById } from '@/lib/attachmentOrder'
@@ -420,6 +420,7 @@ export function assignThreadMessageIds(
 }
 
 function getSourceMessageIdsForBlock(block: VisibleChatBlock): string[] {
+    if (block.kind === 'tool-group') return getToolGroupEntries(block).flatMap(getSourceMessageIdsForBlock)
     if (
         block.kind === 'agent-text'
         || block.kind === 'agent-reasoning'
@@ -1059,7 +1060,7 @@ export function useHappyRuntime(props: {
     nativeHistoryDirection?: 'older' | 'newer'
     cacheResetRevision?: string | number
     toolGroupsCollapsed?: boolean
-    toolGroupingMode?: ToolGroupingMode
+    grouping?: ToolGroupingPreferences
     viewMode?: 'tail' | 'history'
     isSyncingTail?: boolean
     isLoadingMore?: boolean
@@ -1190,8 +1191,8 @@ export function useHappyRuntime(props: {
         props.historyLocators,
         props.toolGroupsCollapsed,
         props.nativeHistoryDirection,
-        props.toolGroupingMode,
-    ), [timeline, props.blocks, props.historyLocators, props.toolGroupsCollapsed, props.nativeHistoryDirection, props.toolGroupingMode])
+        props.grouping,
+    ), [timeline, props.blocks, props.historyLocators, props.toolGroupsCollapsed, props.nativeHistoryDirection, props.grouping])
     const timelineRows = timeline.getRows()
     const convertedMessages = useExternalMessageConverter({
         callback: convertTimelineProjection,

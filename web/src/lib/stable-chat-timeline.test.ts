@@ -24,8 +24,8 @@ describe('stable logical chat timeline', () => {
         })
         const timeline = new StableChatTimeline()
         const first = tool('first')
-        timeline.update(buildMaterializedTimelineRows([first]), undefined, undefined, undefined, 'classified')
-        const [row] = timeline.update(buildMaterializedTimelineRows([first, tool('second')]), undefined, undefined, undefined, 'classified')
+        timeline.update(buildMaterializedTimelineRows([first]), undefined, undefined, undefined, { groupingMode: 'classified' })
+        const [row] = timeline.update(buildMaterializedTimelineRows([first, tool('second')]), undefined, undefined, undefined, { groupingMode: 'classified' })
         expect(row.message.content).toMatchObject([{ toolName: 'Bash' }, { toolName: 'Bash' }])
     })
 

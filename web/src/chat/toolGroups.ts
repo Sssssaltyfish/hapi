@@ -58,11 +58,15 @@ export function visibleBlockRole(block: VisibleChatBlock): VisibleChatBlockRole 
     return 'assistant'
 }
 
-type ToolGroupingOptions = {
+export type ToolGroupingPreferences = {
+    groupingMode?: ToolGroupingMode
+    groupReasoning?: boolean
+}
+
+type ToolGroupingOptions = ToolGroupingPreferences & {
     hasMoreMessages: boolean
     previousGroups?: ToolGroupBlock[]
     previousGroupingMode?: ToolGroupingMode
-    groupingMode?: ToolGroupingMode
     codexExplorationCollapsed?: boolean
     toolGroupsCollapsed?: boolean
 }
@@ -353,19 +357,22 @@ export function isActiveNativeCodexReasoning(block: AgentReasoningBlock): boolea
     return blockMetadata(block)?.nativeReasoningActive === true
 }
 
-function getGroupingEntry(block: ChatBlock, groupingMode: ToolGroupingMode): ToolGroupEntry | null {
+function getGroupingEntry(block: ChatBlock, groupingMode: ToolGroupingMode, groupReasoning: boolean): ToolGroupEntry | null {
+    if (block.kind === 'tool-call' && block.tool.name === 'CodexReasoning') {
+        return groupReasoning && !isInteractiveToolBlock(block) ? block : null
+    }
     if (block.kind === 'tool-call' && isEligibleForToolGrouping(block, groupingMode)) {
         if (groupingMode === 'classified' && !isCodexExplorationTool(block)) return null
         return block
     }
-    if (block.kind === 'agent-reasoning' && isNativeCodexReasoning(block)) return block
+    if (block.kind === 'agent-reasoning' && groupReasoning) return block
     if (block.kind === 'agent-event' && isAgentActivityEvent(block.event)
         && blockMetadata(block)?.nativeCodexRecord === true) return block
     return null
 }
 
 function getGroupingFamily(block: ToolGroupEntry, groupingMode: ToolGroupingMode): 'default' | 'codex-exploration' | undefined {
-    if (block.kind !== 'tool-call') return undefined
+    if (block.kind !== 'tool-call' || block.tool.name === 'CodexReasoning') return undefined
     if (groupingMode === 'grouped') return 'default'
     return isCodexExplorationTool(block) ? 'codex-exploration' : 'default'
 }
@@ -417,18 +424,20 @@ export function buildVisibleChatBlocks(
     blocks: ChatBlock[],
     options: ToolGroupingOptions
 ): VisibleChatBlock[] {
+    if (options.groupingMode === 'legacy') return blocks
     const visibleBlocks: VisibleChatBlock[] = []
     // Preserve the historical aggregate behavior for callers that do not
     // provide a UI presentation mode. Compact/detailed views pass
     // `groupingMode: 'classified'` explicitly from SessionChat.
     const groupingMode = options.groupingMode ?? 'legacy'
+    const groupReasoning = options.groupReasoning ?? true
     const previousGroups = options.previousGroupingMode == null || options.previousGroupingMode === groupingMode
         ? (options.previousGroups ?? [])
         : []
 
     for (let index = 0; index < blocks.length; index += 1) {
         const block = blocks[index]
-        const entry = getGroupingEntry(block, groupingMode)
+        const entry = getGroupingEntry(block, groupingMode, groupReasoning)
         if (!entry) {
             visibleBlocks.push(block)
             continue
@@ -439,9 +448,12 @@ export function buildVisibleChatBlocks(
         const entries = [entry]
         let cursor = index + 1
         while (cursor < blocks.length) {
-            const candidate = getGroupingEntry(blocks[cursor], groupingMode)
-            if (!candidate || turnId !== codexTurnId(candidate)
-                || (turnId === undefined && (entry.kind !== 'tool-call' || candidate.kind !== 'tool-call'))) {
+            const candidate = getGroupingEntry(blocks[cursor], groupingMode, groupReasoning)
+            if (!candidate || turnId !== codexTurnId(candidate)) break
+            // Runner transcripts have user/text boundaries even without native turn IDs.
+            // Native activity with missing turn metadata cannot be joined safely.
+            if (turnId === undefined && (entry.kind !== 'tool-call' || candidate.kind !== 'tool-call')
+                && (blockMetadata(entry)?.nativeCodexRecord || blockMetadata(candidate)?.nativeCodexRecord)) {
                 break
             }
             const candidateFamily = getGroupingFamily(candidate, groupingMode)
@@ -474,9 +486,9 @@ export function buildVisibleChatBlocks(
         const startsAtOldestVisibleBoundary = visibleBlocks.length === 0
         const needsOlderHistory = options.hasMoreMessages && startsAtOldestVisibleBoundary
         const previousBlock = visibleBlocks.at(-1)
-        const activityTitle = previousBlock?.kind === 'tool-call'
-            && previousBlock.tool.name === 'CodexReasoning'
-            ? getInputStringAny(previousBlock.tool.input, ['title'])
+        const heading = entry.kind === 'tool-call' && entry.tool.name === 'CodexReasoning' ? entry : previousBlock
+        const activityTitle = heading?.kind === 'tool-call' && heading.tool.name === 'CodexReasoning'
+            ? getInputStringAny(heading.tool.input, ['title'])
             : null
         visibleBlocks.push({
             kind: 'tool-group',

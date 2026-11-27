@@ -20,7 +20,7 @@ export const NativeReasoningPreview = memo(function NativeReasoningPreview({ tex
     )
 })
 
-export const NativeReasoning = memo(function NativeReasoning({ block, className }: { block: AgentReasoningBlock; className?: string }) {
+export const NativeReasoning = memo(function NativeReasoning({ block, active = isActiveNativeCodexReasoning(block), className }: { block: AgentReasoningBlock; active?: boolean; className?: string }) {
     const { t } = useTranslation()
     const { reasoningCollapsed } = useReasoningCollapse()
     const expansion = useNativeReasoningExpansionState()
@@ -32,7 +32,6 @@ export const NativeReasoning = memo(function NativeReasoning({ block, className 
     const text = block.text.trim()
     const hasBlockStructure = /[\r\n]|^(?:[-*+]|\d+[.)])\s|^(?:```|~~~)/.test(text)
     const inline = !hasBlockStructure && fits
-    const active = isActiveNativeCodexReasoning(block)
     const saved = expansion.get(block.id)
     const followsPreference = active && !saved?.manual
     const open = followsPreference ? !reasoningCollapsed : saved?.open ?? false

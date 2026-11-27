@@ -7,6 +7,7 @@ export default {
   'settings.chat.terminalToolDisplay.detailed': '詳細',
   'settings.chat.terminalToolDisplay.detailed.desc': '出力のプレビュー',
   'settings.chat.toolGrouping': 'ツールのグループ化',
+  'settings.chat.groupReasoning': '推論をツールのグループに含める',
   'settings.chat.toolGrouping.grouped': 'まとめて表示',
   'settings.chat.toolGrouping.classified': '操作別に表示',
   'settings.chat.toolGrouping.legacy': '個別に表示',
