@@ -699,7 +699,7 @@ function CopyPathButton({ path, className }: { path: string; className?: string 
     return (
         <button
             type="button"
-            className={`shrink-0 p-0.5 rounded transition-colors ${copied ? 'text-[var(--app-badge-success-text)]' : 'text-[var(--app-hint)] hover:text-[var(--app-fg)]'} ${className ?? ''}`}
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] ${copied ? 'text-[var(--app-badge-success-text)]' : 'text-[var(--app-hint)] hover:text-[var(--app-fg)]'} ${className ?? ''}`}
             title={copied ? 'Copied!' : `Copy: ${path}`}
             onClick={handleClick}
         >
@@ -1753,13 +1753,14 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                             && event.target.closest('[data-session-pending-request-id]') !== null
                     }}
                     data-session-scroll-anchor
-                    className={`session-list-item group/session-row flex min-w-0 flex-1 flex-col gap-1 py-2 pl-2.5 pr-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] select-none rounded-lg ${selected ? 'bg-[var(--app-secondary-bg)]' : ''}`}
+                    className={`session-list-item group/session-row flex min-w-0 flex-1 flex-col gap-1 py-1.5 pl-2.5 pr-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] select-none rounded-lg ${selected ? 'bg-[var(--app-secondary-bg)]' : ''}`}
                     style={{ WebkitTouchCallout: 'none' }}
                     aria-current={selected ? 'page' : undefined}
                     aria-describedby={describedBy}
                 >
                     <SessionRowSummary
                         session={s}
+                        wrapTitle
                         showPath={showPath}
                         showDetailedStatus={showDetailedStatus}
                         selected={selected}
@@ -2851,7 +2852,7 @@ export function SessionList(props: {
                     event.stopPropagation()
                     onNew()
                 }}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] opacity-70 transition-colors hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-link)] hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-link)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
                 title={t('sessions.group.new')}
                 aria-label={t('sessions.group.new')}
             >
@@ -2869,17 +2870,17 @@ export function SessionList(props: {
         return (
             <div key={group.key} data-session-scroll-anchor>
                 <ProjectGroupRow
-                    className="group/project sticky top-0 z-10 flex items-center gap-2 bg-[var(--app-bg)] py-1.5 pl-2 pr-2 text-left rounded-lg transition-colors hover:bg-[var(--app-secondary-bg)] min-w-0 w-full select-none"
+                    className="group/project sticky top-0 z-10 flex min-h-9 items-center gap-1.5 bg-[var(--app-bg)] py-0.5 pl-2 pr-2 text-left rounded-lg transition-colors hover:bg-[var(--app-secondary-bg)] min-w-0 w-full select-none"
                     directory={group.directory}
                     displayName={groupTitle}
                     sessions={projectSessionsByKey.get(group.key) ?? group.sessions}
                     api={api}
                     onNewSession={getNewSessionInGroup(group)}
                 >
-                    <span className="font-medium text-sm truncate flex-1">
+                    <span className="font-medium text-sm text-[var(--app-hint)] truncate flex-1">
                         {groupTitle}
                     </span>
-                    <CopyPathButton path={group.directory} className="opacity-0 group-hover/project:opacity-100 transition-opacity duration-150" />
+                    <CopyPathButton path={group.directory} className="opacity-0 group-hover/project:opacity-100 group-focus-within/project:opacity-100 transition-opacity duration-150" />
                     {renderNewSessionInGroupButton(group)}
                 </ProjectGroupRow>
             </div>
@@ -2932,7 +2933,7 @@ export function SessionList(props: {
         return (
             <div key={group.key} data-session-scroll-anchor>
                 <ProjectGroupRow
-                    className="group/project sticky top-0 z-10 flex items-center gap-2 bg-[var(--app-bg)] py-1.5 pl-2 pr-2 text-left rounded-lg transition-colors hover:bg-[var(--app-secondary-bg)] cursor-pointer min-w-0 w-full select-none"
+                    className="group/project sticky top-0 z-10 flex min-h-9 items-center gap-1.5 bg-[var(--app-bg)] py-0.5 pl-2 pr-2 text-left rounded-lg transition-colors hover:bg-[var(--app-secondary-bg)] cursor-pointer min-w-0 w-full select-none"
                     directory={group.directory}
                     displayName={groupTitle}
                     sessions={projectSessionsByKey.get(group.key) ?? group.sessions}
@@ -2942,10 +2943,10 @@ export function SessionList(props: {
                     onNewSession={getNewSessionInGroup(group)}
                 >
                     <ChevronIcon className="h-3.5 w-3.5 text-[var(--app-hint)] shrink-0" collapsed={isCollapsed} />
-                    <span className="font-medium text-sm truncate flex-1">
+                    <span className="font-medium text-sm text-[var(--app-hint)] truncate flex-1">
                         {groupTitle}
                     </span>
-                    <CopyPathButton path={group.directory} className="opacity-0 group-hover/project:opacity-100 transition-opacity duration-150" />
+                    <CopyPathButton path={group.directory} className="opacity-0 group-hover/project:opacity-100 group-focus-within/project:opacity-100 transition-opacity duration-150" />
                     {renderNewSessionInGroupButton(group)}
                     <span className="text-[11px] tabular-nums text-[var(--app-hint)] shrink-0">
                         ({group.sessions.length})

@@ -103,6 +103,8 @@ export function SessionRowSummary(props: {
     session: SessionSummary
     showPath?: boolean
     showDetailedStatus?: boolean
+    /** Home rows allow two title lines; compact previews stay single-line. */
+    wrapTitle?: boolean
     selected?: boolean
     /**
      * When false, attention has no nested HoverTooltip.
@@ -257,7 +259,7 @@ export function SessionRowSummary(props: {
     useLowRateAnimation(jobStripesRef, 'stripes', attachedJob !== null && !jobStale && jobFraction === null)
 
     const agentIcon = (
-        <span className="relative inline-flex h-6 w-6 shrink-0 items-center justify-center">
+        <span className={`relative inline-flex h-6 w-6 shrink-0 items-center justify-center ${props.wrapTitle ? '-mt-0.5' : ''}`}>
             <AgentFlavorIcon flavor={s.metadata?.flavor} className="h-6 w-6" />
             <span
                 ref={presenceRef}
@@ -271,7 +273,7 @@ export function SessionRowSummary(props: {
     )
 
     return (
-        <div className={`flex w-full min-w-0 items-center gap-2.5 ${className ?? ''}`}>
+        <div className={`flex w-full min-w-0 ${props.wrapTitle ? 'min-h-6 items-start' : 'items-center'} gap-2.5 ${className ?? ''}`}>
             {attention?.kind === 'background' && nestedTooltips && attentionId ? (
                 <SessionAttentionIndicator
                     attention={attention}
@@ -284,10 +286,10 @@ export function SessionRowSummary(props: {
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 {/* Fade the disconnected title, keeping activity/unread indicators
                     and outliving job progress at full contrast. */}
-                <div className="session-row-header grid grid-cols-[minmax(9rem,1fr)_minmax(0,max-content)] items-center gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
+                <div className={`session-row-header grid grid-cols-[minmax(9rem,1fr)_minmax(0,max-content)] ${props.wrapTitle ? 'items-start' : 'items-center'} gap-2`}>
+                    <div className={`flex min-w-0 ${props.wrapTitle ? 'items-start' : 'items-center'} gap-2`}>
                         <div
-                            className={`min-w-0 flex-1 truncate text-sm text-[var(--app-fg)] ${emphasizeUnread ? 'font-semibold' : 'font-normal'} ${!s.active ? 'opacity-50' : ''}`}
+                            className={`min-w-0 flex-1 ${props.wrapTitle ? 'line-clamp-2 break-words leading-[18px]' : 'truncate'} text-sm text-[var(--app-fg)] ${emphasizeUnread ? 'font-semibold' : 'font-normal'} ${!s.active ? 'opacity-50' : ''}`}
                             title={sessionName}
                         >
                             {sessionName}
@@ -359,7 +361,7 @@ export function SessionRowSummary(props: {
                             </span>
                         ) : null}
                     </div>
-                    <div className={`flex min-w-0 items-center justify-end gap-2 overflow-hidden text-xs ${trailingClassName ?? ''}`}>
+                    <div className={`flex min-w-0 items-center justify-end gap-2 overflow-hidden ${props.wrapTitle ? 'text-[11px] leading-[18px]' : 'text-xs'} ${trailingClassName ?? ''}`}>
                         {todoProgress ? (
                             <span className="flex shrink-0 items-center gap-1 text-[var(--app-hint)]">
                                 <BulbIcon className="h-3 w-3" />
