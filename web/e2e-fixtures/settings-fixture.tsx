@@ -60,6 +60,8 @@ if (root) {
     initializeThemeColors()
     const api = {
         getConversationCacheScope: () => ({ key: 'settings-fixture' }),
+        getAppIcon: async () => ({ canEdit: false }),
+        getAppIconUrl: () => '',
     } as unknown as ApiClient
     const queryClient = new QueryClient()
     ReactDOM.createRoot(root).render(
