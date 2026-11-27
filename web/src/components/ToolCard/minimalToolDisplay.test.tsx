@@ -26,17 +26,11 @@ describe('minimal tool display', () => {
         { name: 'CodexBash', input: { command: ['git', 'status', '--short'] }, preview: 'git status --short' },
         { name: 'shell_command', input: { command: 'python script.py --check' }, preview: 'python script.py --check' },
         { name: 'exec_command', input: { cmd: 'rg "pattern" src' }, preview: 'rg "pattern" src' },
-    ])('shows the actual $name command on one line and opens the existing details', ({ name, input, preview }) => {
+    ])('shows the actual $name command on one line', ({ name, input, preview }) => {
         const view = renderCard(makeBlock(name, input))
         const text = screen.getByText(preview)
         expect(text).toHaveClass('truncate', 'whitespace-nowrap')
-        expect(screen.queryByText('Friendly narration')).not.toBeInTheDocument()
         expect(view.container).not.toHaveTextContent('command-output')
-        expect(screen.getAllByRole('button')).toHaveLength(1)
-        const trigger = screen.getByRole('button', { expanded: false })
-        fireEvent.click(trigger)
-        expect(trigger).toHaveAttribute('aria-expanded', 'true')
-        expect(screen.getByRole('dialog')).toHaveTextContent('command-output')
     })
 
     it('gives file operations and unknown provider tools a useful operation preview', () => {

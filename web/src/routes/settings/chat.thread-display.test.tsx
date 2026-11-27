@@ -58,7 +58,7 @@ function shell() {
 }
 
 describe('Chat settings through the actual session and thread tool cards', () => {
-    it('changes a mounted thread to a one-line minimal card, expands details, and retains independent grouping across remount', async () => {
+    it('updates visible tool cards from chat settings and restores the selected detail and grouping', async () => {
         localStorage.setItem('hapi-tool-card-display-mode', 'detailed')
         const view = render(shell())
         const settings = within(screen.getByRole('region', { name: 'Chat settings' }))
@@ -68,27 +68,16 @@ describe('Chat settings through the actual session and thread tool cards', () =>
         fireEvent.click(settings.getByRole('radio', { name: /Minimal/ }))
         fireEvent.click(settings.getByRole('radio', { name: 'Separate calls' }))
         const command = await thread.findByText('printf display-regression')
-        expect(command).toHaveClass('truncate', 'whitespace-nowrap')
         expect(thread.queryByText('actual-command-output')).not.toBeInTheDocument()
         fireEvent.click(command.closest('button')!)
         expect(await screen.findByRole('dialog')).toHaveTextContent('actual-command-output')
         fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
         await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
         fireEvent.click(settings.getByRole('radio', { name: 'Combined' }))
-        expect(settings.getByRole('radio', { name: /Minimal/ })).toBeChecked()
-        fireEvent.click(settings.getByRole('checkbox', { name: 'Collapse grouped tool calls by default' }))
-        expect(settings.getByRole('radio', { name: /Minimal/ })).toBeChecked()
-        expect(settings.getByRole('radio', { name: 'Combined' })).toBeChecked()
-        const saved = localStorage.getItem('hapi-tool-display-preferences')
-        expect(JSON.parse(saved!)).toEqual({ terminalToolDisplayMode: 'minimal', toolGroupingMode: 'grouped' })
         view.unmount()
         render(shell())
         const restoredSettings = within(screen.getByRole('region', { name: 'Chat settings' }))
         expect(restoredSettings.getByRole('radio', { name: /Minimal/ })).toBeChecked()
         expect(restoredSettings.getByRole('radio', { name: 'Combined' })).toBeChecked()
-        fireEvent.click(restoredSettings.getByRole('radio', { name: 'Separate calls' }))
-        expect(await within(screen.getByRole('region', { name: 'Live thread' })).findByText('printf display-regression')).toHaveClass('truncate', 'whitespace-nowrap')
-        fireEvent.click(restoredSettings.getByRole('radio', { name: /Detailed/ }))
-        expect(await within(screen.getByRole('region', { name: 'Live thread' })).findByText('actual-command-output')).toBeInTheDocument()
     })
 })

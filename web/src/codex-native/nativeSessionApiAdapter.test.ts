@@ -22,6 +22,20 @@ it('sends only the chosen model when its cached effort is stale', async () => {
     expect(applySettings).toHaveBeenCalledWith({ model: 'target', effort: 'high' })
 })
 
+it('leaves approval settings unchanged when the daemon rejects them', async () => {
+    const failure = new Error('Settings rejected')
+    const applySettings = vi.fn()
+    const setSettingsError = vi.fn()
+    const adapter = createNativeSessionApiAdapter({ codexNativeAction: vi.fn().mockRejectedValue(failure) } as unknown as ApiClient, {
+        sessionId: 'session', threadId: 'thread', setSettingsError,
+        getState: () => ({ model: null, projectedRequests: {},
+            thread: { requests: [], detail: {}, refreshDetail: vi.fn(), applySettings } }),
+    })
+    await expect(adapter.setNativeApprovalSettings({ approvalsReviewer: 'auto_review' })).rejects.toThrow(failure.message)
+    expect(setSettingsError).toHaveBeenLastCalledWith(failure.message)
+    expect(applySettings).not.toHaveBeenCalled()
+})
+
 it('checks current pending requests through a previously captured approval handler', async () => {
     const codexNativeAction = vi.fn().mockResolvedValue({})
     let requests: NativeRequest[] = []
