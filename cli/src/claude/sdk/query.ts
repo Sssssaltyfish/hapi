@@ -25,7 +25,8 @@ import {
     type CanUseToolControlResponse,
     type ControlCancelRequest,
     type PermissionResult,
-    AbortError
+    AbortError,
+    ClaudeSideQuestionUnavailableError
 } from './types'
 import { getDefaultClaudeCodePath, logDebug, streamToStdin } from './utils'
 import { withBunRuntimeEnv } from '@/utils/bunRuntime'
@@ -48,6 +49,7 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
     private inputStream = new Stream<SDKMessage>()
     private canCallTool?: CanCallToolCallback
     private promptFailure: Error | null = null
+    private inputClosed = false
 
     constructor(
         private childStdin: Writable | null,
@@ -58,12 +60,14 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
         this.canCallTool = canCallTool
         this.readMessages()
         this.sdkMessages = this.readSdkMessages()
+        void processExitPromise.then(() => { this.inputClosed = true }, () => { this.inputClosed = true })
     }
 
     /**
      * Set an error on the stream
      */
     setError(error: Error): void {
+        this.inputClosed = true
         this.inputStream.error(error)
     }
 
@@ -134,12 +138,15 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
                             }
                             continue
                         } else if (message.type === 'control_request') {
-                            await this.handleControlRequest(message as unknown as CanUseToolControlRequest)
+                            // An approval can outlive an independent side question. Keep reading
+                            // controls while the approval callback waits for its decision.
+                            void this.handleControlRequest(message as unknown as CanUseToolControlRequest).catch(error => logDebug(String(error)))
                             continue
                         } else if (message.type === 'control_cancel_request') {
                             this.handleControlCancelRequest(message as unknown as ControlCancelRequest)
                             continue
                         }
+                        if (message.type === 'system' && message.subtype === 'control_request_progress') continue
 
                         this.inputStream.enqueue(message)
                     } catch (e) {
@@ -191,6 +198,31 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
         if (!this.childStdin) throw new Error('Initialize requires --input-format stream-json')
         const request: InitializeRequest = { subtype: 'initialize' }
         return (await this.request(request, this.childStdin, signal)).response
+    }
+
+    async askSideQuestion(question: string, signal: AbortSignal): Promise<string> {
+        signal.throwIfAborted()
+        if (this.inputClosed || this.promptFailure || !this.childStdin?.writable || this.childStdin.destroyed || this.childStdin.writableEnded) {
+            throw new ClaudeSideQuestionUnavailableError('The live Claude input is closed.')
+        }
+        const timeout = AbortSignal.timeout(60_000)
+        let result: unknown
+        try {
+            const response = await this.request({ subtype: 'side_question', question }, this.childStdin, AbortSignal.any([signal, timeout]))
+            result = response.response
+        } catch (error) {
+            if (timeout.aborted && !signal.aborted) throw new Error('Side question timed out. Try again.')
+            const detail = error instanceof Error ? error.message : String(error)
+            if (!signal.aborted && /(?:unsupported|unknown|unrecognized).*(?:side_question|control request|subtype)|side_question.*not supported|does not handle control_request subtype: side_question/i.test(detail)) {
+                throw new ClaudeSideQuestionUnavailableError(detail)
+            }
+            throw error
+        }
+        if (!result || typeof result !== 'object' || !('response' in result) || typeof result.response !== 'string'
+            || !result.response.trim() || 'synthetic' in result && result.synthetic === true) {
+            throw new Error('Claude did not return a side question answer.')
+        }
+        return result.response.trim()
     }
 
     /**

@@ -272,3 +272,6 @@ export class AbortError extends Error {
         this.name = 'AbortError'
     }
 }
+
+/** The live process cannot accept the native side question protocol. */
+export class ClaudeSideQuestionUnavailableError extends Error {}

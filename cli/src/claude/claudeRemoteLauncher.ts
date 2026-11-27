@@ -793,6 +793,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         onThinkingChange: session.onThinkingChange,
                         claudeEnvVars: session.claudeEnvVars,
                         onMessage,
+                        onSideQuestionHandler: handler => { session.sideQuestionHandler = handler; },
                         onDroppedResult: (message) => sdkToLogConverter.consumeResultForAccounting(message),
                         onSpawn: (fresh) => {
                             if (fresh) sdkToLogConverter.startFreshProcessBaseline();
@@ -1013,6 +1014,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 } finally {
                     session.handleRemoteClearHook = null;
                     logger.debug('[remote]: launch finally');
+                    session.sideQuestionHandler = null;
 
                     for (let [toolCallId, { parentToolCallId }] of ongoingToolCalls) {
                         const converted = sdkToLogConverter.generateInterruptedToolResult(toolCallId, parentToolCallId);
@@ -1050,6 +1052,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
             }
         } finally {
             unregisterQueuedSteer?.();
+            session.sideQuestionHandler = null;
             if (this.permissionHandler) {
                 this.permissionHandler.reset();
             }
@@ -1057,6 +1060,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
     }
 
     protected async cleanup(): Promise<void> {
+        this.session.sideQuestionHandler = null;
         this.session.client.updateMetadata(metadata => ({
             ...metadata, capabilities: { ...metadata?.capabilities, steering: false }
         }));
