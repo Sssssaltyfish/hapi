@@ -322,7 +322,7 @@ describe('AgyAcpRemoteLauncher', () => {
         expect(session.sessionId).toBe('agy-conv-new');
         const metadata = client.updateMetadata.mock.calls
             .reduce((current, [update]) => (update as (m: object) => object)(current), {});
-        expect(metadata).toMatchObject({ agySessionId: 'agy-conv-new', summary: { text: 'hello' } });
+        expect(metadata).toMatchObject({ agySessionId: 'agy-conv-new', promptTitle: 'hello' });
         expect(backend.prompts).toEqual([[{ type: 'text', text: 'hello' }]]);
         expect(client.sendAgentMessage).toHaveBeenCalledWith({ type: 'message', message: 'answer' });
         expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['local-1']);
@@ -390,9 +390,9 @@ describe('AgyAcpRemoteLauncher', () => {
         queue.close();
         try {
             await launch(session, [backend]).run;
-            const metadata = client.updateMetadata.mock.calls
-                .reduce((current, [update]) => (update as (m: object) => object)(current), {});
-            expect(metadata).toMatchObject({ summary: { text: 'Original task' } });
+            expect(client.sendClaudeSessionMessage).toHaveBeenCalledWith(expect.objectContaining({
+                type: 'summary', summary: 'Original task'
+            }));
             expect(readTitle).toHaveBeenCalledWith('agy-conv-old');
         } finally {
             readTitle.mockRestore();

@@ -89,10 +89,7 @@ export function isBrokenOrMissingSummaryTitle(value: unknown): boolean {
     return /^https?:\/\/\S+$/i.test(trimmed)
 }
 
-/**
- * Immediately sets an initial clean title fallback so new sessions display
- * a meaningful title during turn 1 with 0ms delay.
- */
+/** Store the accepted prompt separately so a generated title can replace it. */
 export function applyAgySessionTitleFallback(
     client: AgyTitleClient,
     prompt: string,
@@ -105,13 +102,8 @@ export function applyAgySessionTitleFallback(
             || metadata.promptTitle?.trim() || !isBrokenOrMissingSummaryTitle(metadata.summary?.text)) {
             return metadata
         }
-        return {
-            ...metadata,
-            summary: {
-                text: title,
-                updatedAt: Date.now(),
-            },
-        }
+        const { summary: _fallback, ...rest } = metadata
+        return { ...rest, promptTitle: title }
     })
     return true
 }
