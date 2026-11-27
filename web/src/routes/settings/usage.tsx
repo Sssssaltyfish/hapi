@@ -94,7 +94,7 @@ function AccountQuotaCard(props: { account: AgentQuotaAccount; machineLabel?: st
                         </span>
                     ) : null}
                     {account.planLabel ? (
-                        <span className="rounded-full border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--app-fg)]">
+                        <span className="rounded-full bg-[var(--app-subtle-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--app-fg)]">
                             {account.planLabel}
                         </span>
                     ) : null}
@@ -133,7 +133,7 @@ function UsageBarList(props: { rows: UsageSummaryBucket[]; empty: string }) {
     const max = props.rows[0]?.totalTokens ?? 0
     if (props.rows.length === 0) return <div className="px-3 py-4 text-sm text-[var(--app-hint)]">{props.empty}</div>
     return (
-        <div className="divide-y divide-[var(--app-divider)]">
+        <div>
             {props.rows.slice(0, 8).map((row) => (
                 <div key={row.key} className="px-3 py-3">
                     <div className="flex items-center justify-between gap-3 text-sm">
