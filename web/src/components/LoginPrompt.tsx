@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ApiClient, ApiError } from '@/api/client'
 import { AUTH_PROXY_REDIRECT_MESSAGE, openAuthProxySignIn } from '@/api/authProxy'
+import { SharedPasskeyForm } from '@/components/PasskeyLogin'
+import type { PasskeySession } from '@/hooks/usePasskeyGate'
 import { LanguageSwitcher } from '@/components/LanguageSwitcher'
 import { Spinner } from '@/components/Spinner'
 import { Button } from '@/components/ui/button'
@@ -15,6 +17,8 @@ type LoginPromptProps = {
     onChooseHub?: () => void
     onLogin?: (token: string) => void
     onBind?: (token: string) => Promise<void>
+    onSharedPasskeyLogin?: (session: PasskeySession) => void
+    allowHubSelectionDuringRecovery?: boolean
     onPasskeyLogin?: (passkeySession: string) => void
     baseUrl: string
     serverUrl: string | null
@@ -145,7 +149,7 @@ export function LoginPrompt(props: LoginPromptProps) {
     const hubOrigin = new URL(props.baseUrl || window.location.origin, window.location.href).origin
     const serverSummary = props.serverUrl ?? `${props.baseUrl} ${t('login.server.default')}`
     const title = isReconnecting ? 'Reconnecting to hub' : isBindMode ? t('login.bind.title') : t('login.title')
-    const subtitle = isReconnecting ? 'Your saved sign-in will be retried automatically.' : t('login.subtitle')
+    const subtitle = props.onSharedPasskeyLogin && !isReconnecting ? t('login.passkey.submit') : isReconnecting ? 'Your saved sign-in will be retried automatically.' : t('login.subtitle')
     const submitLabel = isBindMode ? t('login.bind.submit') : t('login.submit')
 
     return (
@@ -171,6 +175,8 @@ export function LoginPrompt(props: LoginPromptProps) {
                         <Button type="button" className="w-full" onClick={props.onReconnect}>Retry now</Button>
                         {props.onChooseHub ? <Button type="button" variant="secondary" className="w-full" onClick={props.onChooseHub}>Sign out and choose hub</Button> : null}
                     </div>
+                ) : props.onSharedPasskeyLogin ? (
+                    <SharedPasskeyForm key={props.baseUrl} baseUrl={props.baseUrl} onLogin={props.onSharedPasskeyLogin} error={props.error} />
                 ) : <form onSubmit={handleSubmit} className="space-y-4">
                     <div>
                         <input
@@ -188,17 +194,6 @@ export function LoginPrompt(props: LoginPromptProps) {
                         <div className="text-sm text-red-500 text-center">
                             {redirected ? t('login.error.redirected') : displayError}
                         </div>
-                    )}
-
-                    {!isBindMode && redirected && (
-                        <Button
-                            type="button"
-                            variant="secondary"
-                            className="w-full"
-                            onClick={() => openAuthProxySignIn(hubOrigin)}
-                        >
-                            {t('login.redirect.open', { host: new URL(hubOrigin).host })}
-                        </Button>
                     )}
 
                     <button
@@ -239,13 +234,24 @@ export function LoginPrompt(props: LoginPromptProps) {
                     )}
                 </form>}
 
+                    {!isBindMode && redirected && (
+                        <Button
+                            type="button"
+                            variant="secondary"
+                            className="w-full"
+                            onClick={() => openAuthProxySignIn(hubOrigin)}
+                        >
+                            {t('login.redirect.open', { host: new URL(hubOrigin).host })}
+                        </Button>
+                    )}
+
                 {/* Help links */}
                 {!isBindMode && (
                     <div className="flex items-center justify-between text-xs text-[var(--app-hint)]">
                         <a href="https://hapi.run/docs" target="_blank" rel="noopener noreferrer" className="underline hover:text-[var(--app-fg)]">
                             {t('login.help')}
                         </a>
-                        {!isReconnecting && <Dialog open={isServerDialogOpen} onOpenChange={handleServerDialogOpenChange}>
+                        {(!isReconnecting || props.allowHubSelectionDuringRecovery) && <Dialog open={isServerDialogOpen} onOpenChange={handleServerDialogOpenChange}>
                             <DialogTrigger asChild>
                                 <button type="button" className="underline hover:text-[var(--app-fg)]">
                                     Hub {props.serverUrl ? `${t('login.server.custom')}` : `${t('login.server.default')}`}

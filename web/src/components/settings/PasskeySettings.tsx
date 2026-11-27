@@ -1,3 +1,4 @@
+import { PasskeySessionStatus } from '@/components/PasskeyLogin'
 import { ApiError } from '@/api/client'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -44,6 +45,14 @@ function PasskeyRow(props: { passkey: PasskeySummary; onDelete: () => void; dele
 }
 
 export function PasskeySettings() {
+    const { onSharedPasskeyLogout } = useAppContext()
+    if (onSharedPasskeyLogout) {
+        return <PasskeySessionStatus onLogout={() => { void onSharedPasskeyLogout().catch(error => window.alert(String(error))) }} />
+    }
+    return <HubPasskeySettings />
+}
+
+function HubPasskeySettings() {
     const { t } = useTranslation()
     const { api } = useAppContext()
     const queryClient = useQueryClient()
