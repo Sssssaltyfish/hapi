@@ -139,6 +139,24 @@ describe('runAgy model and effort config', () => {
         expect(mocks.loop).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: 'plan' }))
     })
 
+    it('passes only live steer intent to the active turn after reservable input is queued', async () => {
+        mocks.loop.mockImplementation(async ({ messageQueue, onSessionReady }) => {
+            let steeredText: string | undefined;
+            const steerQueuedMessage = vi.fn(async (id: string) => {
+                steeredText = messageQueue.takeByLocalId(id)?.item.message
+                return { steered: true }
+            })
+            onSessionReady({ steerQueuedMessage, setPermissionMode: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), pushKeepAlive: vi.fn() })
+            const send = mocks.onUserMessage.mock.calls[0]![0]
+            send({ content: { text: 'next turn' }, meta: { deliveryMode: 'queue' } }, 'queued')
+            send({ content: { text: 'pivot now' }, meta: { deliveryMode: 'steer' } }, 'steered')
+            expect(steerQueuedMessage.mock.calls).toEqual([['steered']])
+            expect(steeredText).toBe('pivot now')
+            expect(messageQueue.takeByLocalId('queued')?.item.message).toBe('next turn')
+        })
+        await runAgy({ workingDirectory: '/tmp' })
+    })
+
     it('cleans up a bootstrapped session if catalog initialization rejects', async () => {
         mocks.listModels.mockRejectedValueOnce(new Error('catalog unavailable'))
         await runAgy({ model: 'gemini-4-argon-medium', workingDirectory: '/tmp' })
