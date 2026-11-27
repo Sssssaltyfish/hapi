@@ -337,7 +337,8 @@ export function isSteeringSupportedForFlavor(flavor?: string | null): boolean {
  */
 export function isSteeringSupportedForSession(metadata?: SteeringSessionMetadata | null): boolean {
     const capability = getSteeringCapability(metadata?.flavor)
-    return capability !== null && (capability.supportsSession?.(metadata ?? {}) ?? true)
+    if (!capability) return metadata?.capabilities?.steering === true
+    return metadata?.capabilities?.steering !== false && (capability.supportsSession?.(metadata ?? {}) ?? true)
 }
 
 /**

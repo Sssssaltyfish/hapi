@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { listSlashCommands } from './slashCommands'
+import { listProviderSlashCommands, listSlashCommands } from './slashCommands'
 
 describe('listSlashCommands', () => {
     const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR
@@ -197,11 +197,13 @@ describe('listSlashCommands', () => {
             'plan',
             'default',
             'init',
+            'compact',
+            'usage',
         ]))
         // Anything covered by composer buttons, plus aliases and unsupported
         // placeholders, must stay out of the autocomplete menu — the resolver
         // still accepts them when typed manually.
-        for (const hidden of ['model', 'reasoning', 'effort', 'permissions', 'permission', 'clear', 'compact']) {
+        for (const hidden of ['model', 'reasoning', 'effort', 'permissions', 'permission', 'clear']) {
             expect(names).not.toContain(hidden)
         }
     })
@@ -230,23 +232,41 @@ describe('listSlashCommands', () => {
         })
     })
 
-    it('exposes only Grok ACP-native built-ins', async () => {
+    it('exposes Grok native commands and the local usage report', async () => {
         const commands = await listSlashCommands('grok', projectDir)
         const builtinNames = commands
             .filter((command) => command.source === 'builtin')
             .map((command) => command.name)
 
         expect(builtinNames).toEqual([
+            'usage',
             'compact',
             'context',
             'session-info',
             'goal',
             'always-approve',
             'auto',
+            'approve',
         ])
         for (const composerControl of ['model', 'effort', 'plan', 'view-plan']) {
             expect(builtinNames).not.toContain(composerControl)
         }
+    })
+
+    it('advertises DSH commands and leaves unknown providers empty', async () => {
+        expect((await listSlashCommands('dsh', projectDir)).map(command => command.name)).toEqual(['compact', 'usage', 'approve'])
+        expect(await listProviderSlashCommands('dsh', projectDir, [{ name: 'compact', description: 'Native DSH compact' }]))
+            .toContainEqual({ name: 'compact', description: 'Native DSH compact', source: 'plugin' })
+        expect(await listSlashCommands('unknown-provider', projectDir)).toEqual([])
+    })
+
+    it('exposes native approval commands while preserving a same-name project command', async () => {
+        const native = [{ name: 'approve', description: 'Native provider approval' }]
+        expect((await listProviderSlashCommands('claude', projectDir, native)).find(command => command.name === 'approve'))
+            .toMatchObject({ source: 'plugin', description: 'Native provider approval' })
+        await writeFile(join(projectDir, '.claude', 'commands', 'approve.md'), 'Project approval workflow')
+        expect((await listProviderSlashCommands('claude', projectDir, native)).find(command => command.name === 'approve'))
+            .toMatchObject({ source: 'project', content: 'Project approval workflow' })
     })
 
     it('lets project opencode prompts override same-name built-ins', async () => {
@@ -323,6 +343,8 @@ describe('listSlashCommands', () => {
             'learn',
             'boost',
             'swarm',
+            'usage',
+            'approve',
         ]))
         expect(names).not.toContain('doctor')
         expect(names).not.toContain('cost')

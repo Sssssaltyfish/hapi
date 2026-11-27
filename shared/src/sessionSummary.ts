@@ -62,12 +62,15 @@ export type SessionSummaryMetadata = {
     titleLocked?: boolean
     path: string
     machineId?: string
+    /** Native targets have no runner Machine row; preserve their configured label. */
+    host?: string
     summary?: { text: string }
     promptTitle?: string
     flavor?: string | null
     worktree?: WorktreeMetadata
     agentSessionId?: string
     codexImportedAt?: number | null
+    nativeCodex?: Metadata['nativeCodex']
     lifecycleState?: string
     /** Structured contribution links (GitHub PRs, …). tiann/hapi#1160. */
     externalRefs?: ExternalRef[]
@@ -263,12 +266,14 @@ export function toSessionSummaryMetadata(metadata: Metadata | null | undefined):
         titleLocked: metadata.titleLocked,
         path: metadata.path,
         machineId: metadata.machineId ?? undefined,
+        ...(metadata.nativeCodex ? { host: metadata.host } : {}),
         summary: metadata.summary ? { text: metadata.summary.text } : undefined,
         promptTitle: metadata.promptTitle,
         flavor: metadata.flavor ?? null,
         worktree: metadata.worktree,
         agentSessionId: getSummaryAgentSessionId(metadata),
         codexImportedAt: metadata.codexImportedAt,
+        nativeCodex: metadata.nativeCodex,
         lifecycleState: metadata.lifecycleState,
         externalRefs: metadata.externalRefs,
         conversationHistory: metadata.capabilities?.conversationHistory,

@@ -78,7 +78,7 @@ export type PingPeerSessionSummary = {
         cursorSessionId?: string | null
         cursorSessionProtocol?: 'acp' | 'stream-json' | null
         summary?: { text?: string } | null
-        capabilities?: { concurrentClients?: boolean } | null
+        capabilities?: { concurrentClients?: boolean; steering?: boolean }
     } | null
 }
 

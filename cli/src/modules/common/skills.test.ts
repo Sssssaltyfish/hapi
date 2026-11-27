@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -59,6 +59,7 @@ describe('listSkills', () => {
             process.env.DSH_HOME = originalDshHome
         }
 
+        vi.unstubAllEnvs()
         await rm(sandboxDir, { recursive: true, force: true })
     })
 
@@ -177,6 +178,39 @@ describe('listSkills', () => {
         const skills = await listSkills(undefined, { flavor: 'dsh' })
 
         expect(skills.map((skill) => skill.name)).toEqual(['custom-dsh', 'shared'])
+    })
+
+    it('finds AGY global skills and legacy project directories only for AGY', async () => {
+        const repoRoot = join(sandboxDir, 'agy-repo')
+        await mkdir(join(repoRoot, '.git'), { recursive: true })
+        await writeSkill(join(repoRoot, '_agent', 'skills', 'project'), 'project', 'Legacy AGY project skill')
+        await writeSkill(join(homeDir, '.gemini', 'config', 'skills', 'user'), 'user', 'AGY user skill')
+
+        expect((await listSkills(repoRoot, { flavor: 'agy' })).map((skill) => skill.name)).toEqual(['project', 'user'])
+        expect(await listSkills(repoRoot, { flavor: 'claude' })).toEqual([])
+    })
+
+    it('uses DSH native project priority and honors both DSH user home overrides', async () => {
+        const repoRoot = join(sandboxDir, 'dsh-repo')
+        const work = join(repoRoot, 'nested')
+        const dshHome = join(sandboxDir, 'dsh-home')
+        const agentsHome = join(sandboxDir, 'dsh-agents-home')
+        vi.stubEnv('DSH_HOME', dshHome)
+        vi.stubEnv('DSH_AGENTS_HOME', agentsHome)
+        await mkdir(join(repoRoot, '.git'), { recursive: true })
+        await writeSkill(join(work, '.dsh', 'skills', 'nested'), 'nested', 'Outside DSH project root')
+        await writeSkill(join(repoRoot, '.dsh', 'skills', 'project'), 'project', 'DSH project skill')
+        await writeSkill(join(repoRoot, '.agents', 'skills', 'project'), 'project', 'Shared project skill')
+        await writeSkill(join(dshHome, 'skills', 'user'), 'user', 'DSH user skill')
+        await writeSkill(join(agentsHome, 'skills', 'user'), 'user', 'Shared user skill')
+        await writeSkill(join(agentsHome, 'skills', 'agents'), 'agents', 'Skill from DSH_AGENTS_HOME')
+        await writeSkill(join(homeDir, '.agents', 'skills', 'ignored'), 'ignored', 'Outside DSH_AGENTS_HOME')
+
+        expect(await listSkills(work, { flavor: 'dsh' })).toEqual([
+            { name: 'agents', description: 'Skill from DSH_AGENTS_HOME' },
+            { name: 'project', description: 'DSH project skill' },
+            { name: 'user', description: 'DSH user skill' },
+        ])
     })
 
     it('scopes user skills to the requested flavor', async () => {

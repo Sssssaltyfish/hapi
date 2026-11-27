@@ -31,13 +31,14 @@ describe('agent config descriptors', () => {
         }))
     })
 
-    test('reports DSH permission as managed by its ACP composition', () => {
+    test('takes DSH effort and permission options from the running session catalog', () => {
         const descriptor = getAgentConfigDescriptor('dsh')
-        expect(descriptor.fields).toEqual([expect.objectContaining({
-            id: 'permission',
-            kind: 'status',
-            availability: 'managed'
-        })])
+        expect(descriptor.fields).toEqual(['effort', 'permission'].map(id => expect.objectContaining({
+            id,
+            kind: 'select',
+            optionSource: 'session',
+            availability: 'session'
+        })))
     })
 
     test('reports Pi permission as managed rather than pretending YOLO applies', () => {

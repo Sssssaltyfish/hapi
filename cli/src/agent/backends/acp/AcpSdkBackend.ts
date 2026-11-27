@@ -69,9 +69,10 @@ export type AcpSessionInfoUpdate = {
 
 export type AcpConfigOptionDescriptor = {
     id: string;
+    name?: string;
     category?: string;
     currentValue?: string;
-    options: Array<{ value: string; name?: string }>;
+    options: Array<{ value: string; name?: string; description?: string }>;
 };
 
 export type AcpAvailableCommand = {
@@ -90,13 +91,14 @@ export type AcpAvailableCommand = {
  * real choices, so they are flattened recursively. Non-objects and empty
  * values are dropped.
  */
-export function flattenConfigOptionChoices(rawOptions: unknown[]): Array<{ value: string; name?: string }> {
-    const choices: Array<{ value: string; name?: string }> = [];
+export function flattenConfigOptionChoices(rawOptions: unknown[]): Array<{ value: string; name?: string; description?: string }> {
+    const choices: Array<{ value: string; name?: string; description?: string }> = [];
     for (const entry of rawOptions) {
         if (!isObject(entry)) continue;
         const value = asString(entry.value);
         if (value) {
-            choices.push({ value, name: asString(entry.name) ?? undefined });
+            const description = asString(entry.description);
+            choices.push({ value, name: asString(entry.name) ?? undefined, ...(description ? { description } : {}) });
             continue;
         }
         const nested = Array.isArray(entry.options) ? entry.options : [];
@@ -115,6 +117,7 @@ type AcpInitializeResult = {
         loadSession?: boolean;
         promptCapabilities?: unknown;
         sessionCapabilities?: Record<string, unknown>;
+        _meta?: Record<string, unknown>;
     };
 };
 
@@ -145,6 +148,7 @@ export class AcpSdkBackend implements AgentBackend {
     private readonly pendingElicitations = new Set<PendingElicitation>();
     private readonly sessionModelsMetadata = new Map<string, AcpSessionModelsMetadata>();
     private readonly sessionConfigOptions = new Map<string, AcpConfigOptionDescriptor[]>();
+    private configOptionsListener: ((sessionId: string) => void) | null = null;
     private readonly sessionInfoRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private readonly initialAvailableCommands = new Map<string, AcpAvailableCommand>();
     private readonly sessionAvailableCommands = new Map<string, Map<string, AcpAvailableCommand>>();
@@ -376,7 +380,8 @@ export class AcpSdkBackend implements AgentBackend {
                     promptCapabilities: response.agentCapabilities.promptCapabilities,
                     sessionCapabilities: isObject(response.agentCapabilities.sessionCapabilities)
                         ? response.agentCapabilities.sessionCapabilities
-                        : undefined
+                        : undefined,
+                    _meta: isObject(response.agentCapabilities._meta) ? response.agentCapabilities._meta : undefined
                 }
                 : undefined
         };
@@ -437,8 +442,17 @@ export class AcpSdkBackend implements AgentBackend {
         return isObject(promptCapabilities) && promptCapabilities.image === true;
     }
 
+    /** Read an advertised extension; method names and validation stay in adapters. */
+    getAgentExtensionCapability(key: string): unknown {
+        return this.initializeResult?.agentCapabilities?._meta?.[key];
+    }
+
     getSessionConfigOptions(sessionId: string): AcpConfigOptionDescriptor[] | undefined {
         return this.sessionConfigOptions.get(sessionId);
+    }
+
+    onSessionConfigOptionsUpdate(listener: (sessionId: string) => void): void {
+        this.configOptionsListener = listener;
     }
 
     getConfigOptionByCategory(sessionId: string, category: string): AcpConfigOptionDescriptor | undefined {
@@ -571,6 +585,10 @@ export class AcpSdkBackend implements AgentBackend {
             }
         );
 
+        if (this.options.flavor === 'dsh' && (!isObject(response)
+            || (response.sessionId !== undefined && response.sessionId !== config.sessionId))) {
+            throw new Error('Invalid session/resume response from DeepSeek Harness');
+        }
         const resumedSessionId = isObject(response) ? asString(response.sessionId) : null;
         const sessionId = resumedSessionId ?? config.sessionId;
         this.setActiveSessionId(sessionId);
@@ -2072,6 +2090,7 @@ export class AcpSdkBackend implements AgentBackend {
                 const rawOptions = Array.isArray(entry.options) ? entry.options : [];
                 return {
                     id,
+                    name: asString(entry.name) ?? undefined,
                     category: asString(entry.category) ?? undefined,
                     currentValue: asString(entry.currentValue) ?? undefined,
                     options: flattenConfigOptionChoices(rawOptions)
@@ -2103,8 +2122,9 @@ export class AcpSdkBackend implements AgentBackend {
             });
         }
 
-        if (options.length > 0) {
+        if (options.length > 0 || (this.options.flavor === 'dsh' && Array.isArray(response.configOptions))) {
             this.sessionConfigOptions.set(sessionId, options);
+            this.configOptionsListener?.(sessionId);
         }
     }
 

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { SessionReadStateSchema } from './sessionReadState'
 import { COPILOT_AGENT_MODES, type CopilotAgentMode } from './copilotModes'
 import { CODEX_COLLABORATION_MODES, PERMISSION_MODES } from './modes'
-import { AgentConfigDescriptorSchema } from './agentConfig'
+import { AgentConfigDescriptorSchema, SessionConfigOptionSchema } from './agentConfig'
 import { githubPrIdentityKey, isValidGitHubHost } from './projectRegistry'
 
 export const PermissionModeSchema = z.enum(PERMISSION_MODES)
@@ -52,8 +52,12 @@ export const OpencodeClearOperationSchema = z.object({
 export type OpencodeClearOperation = z.infer<typeof OpencodeClearOperationSchema>
 
 const SessionCapabilitiesSchema = z.object({
+    /** The active adapter verified a native soft-input path for this session. */
+    steering: z.boolean().optional(),
     concurrentClients: z.boolean().optional(),
     terminal: z.boolean().optional(),
+    sideQuestion: z.boolean().optional(),
+    permissionModes: z.array(PermissionModeSchema).optional(),
     conversationHistory: ConversationHistoryCapabilitiesSchema.optional()
 })
 
@@ -234,6 +238,16 @@ export const MetadataSchema = z.object({
         bindingId: z.string().uuid(),
         state: z.enum(['attached', 'detached', 'unavailable', 'history-changed'])
     }).optional(),
+    nativeCodex: z.object({
+        endpointId: z.string(),
+        threadId: z.string(),
+        available: z.boolean().optional(),
+        error: z.string().optional(),
+        projectId: z.string().optional(),
+        desktopProjectId: z.string().optional(),
+        projectName: z.string().optional(),
+        projectPath: z.string().optional()
+    }).optional(),
     // 原始 Codex thread id。导入 Codex 历史后，HAPI 会 fork 出自己的续写 thread；
     // codexSessionId 保存 fork 后的 thread，codexSourceSessionId 保留来源 thread 便于同步/展示。
     codexSourceSessionId: z.string().optional(),
@@ -333,6 +347,7 @@ export const MetadataSchema = z.object({
     // for PTY sessions (a 'remote'/SDK session has no agent PTY to view).
     startingMode: z.enum(['local', 'remote', 'pty']).nullish(),
     capabilities: SessionCapabilitiesSchema.optional(),
+    sessionConfigOptions: z.array(SessionConfigOptionSchema).optional(),
     conversationHistoryPoints: z.record(z.string(), z.literal(true)).optional(),
     // Native locators for historical fork/rewind (e.g. Grok prompt indexes).
     // Kept separately from the boolean UI markers above.
@@ -479,6 +494,9 @@ export const AgentStateSchema = z.object({
     controlledByUser: z.boolean().nullish(),
     // Current actionable shared Codex proposal; content remains in the transcript.
     codexPlanProposalId: z.string().nullish(),
+    // Native root goal snapshot, independent of the transcript's visible window.
+    codexGoal: z.lazy(() => ThreadGoalSchema).nullish(),
+    codexGoalUnavailable: z.string().nullish(),
     // Observed dequeue during live context compaction; not a consumption ACK.
     codexCompactionPendingMessageIds: z.array(z.string()).nullish(),
     // True while the CLI is delivering a queued message into the active turn
@@ -871,6 +889,7 @@ export const RunnerStateSchema = z.object({
     capabilities: z.object({
         codexSharedRuntime: z.literal(true).optional(),
         piExistingSessionResume: z.literal(true).optional(),
+        dshExistingSessionResume: z.literal(true).optional(),
         agentConfigs: z.array(AgentConfigDescriptorSchema).optional()
     }).optional(),
     shutdownRequestedAt: z.number().optional(),
@@ -1046,6 +1065,7 @@ export const CancelMessageResponseSchema = z.discriminatedUnion('status', [
 export type CancelMessageResponse = z.infer<typeof CancelMessageResponseSchema>
 
 export const SteerQueuedMessageResponseSchema = z.discriminatedUnion('status', [
+    z.object({ status: z.literal('pending'), localId: z.string() }),
     z.object({ status: z.literal('steered'), localId: z.string() }),
     z.object({ status: z.literal('invoked'), message: DecryptedMessageSchema }),
     z.object({ status: z.literal('failed'), error: z.string(), localId: z.string().nullable() }),

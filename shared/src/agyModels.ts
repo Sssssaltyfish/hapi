@@ -25,6 +25,7 @@ export function splitAgyModelSelection(model: string | null | undefined): {
 }
 
 export function getAgyModelChoices(catalog: readonly AgyModelSummary[]): AgyModelChoice[] {
+    const catalogIds = new Set(catalog.map(entry => entry.modelId))
     const effortsByModel = new Map<string, Set<AgyEffortLevel>>()
     for (const entry of catalog) {
         const { model, effort } = splitAgyModelSelection(entry.modelId)
@@ -39,8 +40,8 @@ export function getAgyModelChoices(catalog: readonly AgyModelSummary[]): AgyMode
         const { model, effort } = splitAgyModelSelection(entry.modelId)
         if (!model) continue
         const efforts = effortsByModel.get(model)
-        // A single variant (e.g. GPT-OSS Medium) does not establish adjustable effort.
-        const adjustable = efforts !== undefined && efforts.size > 1
+        // Either two variants or an explicit base plus a variant establishes adjustable effort.
+        const adjustable = efforts !== undefined && (efforts.size > 1 || catalogIds.has(model))
         const modelId = adjustable ? model : entry.modelId
         if (choices.has(modelId)) continue
         const name = adjustable && effort
@@ -53,4 +54,16 @@ export function getAgyModelChoices(catalog: readonly AgyModelSummary[]): AgyMode
         })
     }
     return [...choices.values()]
+}
+
+export function getAgyModelVariant(model: string | null | undefined): { baseModel: string; effort: AgyEffortLevel } | null {
+    const selection = splitAgyModelSelection(model)
+    return selection.model && selection.effort ? { baseModel: selection.model, effort: selection.effort } : null
+}
+
+export function getAgyModelEffortLevels(model: string | null | undefined, catalogIds: readonly string[]): AgyEffortLevel[] {
+    const selected = splitAgyModelSelection(model)
+    if (!selected.model) return []
+    return getAgyModelChoices(catalogIds.map(modelId => ({ modelId })))
+        .find(choice => choice.modelId === selected.model)?.supportedEfforts ?? []
 }

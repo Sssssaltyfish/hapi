@@ -110,7 +110,7 @@ describe('bootstrapExistingSession', () => {
         delete process.env[HAPI_SESSION_ID_ENV]
     })
 
-    it.each([false, true])('refuses unsafe attached session bootstrap before creating a socket (diverged=%s)', async diverged => {
+    it.each([false, true])('routes an attached Desktop session to the native Hub before opening a CLI socket (diverged=%s)', async diverged => {
         const session = createSession();
         const codexRuntime = { kind: 'attached', bindingId: '11111111-1111-4111-8111-111111111111', state: 'detached' } as const;
         session.metadata = { ...session.metadata!, codexRuntime, conversationHistoryDiverged: diverged };
@@ -118,8 +118,9 @@ describe('bootstrapExistingSession', () => {
         getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' });
         readSettingsMock.mockResolvedValue({ machineId: 'machine-1' });
         await expect(bootstrapExistingSession({ sessionId: session.id, flavor: 'codex', workingDirectory: '/tmp/project',
-            ...(diverged ? { metadataOverrides: { codexRuntime } } : {}) })).rejects.toThrow(diverged ? 'history changed' : 'hapi attach');
+            ...(diverged ? { metadataOverrides: { codexRuntime } } : {}) })).rejects.toThrow('Use hapi attach to select the thread');
         expect(sessionSyncClientMock).not.toHaveBeenCalled();
+        expect(notifyRunnerSessionStartedMock).not.toHaveBeenCalled();
     });
 
     it('refuses local Codex resume of a CLI-archived source with a pending fork before creating a socket or changing metadata', async () => {
