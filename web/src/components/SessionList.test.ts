@@ -134,7 +134,7 @@ describe('deduplicateSessionsByAgentId', () => {
     })
 
     it('keeps machine-local agent ids recorded on different machines apart', () => {
-        for (const flavor of ['codex', 'claude', 'pi', 'opencode']) {
+        for (const flavor of ['codex', 'claude', 'pi', 'opencode', 'cursor']) {
             const sessions = [
                 makeSession({ id: `${flavor}-a`, metadata: { path: '/p', agentSessionId: 'native-1', flavor, machineId: 'machine-a' }, updatedAt: 100 }),
                 makeSession({ id: `${flavor}-b`, metadata: { path: '/p', agentSessionId: 'native-1', flavor, machineId: 'machine-b' }, updatedAt: 200 }),
@@ -960,6 +960,22 @@ describe('bucketRunningSessions', () => {
         expect(buckets.jobs).toHaveLength(0)
         expect(buckets.working).toHaveLength(0)
         expect(buckets.pending).toHaveLength(0)
+    })
+})
+
+describe('groupSessionsByDirectory (固定会话顺序 fixed session order)', () => {
+    it('keeps Native project identity separate from a projectless chat using the same execution directory', () => {
+        const metadata = { path: '/repo', machineId: 'codex-native:machine', nativeCodex: { endpointId: 'machine', threadId: 'thread', available: true } }
+        const groups = groupSessionsByDirectory([
+            makeSession({ id: 'projectless', metadata }),
+            makeSession({ id: 'desktop', metadata: { ...metadata, nativeCodex: { ...metadata.nativeCodex, desktopProjectId: 'legacy', projectName: 'Desktop workspace' } } }),
+            makeSession({ id: 'assigned', metadata: { ...metadata, nativeCodex: { ...metadata.nativeCodex, projectId: 'project', projectName: 'Saved workspace', projectPath: '/repo' } } }),
+            makeSession({ id: 'worktree', metadata: { ...metadata, path: '/worktree', nativeCodex: { ...metadata.nativeCodex, projectId: 'project', projectName: 'Saved workspace', projectPath: '/repo' } } }),
+        ])
+        expect(groups).toHaveLength(3)
+        expect(groups.find(group => group.nativeProjectId === 'legacy')).toMatchObject({ displayName: 'Desktop workspace', nativeDesktopOnly: true })
+        expect(groups.find(group => group.displayName === 'Saved workspace')?.sessions.map(session => session.id)).toEqual(['assigned', 'worktree'])
+        expect(groups.find(group => group.sessions.some(session => session.id === 'projectless'))?.sessions).toHaveLength(1)
     })
 })
 

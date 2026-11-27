@@ -61,9 +61,10 @@ describe('newSessionFormDraft', () => {
         })
     })
 
-    it('restores only when returning from browse with a directory in search', () => {
+    it('restores when Browse returns a directory or an explicit draft identity', () => {
         expect(shouldRestoreNewSessionFormDraft({})).toBe(false)
         expect(shouldRestoreNewSessionFormDraft({ initialDirectory: '/tmp/proj' })).toBe(true)
+        expect(shouldRestoreNewSessionFormDraft({ browseDraftId: 'back-to-empty-form' })).toBe(true)
         expect(shouldRestoreNewSessionFormDraft({
             initialDirectory: '/tmp/proj',
             initialMachineId: 'machine-1'
@@ -170,6 +171,19 @@ describe('newSessionFormDraft', () => {
         const loaded = loadNewSessionFormDraft()!
         expect(loaded.agent).toBe('copilot')
         expect(loaded.nativePermissionMode).toBe('default')
+    })
+
+    it('restores the previous AGY toggle without overriding an explicit mode', () => {
+        for (const [stored, yoloMode, expected] of [
+            ['default', false, 'request-review'],
+            ['default', true, 'always-proceed'],
+            ['auto', true, 'auto']
+        ] as const) {
+            sessionStorage.setItem('hapi:new-session-form-draft', JSON.stringify({
+                agent: 'agy', model: 'auto', nativePermissionMode: stored, yoloMode
+            }))
+            expect(loadNewSessionFormDraft()?.nativePermissionMode).toBe(expected)
+        }
     })
 
     it('does not bridge a legacy yoloMode for opencode', () => {

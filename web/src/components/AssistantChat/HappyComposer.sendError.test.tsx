@@ -8,7 +8,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import type { ComposerSendIntent } from '@/lib/messageDelivery'
-import { HappyComposer, type ComposerSendError } from './HappyComposer'
+import { HappyComposer, type ComposerSendError, type ComposerCommandOutcome } from './HappyComposer'
+import { serializeResponseAnnotations, splitResponseAnnotations } from '@/lib/responseAnnotations'
+import type { Suggestion } from '@/hooks/useActiveSuggestions'
 
 /**
  * HappyComposer owns the recovery guard, while assistant-ui owns the live
@@ -35,40 +37,48 @@ const runtime = vi.hoisted(() => ({
     setSnapshot: null as null | ((updater: (current: FakeRuntimeState) => FakeRuntimeState) => void),
     pendingSendIntentRef: null as null | { current: ComposerSendIntent },
     sentIntents: [] as ComposerSendIntent[],
+    sentTexts: [] as string[],
     modelChanges: [] as Array<{ provider: string; modelId: string } | string | null>,
     cancelRun: () => {},
     composerEnterBehavior: 'send' as 'send' | 'newline',
     pendingHydration: null as Promise<void> | null,
     dictationEnabled: false,
     dictation: { status: 'connected', supported: true, partialTranscript: '', error: null, toggle: vi.fn(), stopAndSend: vi.fn() },
+    suggestions: [] as Suggestion[],
+    attachmentAdd: vi.fn<(file: File) => Promise<void>>().mockResolvedValue(undefined),
 }))
 
 vi.mock('@assistant-ui/react', async () => {
     const React = await import('react')
-    const api = {
-        composer: () => ({
-            getState: () => runtime.snapshot.composer,
-            setText: (text: string) => {
-                runtime.setSnapshot!((current) => ({
-                    ...current,
-                    composer: { ...current.composer, text },
-                }))
-            },
-            send: () => {
-                const intent = runtime.pendingSendIntentRef?.current ?? 'default'
-                runtime.sentIntents.push(intent)
-                if (runtime.pendingSendIntentRef) runtime.pendingSendIntentRef.current = 'default'
-                runtime.setSnapshot!((current) => ({
-                    ...current,
-                    composer: { text: '', attachments: [] },
-                }))
-            },
-            addAttachment: async () => {},
-        }),
-        thread: () => ({ cancelRun: () => runtime.cancelRun() }),
-    }
     return {
-        useAui: () => api,
+        useAui: () => {
+            // assistant-ui's client getState is a render snapshot; setText and
+            // send delegate to its live runtime and can precede a React render.
+            const snapshot = runtime.snapshot
+            return {
+            composer: () => ({
+                getState: () => snapshot.composer,
+                setText: (text: string) => {
+                    // Runtime send sees imperative writes immediately even
+                    // while this client's getState snapshot remains unchanged.
+                    runtime.snapshot = { ...runtime.snapshot, composer: { ...runtime.snapshot.composer, text } }
+                    const next = runtime.snapshot
+                    runtime.setSnapshot!(() => next)
+                },
+                send: () => {
+                    runtime.sentTexts.push(runtime.snapshot.composer.text)
+                    const intent = runtime.pendingSendIntentRef?.current ?? 'default'
+                    runtime.sentIntents.push(intent)
+                    if (runtime.pendingSendIntentRef) runtime.pendingSendIntentRef.current = 'default'
+                    runtime.setSnapshot!((current) => ({
+                        ...current,
+                        composer: { text: '', attachments: [] },
+                    }))
+                },
+                addAttachment: (file: File) => runtime.attachmentAdd(file),
+            }),
+            thread: () => ({ cancelRun: () => runtime.cancelRun(), getState: () => ({ capabilities: { attachments: true } }) }),
+        }},
         useAuiState: (selector: (state: typeof runtime.snapshot) => unknown) => selector(runtime.snapshot),
         ComposerPrimitive: {
             Root: ({ children, onSubmit }: { children: ReactNode; onSubmit?: () => void }) => (
@@ -124,9 +134,10 @@ vi.mock('@/hooks/useComposerEnterBehavior', () => ({
 vi.mock('@/hooks/usePlatform', () => ({ usePlatform: () => ({ haptic: { impact: () => {}, notification: () => {} }, isTouch: false }) }))
 vi.mock('@/hooks/usePWAInstall', () => ({ usePWAInstall: () => ({ isStandalone: false, isIOS: false }) }))
 vi.mock('@/hooks/useActiveWord', () => ({ useActiveWord: () => null }))
-vi.mock('@/hooks/useActiveSuggestions', () => ({ useActiveSuggestions: () => [[], -1, () => {}, () => {}, () => {}] }))
+vi.mock('@/hooks/useActiveSuggestions', () => ({ useActiveSuggestions: () => [runtime.suggestions, 0, () => {}, () => {}, () => { runtime.suggestions = [] }, () => {}] }))
 vi.mock('@/components/ChatInput/FloatingOverlay', () => ({ FloatingOverlay: ({ children }: { children: ReactNode }) => <>{children}</> }))
-vi.mock('@/components/ChatInput/Autocomplete', () => ({ Autocomplete: () => null }))
+vi.mock('@/components/ChatInput/Autocomplete', () => ({ Autocomplete: ({ suggestions, onSelect }: { suggestions: Suggestion[]; onSelect: (index: number) => void }) =>
+    <>{suggestions.map((suggestion, index) => <button key={suggestion.key} type="button" onClick={() => onSelect(index)}>{suggestion.label}</button>)}</> }))
 vi.mock('@/components/AssistantChat/StatusBar', () => ({ StatusBar: () => null }))
 vi.mock('@/components/AssistantChat/SortableComposerAttachments', () => ({
     SortableComposerAttachments: () => null,
@@ -163,7 +174,6 @@ vi.mock('@/components/AssistantChat/ComposerButtons', () => ({
         <button type="button" data-direct-send={props.dictationCanDirectSend} onClick={() => props.onSend()}>send</button>
     ),
     DictationButton: () => null,
-    isComposerPrimaryFillHeight: () => true,
 }))
 
 type HarnessControls = {
@@ -183,6 +193,8 @@ function ComposerHarness(props: {
     initialSchedule?: PendingSchedule | null
     piRunning?: boolean
     abortPending?: boolean
+    attachmentsDisabled?: boolean
+    onSubmitCommand?: (text: string) => Promise<ComposerCommandOutcome>
     controls: { current: HarnessControls | null }
 }) {
     const [snapshot, setSnapshot] = useState<FakeRuntimeState>(() => ({
@@ -252,6 +264,8 @@ function ComposerHarness(props: {
                 piModels={[{ provider: 'pi', modelId: 'pi-model', name: 'Pi model' }]}
                 onModelChange={(model) => runtime.modelChanges.push(model)}
                 pendingSendIntentRef={pendingSendIntentRef}
+                onSubmitCommand={props.onSubmitCommand}
+                attachmentsDisabled={props.attachmentsDisabled}
             />
         </I18nProvider>
     )
@@ -261,13 +275,16 @@ function renderComposer(
     initialText = 'failed text',
     initialSchedule: PendingSchedule | null = { type: 'absolute', ms: 1234 },
     piRunning = false,
+    onSubmitCommand?: (text: string) => Promise<ComposerCommandOutcome>,
+    attachmentsDisabled = false,
     composerEnterBehavior: 'send' | 'newline' = 'send',
 ) {
     const controls: { current: HarnessControls | null } = { current: null }
     runtime.sentIntents = []
+    runtime.sentTexts = []
     runtime.modelChanges = []
     runtime.composerEnterBehavior = composerEnterBehavior
-    render(<ComposerHarness initialText={initialText} initialSchedule={initialSchedule} piRunning={piRunning} controls={controls} />)
+    render(<ComposerHarness initialText={initialText} initialSchedule={initialSchedule} piRunning={piRunning} onSubmitCommand={onSubmitCommand} attachmentsDisabled={attachmentsDisabled} controls={controls} />)
     return controls
 }
 
@@ -310,13 +327,100 @@ function setError(controls: { current: HarnessControls | null }, error: Composer
 }
 
 function input(): HTMLTextAreaElement {
-    return screen.getByRole('textbox') as HTMLTextAreaElement
+    return screen.getByRole('textbox', { name: '' }) as HTMLTextAreaElement
 }
 
 describe('HappyComposer send-error atomic restore', () => {
     afterEach(() => {
         cleanup()
         runtime.setSnapshot = null
+        runtime.suggestions = []
+    })
+
+    it('handles local management before clearing and preserves selected quotes, notes and attachments', async () => {
+        const annotations = [{ text: 'Selected', annotation: 'Keep notes', source: { messageId: 'native-id', startOffset: 0, endOffset: 8 } }]
+        const command = vi.fn().mockResolvedValue('handled')
+        const controls = renderComposer(serializeResponseAnnotations('/goal pause', annotations), null, false, command)
+        act(() => controls.current!.addAttachment())
+        runtime.pendingSendIntentRef!.current = 'queue'
+        fireEvent.keyDown(input(), { key: 'Enter' })
+        await waitFor(() => expect(input()).toHaveValue(''))
+        expect(command).toHaveBeenCalledWith('/goal pause')
+        expect(splitResponseAnnotations(runtime.snapshot.composer.text)).toEqual({ body: '', annotations })
+        expect(runtime.snapshot.composer.attachments).toHaveLength(1)
+        expect(runtime.sentTexts).toEqual([])
+        expect(runtime.pendingSendIntentRef?.current).toBe('default')
+    })
+
+    it.each(['click', 'Enter', 'Tab'])('dispatches a selected native command with %s through the normal management path', async gesture => {
+        const annotations = [{ text: 'Selected', annotation: 'Keep notes' }]
+        const command = vi.fn().mockResolvedValue('handled')
+        runtime.suggestions = [{ key: '/plan', label: '/plan', text: '/plan', submitOnSelect: true }]
+        const controls = renderComposer(serializeResponseAnnotations('/pl', annotations), null, false, command)
+        act(() => controls.current!.addAttachment())
+        if (gesture === 'click') fireEvent.click(screen.getByRole('button', { name: '/plan' }))
+        else fireEvent.keyDown(input(), { key: gesture })
+        await waitFor(() => expect(command).toHaveBeenCalledWith('/plan '))
+        expect(command).toHaveBeenCalledOnce()
+        expect(splitResponseAnnotations(runtime.snapshot.composer.text)).toEqual({ body: '', annotations })
+        expect(runtime.snapshot.composer.attachments).toHaveLength(1)
+        expect(runtime.sentTexts).toEqual([])
+    })
+
+    it('does not send a failed command or erase a draft edited while a command completes', async () => {
+        const command = vi.fn().mockResolvedValueOnce('failed')
+        const controls = renderComposer('/goal pause', null, false, command)
+        send()
+        await waitFor(() => expect(command).toHaveBeenCalledOnce())
+        expect(input()).toHaveValue('/goal pause')
+        expect(runtime.sentTexts).toEqual([])
+        let complete!: (result: ComposerCommandOutcome) => void
+        command.mockImplementationOnce(() => new Promise(resolve => { complete = resolve }))
+        send()
+        act(() => controls.current!.programmaticSetText('New draft'))
+        await act(async () => complete('handled'))
+        expect(input()).toHaveValue('New draft')
+        expect(runtime.sentTexts).toEqual([])
+    })
+
+    it.each(['handled', 'unhandled'] as const)('allows an independent send while a command returns %s', async outcome => {
+        let complete!: (result: ComposerCommandOutcome) => void
+        const command = vi.fn().mockImplementation(() => new Promise(resolve => { complete = resolve }))
+        renderComposer('/usage', null, false, command)
+        send()
+        send()
+        expect(command).toHaveBeenCalledOnce()
+        fireEvent.change(input(), { target: { value: 'Follow up' } })
+        send()
+        expect(runtime.sentTexts).toEqual(['Follow up'])
+        fireEvent.change(input(), { target: { value: 'Next draft' } })
+        await act(async () => complete(outcome))
+        expect(input()).toHaveValue('Next draft')
+        expect(runtime.sentTexts).toEqual(['Follow up'])
+    })
+
+    it('edits individual quote notes and preserves them with native sources through send failure and removal', () => {
+        const annotations = [{ text: 'Quoted native response', source: { messageId: 'native-item', startOffset: 3, endOffset: 25 } }]
+        const raw = serializeResponseAnnotations('Explain this', annotations)
+        const controls = renderComposer(raw, null)
+        expect(input().value).toBe('Explain this')
+        expect(screen.getByText('Quoted native response')).toBeInTheDocument()
+        const notes = screen.getByRole('textbox', { name: 'Notes for quote 1' })
+        fireEvent.change(notes, { target: { value: 'Please clarify this part\n保留备注' } })
+        const annotated = [{ ...annotations[0], annotation: 'Please clarify this part\n保留备注' }]
+        fireEvent.change(input(), { target: { value: 'Please explain this' } })
+        expect(splitResponseAnnotations(runtime.snapshot.composer.text)).toEqual({ body: 'Please explain this', annotations: annotated })
+        send()
+        const rejectedText = runtime.sentTexts.at(-1)!
+        expect(splitResponseAnnotations(rejectedText)).toEqual({ body: 'Please explain this', annotations: annotated })
+        expect(input().value).toBe('')
+        setError(controls, fail(201, rejectedText, null))
+        expect(input().value).toBe('Please explain this')
+        expect(screen.getByText('Quoted native response')).toBeInTheDocument()
+        expect(screen.getByRole('textbox', { name: 'Notes for quote 1' })).toHaveValue('Please clarify this part\n保留备注')
+        fireEvent.click(screen.getByRole('button', { name: 'Remove quote' }))
+        expect(input().value).toBe('Please explain this')
+        expect(runtime.snapshot.composer.text).toBe('Please explain this')
     })
 
     it('collapses an expanded composer immediately when a send is submitted', () => {
@@ -550,6 +654,56 @@ describe('HappyComposer send-error atomic restore', () => {
     })
 })
 
+describe('HappyComposer long text paste', () => {
+    afterEach(() => {
+        cleanup()
+        localStorage.removeItem('hapi-long-paste-attachment')
+        runtime.attachmentAdd.mockReset().mockResolvedValue(undefined)
+    })
+
+    it.each([{ expanded: false, threshold: 100 }, { expanded: true, threshold: 3 }])('counts Unicode characters at threshold $threshold with expanded=$expanded', async ({ expanded, threshold }) => {
+        localStorage.setItem('hapi-long-paste-attachment', JSON.stringify({ enabled: true, threshold }))
+        renderComposer('draft', null)
+        if (expanded) fireEvent.click(screen.getByRole('button', { name: 'expand' }))
+        fireEvent.paste(input(), { clipboardData: { files: [], getData: () => '😀'.repeat(threshold - 1) } })
+        expect(runtime.attachmentAdd).not.toHaveBeenCalled()
+        const text = '😀'.repeat(threshold)
+        fireEvent.paste(input(), { clipboardData: { files: [], getData: () => text } })
+        await waitFor(() => expect(runtime.attachmentAdd).toHaveBeenCalledOnce())
+        const file = runtime.attachmentAdd.mock.calls[0]![0]
+        expect(file.name).toMatch(/^pasted-text-\d+\.txt$/)
+        expect(file.size).toBe(new TextEncoder().encode(text).length)
+        expect(input()).toHaveValue('draft')
+    })
+
+    it('preserves pasted text and newer edits when attachment creation rejects without a chip', async () => {
+        localStorage.setItem('hapi-long-paste-attachment', JSON.stringify({ enabled: true, threshold: 100 }))
+        let reject!: (error: Error) => void
+        runtime.attachmentAdd.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail }))
+        renderComposer('original', null)
+        const pasted = 'text'.repeat(25)
+        fireEvent.paste(input(), { clipboardData: { files: [], getData: () => pasted } })
+        fireEvent.change(input(), { target: { value: 'new draft' } })
+        await act(async () => reject(new Error('unsupported upload')))
+        expect(input()).toHaveValue(`new draft\n${pasted}`)
+    })
+
+    it('leaves long text inline when disabled or scheduled', () => {
+        renderComposer('', null)
+        expect(fireEvent.paste(input(), { clipboardData: { files: [], getData: () => 'x'.repeat(2001) } })).toBe(true)
+        expect(runtime.attachmentAdd).not.toHaveBeenCalled()
+        cleanup()
+        localStorage.setItem('hapi-long-paste-attachment', JSON.stringify({ enabled: true, threshold: 100 }))
+        renderComposer('', { type: 'absolute', ms: 1234 })
+        expect(fireEvent.paste(input(), { clipboardData: { files: [], getData: () => 'x'.repeat(2001) } })).toBe(true)
+        expect(runtime.attachmentAdd).not.toHaveBeenCalled()
+        cleanup()
+        renderComposer('', null, false, undefined, true)
+        expect(fireEvent.paste(input(), { clipboardData: { files: [], getData: () => 'x'.repeat(2001) } })).toBe(true)
+        expect(runtime.attachmentAdd).not.toHaveBeenCalled()
+    })
+})
+
 describe('HappyComposer send intent gestures', () => {
     afterEach(() => {
         cleanup()
@@ -578,7 +732,7 @@ describe('HappyComposer send intent gestures', () => {
     })
 
     it('sends with Alt+S regardless of the configured Enter behavior', () => {
-        renderComposer('shortcut send', null, true, 'newline')
+        renderComposer('shortcut send', null, true, undefined, false, 'newline')
 
         fireEvent.keyDown(input(), { key: 's', code: 'KeyS', altKey: true })
 

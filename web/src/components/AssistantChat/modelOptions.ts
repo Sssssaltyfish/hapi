@@ -1,6 +1,7 @@
-import { getAgyModelChoices, getAgyModelLabel, getClaudeModelChoices, getClaudeModelLabel } from '@hapi/protocol'
+import { getClaudeModelChoices, getClaudeModelLabel } from '@hapi/protocol'
 import type { ClaudeModelSummary } from '@hapi/protocol/apiTypes'
 import { MODEL_OPTIONS } from '@/components/NewSession/types'
+import { groupAgyModelOptions } from '@/lib/agyModelOptions'
 import { CURSOR_AUTO_MODEL_LABEL } from '@/lib/cursorModelOptions'
 import { getClaudeComposerModelOptions, getNextClaudeComposerModel } from './claudeModelOptions'
 import type { ClaudeComposerModelOption } from './claudeModelOptions'
@@ -106,17 +107,16 @@ export function getClaudeCatalogOptions(catalog: readonly ClaudeModelSummary[], 
 }
 
 function getAgyModelOptions(currentModel?: string | null, customOptions?: ModelOption[]): ModelOption[] {
-    // The built-in list stands in until the machine answers. Neither list carries
-    // a null entry: agy has no mid-session "back to default".
-    const machineOptions = (customOptions ?? []).filter((option) => Boolean(option.value))
-    const options = machineOptions.length > 0
-        ? machineOptions
-        : getAgyModelChoices(MODEL_OPTIONS.agy.filter((m) => m.value !== 'auto').map((m) => ({
-            modelId: m.value, name: m.label
-        }))).map((m) => ({ value: m.modelId, label: m.name }))
+    const options = (customOptions?.length ? customOptions : MODEL_OPTIONS.agy.filter(option => option.value !== 'auto')).flatMap(({ value, label }) => value ? [{ modelId: value, name: label }] : [])
     // A session can be running a model the machine no longer lists. It stays
-    // selectable; the lookup only keeps a known preset readable.
-    return withCurrentModelOption(options, currentModel, getAgyModelLabel)
+    // selectable as the representative of its family.
+    const selected = normalizeCurrentModel(currentModel)
+    return groupAgyModelOptions(
+        selected && !options.some(option => option.modelId === selected)
+            ? [{ modelId: selected }, ...options]
+            : options,
+        selected
+    )
 }
 
 function getGeminiModelOptions(currentModel?: string | null): ModelOption[] {

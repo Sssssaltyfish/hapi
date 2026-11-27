@@ -5,7 +5,7 @@ describe('getModelOptionsForFlavor', () => {
     it('never offers the unsupported default reset in an active AGY session', () => {
         for (const currentModel of [null, 'auto']) {
             const options = getModelOptionsForFlavor('agy', currentModel)
-            expect(options.length).toBeGreaterThan(0)
+            expect(options).toEqual([])
             expect(options.some((option) => option.value === null)).toBe(false)
         }
 
@@ -14,16 +14,15 @@ describe('getModelOptionsForFlavor', () => {
         expect(options.some((option) => option.value === null)).toBe(false)
     })
 
-    it('offers the machine catalog in an AGY session instead of the built-in mirror', () => {
+    it('groups the machine catalog by AGY model family and keeps the running variant', () => {
         const live = [
             { value: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
             { value: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)' }
         ]
 
-        const options = getModelOptionsForFlavor('agy', 'gemini-3.8-flash-high', live)
+        const options = getModelOptionsForFlavor('agy', 'gemini-3.8-flash-low', live)
 
-        expect(options).toEqual(live)
-        expect(options.some((option) => option.value === null)).toBe(false)
+        expect(options).toEqual([{ value: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash' }])
     })
 
     it('keeps the running AGY model selectable, and readable, when the machine catalog no longer lists it', () => {
@@ -43,11 +42,11 @@ describe('getModelOptionsForFlavor', () => {
         expect(options[0]).toEqual({ value: 'gemini-9.9-experimental', label: 'gemini-9.9-experimental' })
     })
 
-    it('falls back to the built-in AGY mirror until the machine catalog arrives', () => {
+    it('waits for the machine catalog instead of offering obsolete AGY presets', () => {
         const withoutCatalog = getModelOptionsForFlavor('agy', null, [])
 
         expect(withoutCatalog).toEqual(getModelOptionsForFlavor('agy', null))
-        expect(withoutCatalog.length).toBeGreaterThan(0)
+        expect(withoutCatalog).toEqual([])
     })
 
     it('returns Gemini model options for gemini flavor', () => {
@@ -314,23 +313,23 @@ describe('getClaudeLaunchModelOptions', () => {
 })
 
 describe('getNextModelForFlavor', () => {
-    it('cycles AGY null, auto, and unknown current values only to concrete models', () => {
-        const firstConcrete = getModelOptionsForFlavor('agy').find((option) => option.value !== null)?.value
-        expect(firstConcrete).toBeTruthy()
-        expect(getNextModelForFlavor('agy', null)).toBe(firstConcrete)
-        expect(getNextModelForFlavor('agy', 'auto')).toBe(firstConcrete)
-        expect(getNextModelForFlavor('agy', 'agy-custom-model')).toBe(firstConcrete)
+    it('keeps the AGY selection unchanged before the machine catalog arrives', () => {
+        expect(getNextModelForFlavor('agy', null)).toBeNull()
+        expect(getNextModelForFlavor('agy', 'auto')).toBeNull()
+        expect(getNextModelForFlavor('agy', 'agy-custom-model')).toBe('agy-custom-model')
     })
 
-    it('cycles through the machine catalog in an AGY session', () => {
+    it('cycles through AGY families and preserves effort where the next family supports it', () => {
         const live = [
             { value: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
-            { value: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)' }
+            { value: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)' },
+            { value: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)' },
+            { value: 'gemini-4-argon-low', label: 'Gemini 4 Argon (Low)' }
         ]
 
         expect(getNextModelForFlavor('agy', null, live)).toBe('gemini-3.8-flash-high')
-        expect(getNextModelForFlavor('agy', 'gemini-3.8-flash-high', live)).toBe('gemini-3.8-flash-low')
-        expect(getNextModelForFlavor('agy', 'gemini-3.8-flash-low', live)).toBe('gemini-3.8-flash-high')
+        expect(getNextModelForFlavor('agy', 'gemini-3.8-flash-low', live)).toBe('gemini-4-argon-low')
+        expect(getNextModelForFlavor('agy', 'gemini-4-argon-high', live)).toBe('gemini-3.8-flash-high')
     })
 
     it('cycles Gemini models', () => {

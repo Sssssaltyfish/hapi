@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatBlock, ToolCallBlock } from '@/chat/types'
-import { buildVisibleChatBlocks, getToolGroupActionKind, isEligibleForToolGrouping, isToolGroupBlock } from '@/chat/toolGroups'
+import { buildVisibleChatBlocks, getToolGroupActionKind, getToolGroupEntries, getToolGroupEntryAnchor, isEligibleForToolGrouping, isToolGroupBlock } from '@/chat/toolGroups'
 
 function makeToolBlock(
     id: string,
@@ -211,6 +211,54 @@ describe('isEligibleForToolGrouping', () => {
 })
 
 describe('Codex activity headings', () => {
+    it('folds Native summaries with one another and with tools without crossing text, interactive calls or turns', () => {
+        const meta = { nativeCodexRecord: true, codexTurnId: 'turn' }
+        const reasoning = (id: string, codexTurnId = 'turn'): ChatBlock => ({
+            kind: 'agent-reasoning', id, localId: null, createdAt: 1, text: id, meta: { ...meta, codexTurnId },
+        })
+        const visible = buildVisibleChatBlocks([
+            reasoning('reason-a'), reasoning('reason-b'), makeTextBlock('commentary'),
+            reasoning('reason-c'), makeToolBlock('wait', 'wait_agent', {}, { meta }),
+            makeToolBlock('question', 'request_user_input', {}, { meta }),
+            reasoning('lone'), reasoning('next-turn', 'different-turn'),
+        ], { hasMoreMessages: false })
+
+        expect(visible.map(block => isToolGroupBlock(block) ? getToolGroupEntries(block).map(getToolGroupEntryAnchor) : block.id)).toEqual([
+            ['agent-reasoning:reason-a', 'agent-reasoning:reason-b'],
+            'commentary',
+            ['agent-reasoning:reason-c', 'tool:wait'],
+            'question',
+            'lone',
+            'next-turn',
+        ])
+        expect(visible[0]).toMatchObject({ kind: 'tool-group', summary: { totalTools: 0 } })
+        expect(visible[2]).toMatchObject({ kind: 'tool-group', summary: { totalTools: 1 } })
+    })
+
+    it('keeps Native agent notices in exploration order and preserves the next tool family', () => {
+        const meta = { codexTurnId: 'native-turn', nativeCodexRecord: true }
+        const activity = (id: string): ChatBlock => ({
+            kind: 'agent-event', id, createdAt: 1, meta,
+            event: { type: 'agent-activity', sourceItemId: id, agentId: 'child', summary: '/root/child', activityKind: 'interacted' },
+        })
+        const command = (id: string) => makeToolBlock(id, 'CodexBash', {
+            command: 'cat README.md',
+            command_actions: [{ type: 'read', command: 'cat README.md', name: 'README.md', path: '/repo/README.md' }],
+        }, { meta })
+        const visible = buildVisibleChatBlocks([
+            activity('before'), command('read-1'), activity('between'), command('read-2'),
+            makeToolBlock('wait', 'wait_agent', {}, { meta }),
+        ], { hasMoreMessages: false })
+
+        expect(visible).toMatchObject([
+            { kind: 'tool-group', presentationMode: 'codex-exploration', summary: { totalTools: 2 } },
+            { kind: 'tool-call', id: 'wait' },
+        ])
+        expect(isToolGroupBlock(visible[0]) && getToolGroupEntries(visible[0]).map(entry => entry.id)).toEqual([
+            'before', 'read-1', 'between', 'read-2',
+        ])
+    })
+
     it('associates only an immediately preceding reasoning heading', () => {
         const reasoning = makeToolBlock('reasoning-1', 'CodexReasoning', { title: 'Inspecting authentication' })
         const visible = buildVisibleChatBlocks([
@@ -305,8 +353,8 @@ describe('buildVisibleChatBlocks', () => {
         expect(visible[0].tools.map((tool) => tool.id)).toEqual(['codex-read', 'codex-search'])
     })
 
-    it('opens exploration groups when the collapse preference is disabled', () => {
-        const visible = buildVisibleChatBlocks([
+    it.each(['default', 'codex-exploration'] as const)('shares the collapse preference with %s groups and keeps pending approval separate', (family) => {
+        const exploration = [
             makeToolBlock('codex-read', 'CodexBash', {
                 command: 'cat package.json',
                 command_actions: [{ type: 'read', command: 'cat package.json', name: 'package.json', path: '/repo/package.json' }]
@@ -315,9 +363,18 @@ describe('buildVisibleChatBlocks', () => {
                 command: 'rg nativeTitle web/src',
                 command_actions: [{ type: 'search', command: 'rg nativeTitle web/src', query: 'nativeTitle' }]
             })
-        ], { hasMoreMessages: false, groupingMode: 'classified', codexExplorationCollapsed: false })
-
-        expect(isToolGroupBlock(visible[0]) && visible[0].defaultOpen).toBe(true)
+        ]
+        const ordinary = [makeToolBlock('read', 'Read', { path: '/repo/file.ts' }), makeToolBlock('bash', 'Bash', { command: 'bun test' })]
+        const pending = makeToolBlock('approval', 'Bash', { command: 'needs approval' })
+        pending.tool.state = 'pending'
+        pending.tool.permission = { id: 'approval-request', status: 'pending' }
+        for (const collapsed of [true, false]) {
+            const visible = buildVisibleChatBlocks([...(family === 'default' ? ordinary : exploration), pending], { hasMoreMessages: false, toolGroupsCollapsed: collapsed })
+            expect(visible).toHaveLength(2)
+            expect(isToolGroupBlock(visible[0]) && visible[0].presentationMode).toBe(family)
+            expect(isToolGroupBlock(visible[0]) && visible[0].defaultOpen).toBe(!collapsed)
+            expect(visible[1]).toBe(pending)
+        }
     })
 
     it('keeps structured general Codex commands separate from exploration groups', () => {

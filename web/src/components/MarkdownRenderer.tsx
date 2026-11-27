@@ -20,12 +20,16 @@ import {
 import { SyntaxHighlighter } from '@/components/assistant-ui/shiki-highlighter'
 import type { CodeHeaderProps, SyntaxHighlighterProps } from '@assistant-ui/react-markdown'
 import { cn } from '@/lib/utils'
+import { DirectiveChip } from '@/components/AssistantChat/messages/DirectiveChip'
+import { remarkNativeSkillLinks } from '@/lib/remark-native-skill-links'
 
 interface MarkdownRendererProps {
     content: string
     components?: MarkdownTextPrimitiveProps['components']
     className?: string
     preserveSingleLineBreaks?: boolean
+    defer?: MarkdownTextPrimitiveProps['defer']
+    nativeSkillLinks?: boolean
     /** Render outside assistant-ui thread context (file pane, fixtures). */
     standalone?: boolean
     /** Standalone only: session file the content came from, for relative links/images. */
@@ -33,6 +37,10 @@ interface MarkdownRendererProps {
     filePath?: string
     workspacePath?: string | null
     fileSearch?: MarkdownFileSearch
+}
+
+const nativeSkillComponents = {
+    'hapi-native-skill': ({ title }: { title?: string }) => title ? <DirectiveChip value={title} /> : null,
 }
 
 function StandaloneCode(props: ComponentPropsWithoutRef<'code'>) {
@@ -115,15 +123,22 @@ function StandaloneMarkdownContent(props: MarkdownRendererProps) {
 }
 
 function MarkdownContent(props: MarkdownRendererProps) {
-    const mergedComponents = props.components
-        ? { ...defaultComponents, ...props.components }
+    const mergedComponents = props.components || props.nativeSkillLinks
+        ? { ...defaultComponents,
+            ...(props.nativeSkillLinks ? nativeSkillComponents : {}),
+            ...props.components,
+        }
         : defaultComponents
+    const basePlugins = props.preserveSingleLineBreaks ? MARKDOWN_PLUGINS_WITH_BREAKS : MARKDOWN_PLUGINS
+    const remarkPlugins = useMemo(() => props.nativeSkillLinks ? [...basePlugins, remarkNativeSkillLinks] : basePlugins,
+        [basePlugins, props.nativeSkillLinks])
 
     return (
         <UriConfirmProvider>
             <TextMessagePartProvider text={props.content}>
                 <MarkdownTextPrimitive
-                    remarkPlugins={props.preserveSingleLineBreaks ? MARKDOWN_PLUGINS_WITH_BREAKS : MARKDOWN_PLUGINS}
+                    defer={props.defer}
+                    remarkPlugins={remarkPlugins}
                     rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
                     components={mergedComponents}
                     componentsByLanguage={MARKDOWN_COMPONENTS_BY_LANGUAGE}

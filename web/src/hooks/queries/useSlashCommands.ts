@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useMemo } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { SlashCommand } from '@/types/api'
@@ -31,11 +31,13 @@ export function useSlashCommands(
     isLoading: boolean
     error: string | null
     getSuggestions: (query: string) => Promise<Suggestion[]>
+    refreshCommands: () => SlashCommand[] | null | Promise<SlashCommand[] | null>
 } {
     const resolvedSessionId = sessionId ?? 'unknown'
+    const client = useQueryClient()
 
     // Fetch user-defined commands from the CLI (requires active session)
-    const query = useQuery({
+    const commandQueryOptions = {
         queryKey: queryKeys.slashCommands(resolvedSessionId),
         queryFn: async () => {
             if (!api || !sessionId) {
@@ -43,14 +45,17 @@ export function useSlashCommands(
             }
             return await api.getSlashCommands(sessionId)
         },
-        enabled: Boolean(api && sessionId),
         // Same reasoning as useSkills: the command list is near-static, so it
         // is refetched when the user opens the menu with "/" rather than on a
         // 30s timer that runs for as long as the session is open.
         staleTime: 5 * 60_000,
+        retry: false, // Don't retry RPC failures
+    }
+    const query = useQuery({
+        ...commandQueryOptions,
+        enabled: Boolean(api && sessionId),
         refetchOnWindowFocus: true,
         gcTime: 30 * 60 * 1000,
-        retry: false, // Don't retry RPC failures
     })
 
     // Merge local built-ins with commands discovered by the active CLI.
@@ -81,16 +86,16 @@ export function useSlashCommands(
             ? queryText.slice(1).toLowerCase()
             : queryText.toLowerCase()
 
-        if (!searchTerm) {
-            return commands.map(cmd => ({
-                key: `/${cmd.name}`,
-                text: `/${cmd.name}`,
-                label: `/${cmd.name}`,
-                description: cmd.description ?? (cmd.source === 'builtin' ? undefined : 'Custom command'),
-                content: cmd.content,
-                source: cmd.source
-            }))
-        }
+        const suggestion = (cmd: SlashCommand): Suggestion => ({
+            key: `/${cmd.name}`,
+            text: `/${cmd.name}`,
+            label: `/${cmd.name}`,
+            description: cmd.description ?? (cmd.source === 'builtin' ? undefined : 'Custom command'),
+            content: cmd.content,
+            source: cmd.source,
+            submitOnSelect: agentType === 'codex' && cmd.source === 'builtin' && (cmd.name === 'plan' || cmd.name === 'goal')
+        })
+        if (!searchTerm) return commands.map(suggestion)
 
         const maxDistance = Math.max(2, Math.floor(searchTerm.length / 2))
         return commands
@@ -108,18 +113,25 @@ export function useSlashCommands(
             })
             .filter(item => item.score < Infinity)
             .sort((a, b) => a.score - b.score)
-            .map(({ cmd }) => ({
-                key: `/${cmd.name}`,
-                text: `/${cmd.name}`,
-                label: `/${cmd.name}`,
-                description: cmd.description ?? (cmd.source === 'builtin' ? undefined : 'Custom command'),
-                content: cmd.content,
-                source: cmd.source
-            }))
-    }, [commands, query.refetch])
+            .map(({ cmd }) => suggestion(cmd))
+    }, [agentType, commands, query.refetch])
 
     return {
         commands,
+        refreshCommands: () => {
+            const cached = client.getQueryState<{ success: boolean; commands?: SlashCommand[] }>(commandQueryOptions.queryKey)
+            if (cached?.data?.success && cached.data.commands && !cached.isInvalidated
+                && Date.now() - cached.dataUpdatedAt < commandQueryOptions.staleTime) {
+                return mergeSlashCommands([...getBuiltinSlashCommands(agentType), ...cached.data.commands])
+            }
+            return (async () => { try {
+                // Read freshness from the cache itself: observer notifications
+                // can lag behind a synchronous catalog invalidation.
+                const result = await client.fetchQuery(commandQueryOptions)
+                if (!result.success || !result.commands) return null
+                return mergeSlashCommands([...getBuiltinSlashCommands(agentType), ...result.commands])
+            } catch { return null } })()
+        },
         isLoading: query.isLoading,
         error: query.error instanceof Error ? query.error.message : query.error ? 'Failed to load commands' : null,
         getSuggestions,

@@ -79,7 +79,11 @@ describe('fork preview fed by the hub while the dialog stays open', () => {
     })
 
     function shell(forkPreview: ReturnType<typeof vi.fn>, fork: ReturnType<typeof vi.fn>, session: Session, messages: DecryptedMessage[], rewind?: ReturnType<typeof vi.fn>): ReactNode {
+        // The virtual thread measures the viewport before mounting rows.
+        vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(800)
+        vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(800)
         const api = {
+            getConversationCacheScope: () => ({ key: 'fork-test' }),
             forkConversation: fork,
             rewindConversation: rewind ?? fork,
             forkPreview,

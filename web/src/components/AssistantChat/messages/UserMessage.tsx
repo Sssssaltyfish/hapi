@@ -10,6 +10,7 @@ import { getConversationMessageAnchorId } from '@/chat/outline'
 import { MessageActions, isConversationHistoryBlocked } from '@/components/AssistantChat/messages/MessageActions'
 import { useTranslation } from '@/lib/use-translation'
 import { MessageTimestamp } from '@/components/AssistantChat/messages/MessageTimestamp'
+import { codexInputDisplayText } from '@/lib/codexInputContext'
 
 export function HappyUserMessage() {
     const ctx = useHappyChatContext()
@@ -137,6 +138,7 @@ export function HappyUserMessage() {
                 id={elementId}
                 data-hapi-message-role="user"
                 data-hapi-source-message-ids={sourceMessageIds?.join(' ') || undefined}
+                data-hapi-scroll-anchor={messageId}
                 className="happy-message scroll-mt-4 px-1 min-w-0 max-w-full overflow-x-hidden"
             >
                 <div className="ml-auto w-full max-w-[92%]">
@@ -164,21 +166,22 @@ export function HappyUserMessage() {
             id={elementId}
             data-hapi-message-role="user"
             data-hapi-source-message-ids={sourceMessageIds?.join(' ') || undefined}
+            data-hapi-scroll-anchor={messageId}
             className="happy-message flex flex-col items-end scroll-mt-4"
         >
             <div className={getUserBubbleClassName(status)}>
                 <div className="flex items-start gap-2">
                     <div className="min-w-0 flex-1">
-                        {hasText ? <UserBubbleContent text={visibleText} /> : null}
+                        {hasText ? <UserBubbleContent text={visibleText} nativeSkillLinks={Boolean(ctx.metadata?.nativeCodex)} /> : null}
                         {importedReference ? <details className="mt-2 text-xs">
                             <summary className="cursor-pointer">{t('branch.importedReference')}</summary>
                             <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words">{importedReference}</pre>
                         </details> : null}
                         {hasAttachments ? <MessageAttachments attachments={attachments} /> : null}
                     </div>
-                    {showStatus && (
+                    {showStatus && status !== 'sending' && (
                         <div className="happy-message-actions-first-line flex shrink-0 items-center gap-1">
-                            {showStatus ? <MessageStatusIndicator status={status} onRetry={onRetry} /> : null}
+                            <MessageStatusIndicator status={status} onRetry={onRetry} />
                         </div>
                     )}
                 </div>
@@ -217,9 +220,10 @@ export function HappyUserMessage() {
                     </span>
                 ) : null}
             </div>
+            {status === 'sending' && <MessageStatusIndicator status={status} />}
             <MessageActions
                 align="end"
-                copyText={hasText ? (isTranslated ? visibleText : text) : undefined}
+                copyText={hasText ? codexInputDisplayText(isTranslated ? visibleText : text) : undefined}
                 messageElementId={elementId}
                 onBranch={!historyLocked && ctx.onBranchConversation && !isTranscriptEcho && (localId || sourceMessageId) && invokedAt != null
                     ? () => localId ? ctx.onBranchConversation?.(localId) : ctx.onBranchConversation?.(undefined, sourceMessageId) : undefined}

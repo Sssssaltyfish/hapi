@@ -7,6 +7,13 @@ import { buildVisibleChatBlocks, isEligibleForToolGrouping } from '@/chat/toolGr
 import type { NormalizedMessage } from '@/chat/types'
 import type { DecryptedMessage, MessageStatus, MessagesResponse } from '@/types/api'
 import { isQueuedForInvocation, mergeMessages } from '@/lib/messages'
+import { buildConversationOutline, type ConversationHistoryPage } from '@/chat/outline'
+import { getTimelineBlockSourceIds } from '@/lib/assistant-runtime'
+import { clearConversationReadingPosition, getConversationReadingPosition } from '@/lib/conversation-reading-position'
+import { HISTORY_PREFETCH_MAX_PAGES, HistoryPageCache, type HistoryDirection } from '@/lib/history-page-cache'
+import type { TimelineHistoryLocator } from '@/lib/stable-chat-timeline'
+import type { ContextUsage } from '@/lib/contextUsage'
+import { mergeSessionContextUsage, type SessionContextSnapshot } from '@/lib/sessionContextUsage'
 
 export type MessageViewMode = 'tail' | 'history'
 
@@ -39,6 +46,7 @@ export type NewerLoadOutcome =
 export type MessageWindowState = {
     readThroughRevision?: number
     sessionId: string
+    contextUsage?: ContextUsage | null
     messages: DecryptedMessage[]
     hasMore: boolean
     oldestSeq: number | null
@@ -95,6 +103,7 @@ type MessagePosition = {
 }
 
 type InternalState = MessageWindowState & {
+    contextSnapshot?: SessionContextSnapshot | null
     oldestPositionAt: number | null
     oldestPositionSeq: number | null
     newestPositionAt: number | null
@@ -141,6 +150,55 @@ const listeners = new Map<string, Set<() => void>>()
 const tailSyncControllers = new Map<string, TailSyncController>()
 const messageWindowTargetLocks = new Set<string>()
 const appliedRewindLocalIds = new Map<string, Set<string>>()
+// Shared across inactive sessions as well: transport pages cannot accumulate
+// another unbounded transcript alongside the existing visible-window store.
+const historyPages = new HistoryPageCache<MessagesResponse>({ items: 2400, bytes: 12 * 1024 * 1024 })
+const apiCacheIds = new WeakMap<ApiClient, number>()
+const historyPageTailVersions = new WeakMap<MessagesResponse, number>()
+let nextApiCacheId = 0
+
+function readHistoryPage(api: ApiClient, sessionId: string, direction: HistoryDirection, position: MessagePosition, epoch: number | null): Promise<MessagesResponse> {
+    let client = apiCacheIds.get(api)
+    if (client === undefined) { client = ++nextApiCacheId; apiCacheIds.set(api, client) }
+    const key = JSON.stringify([client, api.getConversationCacheScope?.().key, sessionId, epoch, direction, position.at, position.seq, PAGE_SIZE])
+    const tailRevision = getState(sessionId).tailRevision
+    return historyPages.read(key, signal => api.getMessages(sessionId, direction === 'older'
+        ? { beforeAt: position.at, beforeSeq: position.seq, limit: PAGE_SIZE }
+        : { afterAt: position.at, afterSeq: position.seq, epoch, limit: PAGE_SIZE }, signal).then(response => {
+            historyPageTailVersions.set(response, tailRevision)
+            return response
+        }),
+    response => response.messages.length,
+    response => {
+        const next = direction === 'older'
+            ? pagePosition(response.page.nextBeforeAt, response.page.nextBeforeSeq)
+            : pagePosition(response.page.nextAfterAt, response.page.nextAfterSeq)
+        const advances = next !== null && (direction === 'older' ? comparePosition(next, position) < 0 : comparePosition(next, position) > 0)
+        return !response.page.reset && (epoch === null || response.page.epoch === epoch)
+            && !response.messages.some(isQueuedForInvocation) && (!response.page.hasMore || advances)
+    },
+    response => direction === 'older' || response.page.hasMore || historyPageTailVersions.get(response) === getState(sessionId).tailRevision,
+    sessionId)
+}
+
+/** Fetch neighboring transport pages without publishing a message-window change. */
+export async function prefetchMessageHistory(api: ApiClient, sessionId: string, direction: HistoryDirection, pages = 1): Promise<void> {
+    const initial = getState(sessionId)
+    if (initial.isSyncingTail || (direction === 'older' ? !initial.hasMore : !hasNewerMessagesOutsideWindow(sessionId))) return
+    let position = direction === 'older' ? pagePosition(initial.oldestPositionAt, initial.oldestPositionSeq) : getNewestCursor(initial)
+    try {
+        for (let count = 0; position && count < Math.min(HISTORY_PREFETCH_MAX_PAGES, pages); count++) {
+            const response = await readHistoryPage(api, sessionId, direction, position, initial.epoch)
+            const current = states.get(sessionId)
+            if (!current || current.epoch !== initial.epoch || current.syncGeneration !== initial.syncGeneration || response.page.epoch !== initial.epoch || response.page.reset || !response.page.hasMore) break
+            const next = direction === 'older'
+                ? pagePosition(response.page.nextBeforeAt, response.page.nextBeforeSeq)
+                : pagePosition(response.page.nextAfterAt, response.page.nextAfterSeq)
+            if (!next || comparePosition(next, position) === 0) break
+            position = next
+        }
+    } catch { /* A speculative read does not own visible loading or warnings. */ }
+}
 
 export const MAX_RETAINED_INACTIVE_WINDOWS = 12
 const NOTIFY_THROTTLE_MS = 150
@@ -397,6 +455,7 @@ function evictExcessInactiveWindows(protectedSessionId?: string): void {
             state.syncGeneration + 1,
             state.olderGeneration + 1
         )
+        historyPages.clear(candidateId)
         states.delete(candidateId)
         tailSyncControllers.delete(candidateId)
         appliedRewindLocalIds.delete(candidateId)
@@ -435,6 +494,8 @@ function schedulePersist(sessionId: string): void {
 function createState(sessionId: string): InternalState {
     return {
         sessionId,
+        contextUsage: null,
+        contextSnapshot: null,
         messages: [],
         hasMore: false,
         oldestSeq: null,
@@ -641,14 +702,23 @@ function buildState(
         | 'olderGeneration'
         | 'historyVersion'
         | 'tailRevision'
+        | 'contextSnapshot'
     >>
 ): InternalState {
     const messages = updates.messages ?? previous.messages
     const bounds = deriveSeqBounds(messages)
+    const reset = previous.epoch !== null && updates.epoch !== undefined && updates.epoch !== previous.epoch
+    let contextSnapshot = reset ? null : previous.contextSnapshot ?? null
+    if (updates.contextSnapshot !== undefined) contextSnapshot = updates.contextSnapshot
+    else if (messages !== previous.messages && (updates.viewMode ?? previous.viewMode) === 'tail') {
+        contextSnapshot = mergeSessionContextUsage(contextSnapshot, messages)
+    }
     return {
         ...previous,
         ...updates,
         messages,
+        contextSnapshot,
+        contextUsage: contextSnapshot?.usage ?? null,
         oldestSeq: bounds.oldestSeq,
         newestSeq: bounds.newestSeq,
         messagesVersion: messages === previous.messages
@@ -873,7 +943,12 @@ function mergeIntoWindow(
                 && comparePosition(clamped, head) < 0
         })
     }
-    const newest = derivePosition(kept, 'newest')
+    const previousBoundary = getNewestCursor(previous)
+    const newest = derivePosition(kept.filter(message => {
+        if (isQueuedForInvocation(message)) return false
+        const position = messagePosition(message)
+        return !previousBoundary || !position || comparePosition(position, previousBoundary) <= 0
+    }), 'newest')
     next = buildState(next, {
         requiresLatestReset: true,
         newestPositionAt: newest?.at ?? null,
@@ -1404,6 +1479,10 @@ export function activateMessageWindow(sessionId: string): void {
     if (messageWindowTargetLocks.has(sessionId)) {
         return
     }
+    // A file preview remounts the conversation. Preserve the bounded history
+    // window while its saved anchor is being read instead of replacing it.
+    if (getState(sessionId).viewMode === 'history'
+        && getConversationReadingPosition(sessionId)?.atBottom === false) return
     let requestedLatest = false
     updateState(sessionId, (previous) => {
         const { kept } = trimPreservingQueued(previous.messages, VISIBLE_WINDOW_SIZE, 'append')
@@ -1448,6 +1527,106 @@ export function activateMessageWindow(sessionId: string): void {
         if (controller?.running) {
             controller.trailingRequested = true
         }
+    }
+}
+
+/** Rehydrate a known virtual row without discarding its logical scroll extent. */
+export async function hydrateMessageWindow(
+    api: ApiClient,
+    sessionId: string,
+    locator: Extract<TimelineHistoryLocator, { kind: 'runner' }>,
+    isCurrent: () => boolean = () => true
+): Promise<boolean> {
+    if (!isCurrent() || locator.beforeSeq === null) return false
+    const initial = getState(sessionId)
+    if (initial.isLoadingMore || initial.isSyncingTail) return false
+    if (locator.epoch !== undefined && initial.epoch !== locator.epoch) return false
+    const generation = initial.olderGeneration + 1
+    updateState(sessionId, previous => buildState(previous, {
+        olderGeneration: generation,
+        syncGeneration: previous.syncGeneration + 1,
+        isLoadingMore: true,
+    }), true)
+    try {
+        const [older, newer] = await Promise.all([
+            readHistoryPage(api, sessionId, 'older', { at: locator.beforeAt, seq: locator.beforeSeq }, initial.epoch),
+            readHistoryPage(api, sessionId, 'newer', { at: locator.beforeAt, seq: locator.beforeSeq - 1 }, initial.epoch),
+        ])
+        if (!isCurrent() || getState(sessionId).olderGeneration !== generation) return false
+        if (older.page.reset || newer.page.reset || older.page.epoch !== initial.epoch || newer.page.epoch !== initial.epoch) return false
+        const messages = mergeMessages(older.messages, newer.messages)
+        if (!messages.some(message => message.id === locator.targetMessageId)) return false
+        const newest = derivePosition(messages.filter(message => !isQueuedForInvocation(message)), 'newest')
+        updateState(sessionId, previous => buildState(previous, {
+            messages: mergeMessages(messages, previous.messages.filter(isQueuedForInvocation)),
+            contextNewestAt: null,
+            contextNewestSeq: null,
+            hasMoreNewer: false,
+            viewMode: 'history',
+            hasMore: older.page.hasMore,
+            oldestPositionAt: older.page.nextBeforeAt,
+            oldestPositionSeq: older.page.nextBeforeSeq,
+            newestPositionAt: newest?.at ?? null,
+            newestPositionSeq: newest?.seq ?? null,
+            requiresLatestReset: true,
+            preferLatestOnActivation: false,
+            historyVersion: previous.historyVersion + 1,
+            warning: null,
+        }), true)
+        return true
+    } finally {
+        updateState(sessionId, previous => previous.olderGeneration === generation
+            ? buildState(previous, { isLoadingMore: false }) : previous, true)
+    }
+}
+
+export async function seekMessageWindow(
+    api: ApiClient,
+    sessionId: string,
+    locator: Extract<ConversationHistoryPage, { kind: 'runner' }>,
+    targetMessageId: string,
+    isCurrent: () => boolean = () => true
+): Promise<boolean> {
+    if (!isCurrent()) return false
+    historyPages.clear(sessionId)
+    const initial = getState(sessionId)
+    const generation = initial.olderGeneration + 1
+    updateState(sessionId, previous => buildState(previous, {
+        olderGeneration: generation,
+        syncGeneration: previous.syncGeneration + 1,
+        isLoadingMore: true,
+        isSyncingTail: false,
+    }), true)
+    try {
+        const response = await api.getMessages(sessionId, { beforeAt: locator.beforeAt, beforeSeq: locator.beforeSeq, limit: PAGE_SIZE })
+        if (!isCurrent() || getState(sessionId).olderGeneration !== generation) return false
+        if (locator.epoch !== null && response.page.epoch !== locator.epoch) return false
+        const normalized = response.messages.map(normalizeDecryptedMessage).filter((message): message is NormalizedMessage => message !== null)
+        if (!reduceChatBlocks(normalized, null).blocks.some(block => getTimelineBlockSourceIds(block).includes(targetMessageId))) return false
+        const newest = derivePosition(response.messages.filter(message => !isQueuedForInvocation(message)), 'newest')
+        updateState(sessionId, previous => buildState(previous, {
+            messages: mergeMessages(response.messages, previous.messages.filter(isQueuedForInvocation)),
+            contextNewestAt: null,
+            contextNewestSeq: null,
+            hasMoreNewer: false,
+            viewMode: 'history',
+            hasMore: response.page.hasMore,
+            epoch: response.page.epoch,
+            oldestPositionAt: response.page.nextBeforeAt,
+            oldestPositionSeq: response.page.nextBeforeSeq,
+            newestPositionAt: newest?.at ?? null,
+            newestPositionSeq: newest?.seq ?? null,
+            // Returning to latest must fetch an authoritative tail after a seek.
+            requiresLatestReset: true,
+            preferLatestOnActivation: false,
+            historyVersion: previous.historyVersion + 1,
+            warning: null,
+        }), true)
+        return true
+    } finally {
+        updateState(sessionId, previous => previous.olderGeneration === generation
+            ? buildState(previous, { isLoadingMore: false })
+            : previous, true)
     }
 }
 
@@ -1601,11 +1780,7 @@ export async function fetchOlderMessages(
     }))
 
     try {
-        const response = await api.getMessages(sessionId, {
-            beforeAt: before.at,
-            beforeSeq: before.seq,
-            limit: PAGE_SIZE
-        })
+        const response = await readHistoryPage(api, sessionId, 'older', before, initial.epoch)
         if (getState(sessionId).olderGeneration !== generation) {
             return { kind: 'stopped', reason: 'invalidated' }
         }
@@ -1618,6 +1793,10 @@ export async function fetchOlderMessages(
             markMessageWindowForLatestReset(sessionId, current.messages)
             await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
             return { kind: 'stopped', reason: 'epoch-reset' }
+        }
+        const nextBefore = pagePosition(response.page.nextBeforeAt, response.page.nextBeforeSeq)
+        if (response.page.hasMore && (!nextBefore || comparePosition(nextBefore, before) >= 0)) {
+            throw new Error('Older history cursor did not advance')
         }
 
         let historyVersion = 0
@@ -1659,6 +1838,10 @@ export async function fetchOlderMessages(
         if (applyRejected || historyVersion === 0) {
             return { kind: 'stopped', reason: 'invalidated' }
         }
+        const afterApply = getState(sessionId)
+        if (response.page.hasMore && nextBefore && comparePosition(nextBefore, before) < 0)
+            void prefetchMessageHistory(api, sessionId, 'older')
+        if (getNewestCursor(afterApply)?.seq !== getNewestCursor(initial)?.seq) void prefetchMessageHistory(api, sessionId, 'newer')
         return {
             kind: 'applied',
             historyVersion,
@@ -1923,7 +2106,9 @@ export async function fetchNewerMessages(
             const head = responseHead && recordedHead
                 ? (comparePosition(responseHead, recordedHead) > 0 ? responseHead : recordedHead)
                 : responseHead ?? recordedHead
-            const caughtUp = !response.page.hasMore
+            const newerHeadObservedDuringRead = previous.tailRevision !== initial.tailRevision
+                && head !== null && comparePosition(head, contextNewest) > 0
+            const caughtUp = !response.page.hasMore && !newerHeadObservedDuringRead
             return buildState(previous, {
                 messages: kept,
                 isLoadingMore: false,
@@ -1974,10 +2159,78 @@ export function cancelOlderMessageLoad(sessionId: string): void {
     }, true)
 }
 
+/** Read forward from this bounded window, without replacing it with latest. */
+export async function fetchNewerHistoryPage(
+    api: ApiClient,
+    sessionId: string,
+    options: { onBeforeApply?: (historyVersion: number) => boolean } = {}
+): Promise<OlderLoadOutcome> {
+    const initial = getState(sessionId)
+    if (initial.isSyncingTail || initial.isLoadingMore) return { kind: 'stopped', reason: 'busy' }
+    if (!hasNewerMessagesOutsideWindow(sessionId)) return { kind: 'stopped', reason: 'exhausted' }
+    const after = getNewestCursor(initial) ?? derivePosition(initial.messages.filter(message => !isQueuedForInvocation(message)), 'newest')
+    if (!after) return { kind: 'stopped', reason: 'unavailable' }
+    const generation = initial.olderGeneration + 1
+    updateState(sessionId, previous => buildState(previous, { olderGeneration: generation, isLoadingMore: true, warning: null }))
+    try {
+        const response = await readHistoryPage(api, sessionId, 'newer', after, initial.epoch)
+        if (getState(sessionId).olderGeneration !== generation) return { kind: 'stopped', reason: 'invalidated' }
+        if (response.page.reset || (initial.epoch !== null && response.page.epoch !== initial.epoch)) {
+            invalidateMessageWindow(sessionId)
+            await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
+            return { kind: 'stopped', reason: 'epoch-reset' }
+        }
+        const nextAfter = pagePosition(response.page.nextAfterAt, response.page.nextAfterSeq)
+        if (response.page.hasMore && (!nextAfter || comparePosition(nextAfter, after) <= 0)) {
+            throw new Error('Newer history cursor did not advance')
+        }
+        let historyVersion = 0
+        let addedRenderableCount = 0
+        let hasMore = response.page.hasMore
+        updateState(sessionId, previous => {
+            if (previous.olderGeneration !== generation) return previous
+            const nextVersion = previous.historyVersion + 1
+            if (options.onBeforeApply && !options.onBeforeApply(nextVersion)) return buildState(previous, { isLoadingMore: false })
+            addedRenderableCount = countNewRenderableMessages(previous, response.messages)
+            const merged = mergeIntoWindow(previous, response.messages, { mode: 'append', regularLimit: OLDER_LOAD_WINDOW_SIZE })
+            const newest = pagePosition(response.page.nextAfterAt, response.page.nextAfterSeq) ?? after
+            // A speculative end response may have started before an SSE tail
+            // update. It can extend this window, but cannot exhaust that newer
+            // observed tail; the next gesture can read it without a retry loop.
+            hasMore = response.page.hasMore || historyPageTailVersions.get(response) !== previous.tailRevision
+            historyVersion = nextVersion
+            return buildState(merged, {
+                viewMode: 'history',
+                requiresLatestReset: hasMore,
+                newestPositionAt: newest?.at ?? previous.newestPositionAt,
+                newestPositionSeq: newest?.seq ?? previous.newestPositionSeq,
+                epoch: response.page.epoch,
+                isLoadingMore: false,
+                historyVersion,
+                warning: null,
+            })
+        }, true)
+        if (historyVersion) {
+            if (hasMore && nextAfter && comparePosition(nextAfter, after) > 0)
+                void prefetchMessageHistory(api, sessionId, 'newer')
+            if (getState(sessionId).oldestPositionSeq !== initial.oldestPositionSeq)
+                void prefetchMessageHistory(api, sessionId, 'older')
+        }
+        return historyVersion
+            ? { kind: 'applied', historyVersion, hasMore, addedRenderableCount }
+            : { kind: 'stopped', reason: 'invalidated' }
+    } catch (error) {
+        const failure = error instanceof Error ? error : new Error('Failed to load newer messages')
+        updateState(sessionId, previous => previous.olderGeneration === generation ? buildState(previous, { isLoadingMore: false, warning: failure.message }) : previous)
+        return { kind: 'failed', error: failure }
+    }
+}
+
 export function setMessageViewMode(sessionId: string, mode: MessageViewMode): void {
     if (mode === 'tail') {
         messageWindowTargetLocks.delete(sessionId)
     }
+    if (mode === 'tail' && getState(sessionId).viewMode !== 'tail') historyPages.clear(sessionId)
     updateState(sessionId, (previous) => {
         if (previous.viewMode === mode) {
             return previous
@@ -1992,6 +2245,35 @@ export function setMessageViewMode(sessionId: string, mode: MessageViewMode): vo
 export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMessage[]): void {
     if (incoming.length === 0) return
     updateState(sessionId, (previous) => {
+        previous = buildState(previous, { contextSnapshot: mergeSessionContextUsage(previous.contextSnapshot ?? null, incoming) })
+        if (previous.viewMode === 'history' && previous.requiresLatestReset) {
+            // A detached history window has a continuous forward boundary.
+            // A fresh SSE tail row is beyond that range and must not create a
+            // gap or move the cursor past records that have not been read yet.
+            const boundary = readPosition(previous.contextNewestAt, previous.contextNewestSeq) ?? getNewestCursor(previous)
+            const existing = new Set(previous.messages.map(message => message.id))
+            const moved = new Set(incoming.filter(message => {
+                const position = messagePosition(message)
+                return !isQueuedForInvocation(message) && position && boundary && comparePosition(position, boundary) > 0
+            }).map(message => message.id))
+            const retained = previous.messages.filter(message => !moved.has(message.id))
+            const base = retained.length === previous.messages.length ? previous : buildState(previous, { messages: retained })
+            const updates = incoming.filter(message => isQueuedForInvocation(message) || (existing.has(message.id) && !moved.has(message.id)))
+            const next = updates.length > 0
+                ? mergeIntoWindow(base, updates, { advanceTailRevision: true })
+                : buildState(base, { tailRevision: base.tailRevision + 1 })
+            if (previous.contextNewestAt === null || !boundary) return next
+            // Keep the head observed over SSE separate from the contiguous search
+            // page. A reader already caught up can now page to newly arrived rows.
+            const incomingHead = derivePosition(incoming.filter(message => !isQueuedForInvocation(message)), 'newest')
+            const head = getNewestCursor(previous)
+            if (!incomingHead || (head && comparePosition(incomingHead, head) <= 0)) return next
+            return buildState(next, {
+                newestPositionAt: incomingHead.at,
+                newestPositionSeq: incomingHead.seq,
+                hasMoreNewer: comparePosition(incomingHead, boundary) > 0,
+            })
+        }
         let merged = mergeIntoWindow(previous, incoming, {
             advanceTailRevision: true
         })
@@ -2017,6 +2299,13 @@ export function getMessageWindowState(sessionId: string): MessageWindowState {
     return getState(sessionId)
 }
 
+export function hasNewerMessagesOutsideWindow(sessionId: string): boolean {
+    const state = getState(sessionId)
+    // Search context keeps the session head and its contiguous forward cursor separately.
+    // It advances through fetchNewerMessages, never from the snapshot head.
+    return state.viewMode === 'history' && state.requiresLatestReset && state.contextNewestAt === null
+}
+
 export function subscribeMessageWindow(sessionId: string, listener: () => void): () => void {
     touchSessionAccess(sessionId)
     const subscribers = listeners.get(sessionId) ?? new Set()
@@ -2036,6 +2325,8 @@ export function subscribeMessageWindow(sessionId: string, listener: () => void):
 
 export function clearMessageWindow(sessionId: string): void {
     messageWindowTargetLocks.delete(sessionId)
+    historyPages.clear(sessionId)
+    clearConversationReadingPosition(sessionId)
     tailSyncControllers.delete(sessionId)
     const previous = states.get(sessionId)
     if (!previous) {
@@ -2051,6 +2342,7 @@ export function clearMessageWindow(sessionId: string): void {
 }
 
 function markMessageWindowForLatestReset(sessionId: string, messages: DecryptedMessage[]): void {
+    historyPages.clear(sessionId)
     const previous = states.get(sessionId)
     if (!previous) return
 
@@ -2065,6 +2357,7 @@ function markMessageWindowForLatestReset(sessionId: string, messages: DecryptedM
         contextNewestAt: null,
         contextNewestSeq: null,
         hasMoreNewer: false,
+        contextSnapshot: null,
         oldestPositionAt: null,
         oldestPositionSeq: null,
         newestPositionAt: null,
@@ -2126,6 +2419,7 @@ export function seedMessageWindowFromSession(fromSessionId: string, toSessionId:
     const target = getState(toSessionId)
     const seeded = buildState(createState(toSessionId), {
         messages: source.messages.map(message => ({ ...message, contentRevision: undefined })),
+        contextSnapshot: null,
         hasMore: source.hasMore,
         tailRevision: source.tailRevision,
         oldestPositionAt: source.oldestPositionAt,
@@ -2240,10 +2534,12 @@ export function markMessagesRequeued(sessionId: string, localIds: string[]): voi
             if (
                 !message.localId
                 || !idSet.has(message.localId)
-                || (message.deliveryState === undefined && message.queueDismissed !== true)
+                || message.invokedAt != null
             ) {
                 return message
             }
+            // Also replace an already queued row: a requeue receipt is a state
+            // transition that invalidates older in-flight reconciliation reads.
             changed = true
             const {
                 deliveryState: _deliveryState,

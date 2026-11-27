@@ -7,6 +7,8 @@ import { MarkdownText } from '@/components/assistant-ui/markdown-text'
 import { CheckIcon } from '@/components/icons'
 import { useSessionSummaryInChat } from '@/hooks/useSessionSummaryInChat'
 import { useTranslation } from '@/lib/use-translation'
+import { parseScheduledMessage } from '@/lib/scheduledMessage'
+import { ScheduledMessageCard } from './ScheduledMessageCard'
 
 type SummaryStatusPresentation = {
     labelKey: string
@@ -155,6 +157,8 @@ export const NotifySummaryText: TextMessagePartComponent = (props) => {
         && (runStartedWithRunningRef.current || hasTextChangedDuringRunRef.current)
 
     previousTextRef.current = text
+    const scheduled = parseScheduledMessage(text)
+    if (scheduled) return <ScheduledMessageCard message={scheduled} />
 
     // A new send can temporarily mark the previous response running. Preserve
     // its completed presentation until its text changes; a genuinely streaming

@@ -79,7 +79,11 @@ describe('fork preview error display in the chat', () => {
     })
 
     function shell(forkPreview: ReturnType<typeof vi.fn>, fork: ReturnType<typeof vi.fn>, session: Session, messages: DecryptedMessage[]): ReactNode {
+        // The virtual thread measures the viewport before mounting rows.
+        vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(800)
+        vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(800)
         const api = {
+            getConversationCacheScope: () => ({ key: 'fork-test' }),
             forkConversation: fork,
             rewindConversation: fork,
             forkPreview,

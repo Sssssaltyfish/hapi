@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { applyColorTheme, getColorThemePickerValue, getColorThemeStorageKey, getStoredColorTheme, type ColorScheme } from './useColorTheme'
+import { applyColorTheme, composerHintColors, getColorThemePickerValue, getColorThemeStorageKey, getStoredColorTheme, themeButtonTextColor, type ColorScheme } from './useColorTheme'
 
 /**
  * Per-appearance "key color" customization.
@@ -71,7 +71,9 @@ export const THEME_COLOR_KEYS: readonly ThemeColorKey[] = [
     {
         id: 'accent',
         labelKey: 'settings.display.themeColors.key.accent',
-        targets: ['--app-link', '--app-chat-user-chip-fg'],
+        targets: ['--app-link', '--app-chat-user-chip-fg', '--app-button'],
+        derivedTargets: ['--app-button-text'],
+        derive: hex => ({ '--app-button-text': themeButtonTextColor(hex) }),
     },
     {
         id: 'border',
@@ -116,7 +118,7 @@ const DEFAULT_HEX: Record<ThemeScheme, Record<ThemeColorKeyId, string>> = {
     },
 }
 
-type StoredThemeColors = Partial<Record<ThemeScheme, Partial<Record<ThemeColorKeyId, string>>>>
+export type StoredThemeColors = Partial<Record<ThemeScheme, Partial<Record<ThemeColorKeyId, string>>>>
 
 let initialized = false
 
@@ -200,7 +202,7 @@ export function getThemeScheme(): ThemeScheme {
     return 'light'
 }
 
-function getStoredThemeColors(): StoredThemeColors {
+export function getStoredThemeColors(): StoredThemeColors {
     const raw = safeGetItem(STORAGE_KEY)
     if (!raw) return {}
 
@@ -210,6 +212,10 @@ function getStoredThemeColors(): StoredThemeColors {
     } catch {
         return {}
     }
+    return sanitizeThemeColors(parsed)
+}
+
+export function sanitizeThemeColors(parsed: unknown): StoredThemeColors {
     if (typeof parsed !== 'object' || parsed === null) return {}
 
     const result: StoredThemeColors = {}
@@ -264,6 +270,20 @@ export function applyThemeColors(): void {
                 rootStyle.setProperty(cssVar, derived[cssVar]!)
             }
         }
+    }
+
+    const style = window.getComputedStyle(document.documentElement)
+    const read = (name: string) => style.getPropertyValue(name).trim()
+    const hint = read('--app-hint')
+    const surface = read('--app-secondary-bg')
+    const text = read('--app-fg')
+    if ([hint, surface, text].every(isHexColor)) {
+        const colors = composerHintColors(hint, surface, text)
+        rootStyle.setProperty('--app-composer-placeholder', colors.idle)
+        rootStyle.setProperty('--app-composer-placeholder-focused', colors.focused)
+    } else {
+        rootStyle.removeProperty('--app-composer-placeholder')
+        rootStyle.removeProperty('--app-composer-placeholder-focused')
     }
 }
 
@@ -354,12 +374,15 @@ export function useThemeColors(): {
 
     const resetColor = useCallback((id: ThemeColorKeyId) => {
         const activeScheme = getThemeScheme()
-        const all = getStoredThemeColors()
-        const group = all[activeScheme]
-        if (group) {
+        const withoutColor = (colors: StoredThemeColors) => {
+            const all = { ...colors }
+            const group = { ...all[activeScheme] }
             delete group[id]
             if (Object.keys(group).length === 0) delete all[activeScheme]
+            else all[activeScheme] = group
+            return all
         }
+        const all = withoutColor(getStoredThemeColors())
         writeStoredThemeColors(all)
         applyThemeColors()
 
@@ -369,8 +392,12 @@ export function useThemeColors(): {
 
     const resetAll = useCallback(() => {
         const activeScheme = getThemeScheme()
-        const all = getStoredThemeColors()
-        delete all[activeScheme]
+        const withoutScheme = (colors: StoredThemeColors) => {
+            const all = { ...colors }
+            delete all[activeScheme]
+            return all
+        }
+        const all = withoutScheme(getStoredThemeColors())
         writeStoredThemeColors(all)
         applyThemeColors()
 

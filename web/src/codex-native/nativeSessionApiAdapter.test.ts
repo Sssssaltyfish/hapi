@@ -1,0 +1,99 @@
+import { expect, it, vi } from 'vitest'
+import { ApiClient } from '@/api/client'
+import { parseNativeQuestionReply } from '@/lib/nativeQuestionReply'
+import { createNativeSessionApiAdapter } from './nativeSessionApiAdapter'
+import { projectNativeItems } from './projectNativeItems'
+import type { NativeRequest } from './types'
+
+it('sends only the chosen model when its cached effort is stale', async () => {
+    const client = {
+        getCodexNativeModels: vi.fn().mockResolvedValue({ data: [{ id: 'target', defaultReasoningEffort: 'medium',
+            supportedReasoningEfforts: [{ reasoningEffort: 'high' }, { reasoningEffort: 'medium' }] }] }),
+        codexNativeAction: vi.fn().mockResolvedValue({ applied: { model: 'target', effort: 'high' } }),
+    }
+    const applySettings = vi.fn()
+    const adapter = createNativeSessionApiAdapter(client as unknown as ApiClient, {
+        sessionId: 'session', threadId: 'thread', setSettingsError: vi.fn(),
+        getState: () => ({ model: 'old', projectedRequests: {},
+            thread: { requests: [], detail: {}, refreshDetail: vi.fn(), applySettings } }),
+    })
+    await adapter.setModel('session', 'target')
+    expect(client.codexNativeAction).toHaveBeenCalledWith('thread', 'settings', { model: 'target' })
+    expect(applySettings).toHaveBeenCalledWith({ model: 'target', effort: 'high' })
+})
+
+it('checks current pending requests through a previously captured approval handler', async () => {
+    const codexNativeAction = vi.fn().mockResolvedValue({})
+    let requests: NativeRequest[] = []
+    const adapter = createNativeSessionApiAdapter({ codexNativeAction } as unknown as ApiClient, {
+        sessionId: 'session', threadId: 'thread', setSettingsError: vi.fn(),
+        getState: () => ({ model: null, projectedRequests: {},
+            thread: { requests, detail: {}, refreshDetail: vi.fn(), applySettings: vi.fn() } }),
+    })
+    const approve = adapter.approvePermission
+    requests = [{ id: 21, method: 'item/commandExecution/requestApproval', params: {} }]
+    await approve('session', '21')
+    expect(codexNativeAction).toHaveBeenCalledWith('thread', 'requests/21', { result: { decision: 'accept' } })
+    requests = []
+    await expect(approve('session', '21')).resolves.toBeUndefined()
+    expect(codexNativeAction).toHaveBeenCalledTimes(1)
+})
+
+it('dismisses a Native async question with an empty reply and lets the current turn continue', async () => {
+    const questionItem = { item: { id: 'question', type: 'agentMessage', questions: [{ title: 'Continue?', options: ['Yes'] }] } }
+    const projected = projectNativeItems([questionItem], [])
+    const codexNativeAction = vi.fn().mockResolvedValue({})
+    const adapter = createNativeSessionApiAdapter({ codexNativeAction } as unknown as ApiClient, {
+        sessionId: 'session', threadId: 'thread', setSettingsError: vi.fn(),
+        getState: () => ({ model: null, projectedRequests: projected.requests,
+            thread: { requests: [], detail: { activeTurn: { id: 'turn', status: 'inProgress' } }, refreshDetail: vi.fn(), applySettings: vi.fn() } }),
+    })
+
+    expect(projected.requests['native-async:question'].arguments).toMatchObject({ questions: [{ isOther: true }] })
+    await adapter.denyPermission('session', 'native-async:question', { decision: 'abort' })
+    expect(codexNativeAction).toHaveBeenCalledExactlyOnceWith('thread', 'messages', expect.objectContaining({ expectedTurnId: 'turn' }))
+    const text = codexNativeAction.mock.calls[0][2].text
+    expect(parseNativeQuestionReply(text)).toEqual([{
+        questionItemId: JSON.stringify(['request_user_input_async', 'question', 0]), question: 'Continue?', answer: ''
+    }])
+    const afterReply = projectNativeItems([questionItem, { item: { id: 'reply', type: 'userMessage', content: [{ type: 'text', text }] } }], [])
+    expect(afterReply.requests['native-async:question']).toBeUndefined()
+})
+
+it('preserves cache identity and reads the bound native outline through the real client', async () => {
+    const token = `header.${btoa(JSON.stringify({ ns: 'test', uid: 'reader' }))}.signature`
+    const client = new ApiClient(token, { baseUrl: 'https://hub.example' }).withCodexNativeEndpoint('windows')
+    const sessionId = 'native-session'
+    const adapter = createNativeSessionApiAdapter(client, {
+        sessionId, threadId: 'thread',
+        getState: () => ({ model: null, projectedRequests: {},
+            thread: { requests: [], detail: {}, refreshDetail: vi.fn(), applySettings: vi.fn() } }),
+        setSettingsError: vi.fn(),
+    })
+    const originalFetch = globalThis.fetch
+    const page = { items: [], next: null, scanned: 1, epoch: null, reachedHead: false }
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(page), { status: 200 }))
+    globalThis.fetch = fetchMock
+    try {
+        expect(adapter.getConversationCacheScope()).toEqual(client.getConversationCacheScope())
+        expect(adapter.getConversationCacheScope().persistent).toBe(true)
+        await expect(adapter.getConversationOutline(sessionId, { kind: 'native-turns', cursor: 'opaque' }, ['known-user'])).resolves.toEqual(page)
+        const url = new URL(String(fetchMock.mock.calls[0][0]))
+        expect(url.pathname).toBe('/api/codex-native/threads/thread/outline')
+        expect(url.searchParams.get('endpointId')).toBe('windows')
+        expect(url.searchParams.get('cursor')).toBe('opaque')
+        expect(url.searchParams.get('stopIds')).toBe('["known-user"]')
+        await expect(adapter.getConversationOutline(sessionId, {
+            kind: 'runner', beforeAt: null, beforeSeq: null, epoch: null,
+        })).rejects.toThrow('turn-summary continuation')
+        await adapter.getCodexNativeTurnContext('unbound-thread', 'turn-id', 'user-id')
+        const contextUrl = new URL(String(fetchMock.mock.calls[1][0]))
+        expect(contextUrl.pathname).toBe('/api/codex-native/threads/thread/outline-context')
+        expect(contextUrl.searchParams.get('endpointId')).toBe('windows')
+        expect(contextUrl.searchParams.get('turnId')).toBe('turn-id')
+        expect(contextUrl.searchParams.get('itemId')).toBe('user-id')
+        expect(fetchMock).toHaveBeenCalledTimes(2)
+    } finally {
+        globalThis.fetch = originalFetch
+    }
+})

@@ -5,8 +5,10 @@ import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type Mo
 import { getClaudeModelLabel, isObject, safeStringify } from '@hapi/protocol'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { CodeBlock } from '@/components/CodeBlock'
+import { AgentActivityRow } from '@/components/AgentActivityRow'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { DisclosureChevron } from '@/components/ui/disclosure'
 import { PermissionFooter, permissionFooterContent } from '@/components/ToolCard/PermissionFooter'
 import { CodexPlanFooter } from '@/components/ToolCard/CodexPlanFooter'
 import { AskUserQuestionFooter } from '@/components/ToolCard/AskUserQuestionFooter'
@@ -19,8 +21,8 @@ import { getToolResultViewComponent } from '@/components/ToolCard/views/_results
 import { formatTaskChildLabel, TaskStateIcon } from '@/components/ToolCard/helpers'
 import { toolDurationMs } from '@/components/ToolCard/toolDuration'
 import { formatDuration, formatMessageTimestampTitle } from '@/chat/presentation'
-import { getToolGroupActionKind, isTerminalToolBlock } from '@/chat/toolGroups'
-import type { TerminalToolDisplayMode } from '@/hooks/useToolCardDisplayMode'
+import { isTerminalToolBlock } from '@/chat/toolGroups'
+import type { TerminalToolDisplayMode } from '@/hooks/useToolDisplayPreferences'
 import { usePointerFocusRing } from '@/hooks/usePointerFocusRing'
 import { getInputStringAny, truncate } from '@/lib/toolInputUtils'
 import { resolveToolNameAlias } from '@/components/ToolCard/toolNameAliases'
@@ -28,6 +30,8 @@ import { cn } from '@/lib/utils'
 import { useTranslation } from '@/lib/use-translation'
 import { TraceSection } from '@/components/ToolCard/trace'
 import { isSubagentToolName } from '@/chat/subagentTool'
+import { getMinimalToolPreview } from './toolPreview'
+import { getCompactCodexAgentTool } from './codexAgents'
 
 const ELAPSED_INTERVAL_MS = 1000
 // Canonical spellings only; flavor ids resolve through resolveToolNameAlias.
@@ -56,6 +60,7 @@ export function shouldShowInlineToolCardBody(
     terminalToolDisplayMode: TerminalToolDisplayMode,
     terminalTool = TERMINAL_RELATED_TOOL_NAMES.has(resolveToolNameAlias(toolName))
 ): boolean {
+    if (terminalToolDisplayMode === 'minimal') return false
     if (isSubagentToolName(toolName)) return false
     if (terminalTool) {
         return terminalToolDisplayMode === 'detailed'
@@ -72,6 +77,12 @@ export function getToolTimingDetails(tool: ChatToolCall, now: number): {
 } {
     if (tool.state === 'pending') {
         return { startedAt: null, completedAt: null, durationMs: null }
+    }
+
+    // A paged agent history may contain only its completion/activity record.
+    // Its creation timestamp is not evidence of when the child run started.
+    if (tool.name === 'CodexAgent' && isObject(tool.input) && tool.input.startTimeKnown === false) {
+        return { startedAt: null, completedAt: tool.state === 'running' ? null : tool.completedAt, durationMs: null }
     }
 
     const active = tool.state === 'running'
@@ -91,12 +102,15 @@ export function getToolTimingDetails(tool: ChatToolCall, now: number): {
     }
 }
 
+const compactToolTimeFormatter = new Intl.DateTimeFormat(undefined, {
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+})
+
 export function formatCompactToolTimestamp(value: number): string {
-    return new Date(value).toLocaleTimeString(undefined, {
-        hour: 'numeric',
-        minute: '2-digit',
-        second: '2-digit',
-    })
+    const date = new Date(value)
+    return Number.isNaN(date.getTime()) ? date.toString() : compactToolTimeFormatter.format(date)
 }
 
 export function ToolTimingSummary(props: {
@@ -376,14 +390,6 @@ export function toolStatusColorClass(state: ToolCallBlock['tool']['state']): str
     return 'text-[var(--app-hint)]'
 }
 
-function DetailsIcon() {
-    return (
-        <svg className="h-4 w-4" viewBox="0 0 16 16" fill="none">
-            <path d="M6 3l5 5-5 5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-    )
-}
-
 const INLINE_PREVIEW_INTERACTIVE_SELECTOR = 'a, button, input, textarea, select, summary, [role="button"], [contenteditable="true"]'
 
 function isNestedInteractiveElement(event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>): boolean {
@@ -407,6 +413,7 @@ type ToolCardProps = {
 export function ToolDetailDialogContent(props: {
     block: ToolCallBlock
     metadata: SessionMetadataSummary | null
+    footer?: ReactNode
 }) {
     const { t } = useTranslation()
     const toolName = props.block.tool.name
@@ -439,7 +446,32 @@ export function ToolDetailDialogContent(props: {
                     <ResultToolView block={props.block} metadata={props.metadata} surface="dialog" />
                 </div>
             ) : null}
+            {props.footer}
         </div>
+    )
+}
+
+export function CompactCodexAgentToolRow(props: {
+    block: ToolCallBlock
+    metadata: SessionMetadataSummary | null
+    detail: string | null
+}) {
+    const { t } = useTranslation()
+    const { block, detail, metadata } = props
+    const { name, input, result, state } = block.tool
+    const presentation = getToolPresentation({
+        toolName: name, input, result, metadata,
+        childrenCount: block.children.length,
+        description: block.tool.nativeTitle ?? block.tool.description,
+    }, t)
+    return (
+        <AgentActivityRow icon={presentation.icon} data-hapi-scroll-anchor={`tool:${block.id}`}>
+            <span className="shrink-0">{presentation.title}</span>
+            {detail ? <span className="min-w-0 [overflow-wrap:anywhere]">{detail}</span> : null}
+            <span className={cn('shrink-0', toolStatusColorClass(state))} title={state === 'completed' ? undefined : t(`toolGroup.rowStatus.${state}`)}>
+                <ToolStatusIcon state={state} />
+            </span>
+        </AgentActivityRow>
     )
 }
 
@@ -474,6 +506,8 @@ function ToolCardInner(props: ToolCardProps) {
         ? getSubagentModel(props.block.children, getInputStringAny(props.block.tool.input, ['model']))
         : null
     const isCodexAgentCard = toolName === 'CodexAgent'
+    const useMinimalCard = props.terminalToolDisplayMode === 'minimal'
+    const minimalPreview = useMinimalCard ? getMinimalToolPreview(props.block.tool, presentation) : ''
     const isTerminalTool = isTerminalToolBlock(props.block)
     const useCompactTerminalCard = shouldUseCompactTerminalToolCard(toolName, props.terminalToolDisplayMode, isTerminalTool)
     const showInline = shouldShowInlineToolCardBody(toolName, presentation.minimal, props.terminalToolDisplayMode, isTerminalTool)
@@ -485,7 +519,7 @@ function ToolCardInner(props: ToolCardProps) {
     const isRequestUserInput = isRequestUserInputToolName(toolName)
     const isQuestionTool = isAskUserQuestion || isRequestUserInput
     const showsPermissionFooter = permissionFooterContent(permission, toolName, props.block.tool.input) !== null
-    const hasBody = showInline || taskSummary !== null || showsPermissionFooter
+    const hasBody = !useMinimalCard && (showInline || taskSummary !== null || showsPermissionFooter)
     // Header/content padding already supplies 12-16px below timing; add only
     // the remainder needed to match the detail dialog's 16px section gap.
     const inlineBodySpacing = props.block.tool.state === 'pending'
@@ -509,7 +543,32 @@ function ToolCardInner(props: ToolCardProps) {
         }
     }
 
-    const header = (
+    const footer = <>
+        {(toolName === 'ExitPlanMode' || toolName === 'exit_plan_mode') && !permission ? <CodexPlanFooter planId={props.block.tool.id} /> : null}
+        {isAskUserQuestion && permission?.status === 'pending' ? (
+            <AskUserQuestionFooter api={props.api} sessionId={props.sessionId} tool={props.block.tool} disabled={props.disabled} onDone={props.onDone} />
+        ) : isRequestUserInput && permission?.status === 'pending' ? (
+            <RequestUserInputFooter api={props.api} sessionId={props.sessionId} tool={props.block.tool} disabled={props.disabled} onDone={props.onDone} />
+        ) : (
+            <PermissionFooter api={props.api} sessionId={props.sessionId} metadata={props.metadata} tool={props.block.tool} disabled={props.disabled} onDone={props.onDone} />
+        )}
+    </>
+    const pendingLabel = permission?.status === 'pending'
+        ? t(isQuestionTool ? 'tool.waitingForAnswer' : 'tool.waitingForApproval')
+        : props.block.tool.state === 'pending' ? t('toolGroup.rowStatus.pending') : null
+
+    const header = useMinimalCard ? (
+        <div className="flex min-w-0 items-center gap-2">
+            <span className={cn('shrink-0', pendingLabel ? 'text-amber-600' : stateColor)}>
+                <ToolStatusIcon state={pendingLabel ? 'pending' : props.block.tool.state} />
+            </span>
+            <span className="min-w-0 flex-1 truncate whitespace-nowrap font-mono text-xs text-[var(--app-fg)]" title={minimalPreview}>
+                {minimalPreview}
+            </span>
+            {pendingLabel ? <span className="max-w-[40%] shrink-0 truncate whitespace-nowrap text-xs text-amber-600" title={pendingLabel}>{pendingLabel}</span> : null}
+            <span className="shrink-0 text-[var(--app-hint)]"><DisclosureChevron open={detailsOpen} /></span>
+        </div>
+    ) : (
         <div className="flex items-center justify-between gap-3">
             <div className="min-w-0 flex flex-1 flex-col gap-1">
                 <div className="min-w-0 flex items-center gap-2">
@@ -551,15 +610,15 @@ function ToolCardInner(props: ToolCardProps) {
                     <ToolStatusIcon state={props.block.tool.state} />
                 </span>
                 <span className="text-[var(--app-hint)]">
-                    <DetailsIcon />
+                    <DisclosureChevron open={detailsOpen} />
                 </span>
             </div>
         </div>
     )
 
     return (
-        <Card data-hapi-source-message-id={`tool-call:${props.block.id}`} className="overflow-hidden rounded-[20px] bg-[var(--app-tool-card-bg)] shadow-none">
-            <CardHeader className={cn('space-y-0 p-3', subtitle ? 'pb-2' : null)}>
+        <Card data-hapi-source-message-id={`tool-call:${props.block.id}`} data-hapi-scroll-anchor={`tool:${props.block.id}`} className="overflow-hidden rounded-[20px] bg-[var(--app-tool-card-bg)] shadow-none">
+            <CardHeader className={cn('space-y-0', useMinimalCard ? 'px-3 py-2' : 'p-3', !useMinimalCard && subtitle ? 'pb-2' : null)}>
                 <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
                     <DialogTrigger asChild>
                         <button
@@ -590,7 +649,7 @@ function ToolCardInner(props: ToolCardProps) {
                         <DialogHeader className="text-left">
                             <DialogTitle>{toolTitle}</DialogTitle>
                         </DialogHeader>
-                        <ToolDetailDialogContent block={props.block} metadata={props.metadata} />
+                        <ToolDetailDialogContent block={props.block} metadata={props.metadata} footer={useMinimalCard ? footer : undefined} />
                     </DialogContent>
                 </Dialog>
             </CardHeader>
@@ -647,39 +706,16 @@ function ToolCardInner(props: ToolCardProps) {
                         )
                     ) : null}
 
-                    {(toolName === 'ExitPlanMode' || toolName === 'exit_plan_mode') && !permission ? (
-                        <CodexPlanFooter planId={props.block.tool.id} />
-                    ) : null}
-                    {isAskUserQuestion && permission?.status === 'pending' ? (
-                        <AskUserQuestionFooter
-                            api={props.api}
-                            sessionId={props.sessionId}
-                            tool={props.block.tool}
-                            disabled={props.disabled}
-                            onDone={props.onDone}
-                        />
-                    ) : isRequestUserInput && permission?.status === 'pending' ? (
-                        <RequestUserInputFooter
-                            api={props.api}
-                            sessionId={props.sessionId}
-                            tool={props.block.tool}
-                            disabled={props.disabled}
-                            onDone={props.onDone}
-                        />
-                    ) : (
-                        <PermissionFooter
-                            api={props.api}
-                            sessionId={props.sessionId}
-                            metadata={props.metadata}
-                            tool={props.block.tool}
-                            disabled={props.disabled}
-                            onDone={props.onDone}
-                        />
-                    )}
+                    {footer}
                 </CardContent>
             ) : null}
         </Card>
     )
 }
 
-export const ToolCard = memo(ToolCardInner)
+export const ToolCard = memo(function ToolCard(props: ToolCardProps) {
+    const compactAgent = getCompactCodexAgentTool(props.block)
+    return compactAgent
+        ? <CompactCodexAgentToolRow block={props.block} metadata={props.metadata} detail={compactAgent.detail} />
+        : <ToolCardInner {...props} />
+})

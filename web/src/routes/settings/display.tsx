@@ -8,6 +8,7 @@ import { getSessionListStatusModeOptions, useSessionListStatusMode } from '@/hoo
 import { useShowActiveSessionsOnly } from '@/hooks/useShowActiveSessionsOnly'
 import { isIndicatorSmoothingEnabled, setIndicatorSmoothing } from '@/hooks/useLowRateAnimation'
 import { useKeepUnreadSessionsVisible } from '@/hooks/useKeepUnreadSessionsVisible'
+import { useSessionListAgentLabel } from '@/hooks/useSessionListAgentLabel'
 import { usePinInProgressSessions } from '@/hooks/usePinInProgressSessions'
 import { MAX_SESSION_PREVIEW_LIMIT, MIN_SESSION_PREVIEW_LIMIT, normalizeSessionPreviewLimit, useSessionPreviewLimit } from '@/hooks/useSessionPreviewLimit'
 import { useThemeColors, type ThemeColorKeyId } from '@/hooks/useThemeColors'
@@ -59,7 +60,7 @@ function ColorThemeOption(props: { theme: ColorThemePreset; label: string; selec
                 <span className="absolute inset-y-0 right-0 w-1/2" style={{ backgroundColor: preview.dark }} />
                 <span className="absolute inset-x-1 bottom-1 h-1 rounded-full" style={{ backgroundColor: preview.accent }} />
             </span>
-            <span className="min-w-0 truncate font-medium">{props.label}</span>
+            <span className="min-w-0 whitespace-normal break-words font-medium">{props.label}</span>
         </label>
     )
 }
@@ -143,6 +144,7 @@ export default function SettingsDisplayPage() {
     const { showActiveSessionsOnly, setShowActiveSessionsOnly } = useShowActiveSessionsOnly()
     const { pinInProgressMode, setPinInProgressMode } = usePinInProgressSessions()
     const { keepUnreadSessionsVisible, setKeepUnreadSessionsVisible } = useKeepUnreadSessionsVisible()
+    const { showSessionListAgentLabel, setShowSessionListAgentLabel } = useSessionListAgentLabel()
     const { appBadgeEnabled, setAppBadgeEnabled } = useAppBadgePreference()
     const { openExternalLinksInNewTab, setOpenExternalLinksInNewTab } = useOpenExternalLinksInNewTab()
     const { preferences: sessionHeaderMetadata, setPreference: setSessionHeaderMetadata } = useSessionHeaderMetadata()
@@ -161,7 +163,7 @@ export default function SettingsDisplayPage() {
     ]
 
     return (
-        <SettingsPageContent description={t('settings.display.description')}>
+        <SettingsPageContent>
             <SettingsSection title={t('settings.display.appearance')}>
                 <SettingsChoiceGroup
                     label={t('settings.display.appearanceMode')}
@@ -181,6 +183,7 @@ export default function SettingsDisplayPage() {
 
             <SettingsSection title={t('settings.display.sessions')}>
                 <SessionPreviewLimitControl />
+                <SettingsSwitch label={t('settings.display.sessionListAgentLabel')} checked={showSessionListAgentLabel} onChange={setShowSessionListAgentLabel} />
                 <SettingsSwitch label={t('settings.display.activeSessionsOnly')} description={t('settings.display.activeSessionsOnly.desc')} checked={showActiveSessionsOnly} onChange={setShowActiveSessionsOnly} />
                 <SettingsChoiceGroup
                     label={t('settings.display.pinInProgressSessions')}
@@ -220,7 +223,6 @@ export default function SettingsDisplayPage() {
             <SettingsSection title={t('settings.display.links')}>
                 <SettingsSwitch
                     label={t('settings.display.openExternalLinksInNewTab')}
-                    description={t('settings.display.openExternalLinksInNewTab.desc')}
                     checked={openExternalLinksInNewTab}
                     onChange={setOpenExternalLinksInNewTab}
                 />

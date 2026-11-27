@@ -30,9 +30,7 @@ export function CheckIcon(props: { className?: string }) {
 export function SettingsPageContent(props: { description?: string; children: ReactNode }) {
     return (
         <div className="mx-auto w-full max-w-[720px] space-y-5 pl-3 pr-[10px] py-4 lg:px-6 lg:py-6">
-            <div>
-                {props.description ? <p className="text-sm text-[var(--app-hint)]">{props.description}</p> : null}
-            </div>
+            {props.description ? <p className="text-sm text-[var(--app-hint)]">{props.description}</p> : null}
             {props.children}
         </div>
     )
@@ -114,8 +112,8 @@ export function SettingsChoiceGroup<T extends string | number>(props: {
                                 ? 'border-[var(--app-link)] bg-[var(--app-subtle-bg)] text-[var(--app-link)]'
                                 : 'border-[var(--app-border)] text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)]'}`}
                         >
-                            <span className="block truncate font-medium">{option.label}</span>
-                            {option.description ? <span className="mt-0.5 block text-xs text-[var(--app-hint)]">{option.description}</span> : null}
+                            <span className="block whitespace-normal break-words font-medium leading-snug">{option.label}</span>
+                            {option.description ? <span className="mt-0.5 block whitespace-normal break-words text-xs leading-snug text-[var(--app-hint)]">{option.description}</span> : null}
                         </button>
                     )
                 })}

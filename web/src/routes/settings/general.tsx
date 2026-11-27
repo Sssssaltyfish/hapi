@@ -17,6 +17,7 @@ import { PushNotificationsControl } from '@/components/settings/PushNotification
 import { SettingsChoiceGroup, SettingsPageContent, SettingsRow, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
 import { useFeatures, usePatchFeatures } from '@/hooks/queries/useFeatures'
 import { queryKeys } from '@/lib/query-keys'
+import { ModelFilterSettings } from '@/components/settings/ModelFilterSettings'
 
 const locales: ReadonlyArray<{ value: Locale; label: string }> = [
     { value: 'en', label: 'English' },
@@ -91,7 +92,7 @@ export default function SettingsGeneralPage() {
     const currentModel = peerDefaults?.models[peerDefaults.agent] ?? ''
 
     return (
-        <SettingsPageContent description={t('settings.general.description')}>
+        <SettingsPageContent>
             <SettingsSection title={t('settings.language.label')}>
                 <SettingsChoiceGroup hideLabel label={t('settings.language.label')} value={locale} options={locales} onChange={setLocale} />
             </SettingsSection>
@@ -134,10 +135,12 @@ export default function SettingsGeneralPage() {
                     />
                 </SettingsSection>
             ) : null}
+            {isOwner && hubSettingsQuery.data ? <ModelFilterSettings settings={hubSettingsQuery.data}
+                onSave={patch => hubSettingsMutation.mutate(patch)} isSaving={hubSettingsMutation.isPending}
+                error={hubSettingsMutation.error} /> : null}
             {isOwner ? (
                 <SettingsSection
                     title={t('settings.general.sessionSummary.title')}
-                    description={t('settings.general.sessionSummary.description')}
                 >
                     {hubSettingsQuery.data ? (
                         <>

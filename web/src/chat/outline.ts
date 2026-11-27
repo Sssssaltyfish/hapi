@@ -1,4 +1,5 @@
 import type { ChatBlock, UserTextBlock } from '@/chat/types'
+import { codexInputDisplayText } from '@/lib/codexInputContext'
 
 export type ConversationOutlineItem = {
     id: string
@@ -6,6 +7,32 @@ export type ConversationOutlineItem = {
     kind: 'user'
     label: string
     createdAt: number
+    historyPage?: ConversationHistoryPage
+    indexPage?: ConversationOutlineContinuation
+    nativeTurn?: { turnId: string; itemId: string }
+    /** Failed optimistic input is visible only in its current viewport. */
+    transient?: boolean
+}
+
+export type ConversationHistoryPage = {
+    kind: 'runner'
+    beforeAt: number | null
+    beforeSeq: number | null
+    epoch: number | null
+}
+
+/** Index pagination belongs to its source, separate from a body navigation target. */
+export type ConversationOutlineContinuation =
+    | { kind: 'native-turns'; cursor: string | null }
+    | ConversationHistoryPage
+
+export type ConversationOutlinePage = {
+    items: ConversationOutlineItem[]
+    next: ConversationOutlineContinuation | null
+    scanned: number
+    epoch: number | null
+    reachedHead: boolean
+    overlapId?: string
 }
 
 const MAX_OUTLINE_LABEL_LENGTH = 96
@@ -23,13 +50,14 @@ export function truncateOutlineLabel(value: string, maxLength = MAX_OUTLINE_LABE
 }
 
 function userBlockToOutlineItem(block: UserTextBlock): ConversationOutlineItem {
-    const label = truncateOutlineLabel(block.text) || 'Empty message'
+    const label = truncateOutlineLabel(codexInputDisplayText(block.text)) || 'Empty message'
     return {
         id: `outline:user-text:${block.id}`,
         targetMessageId: `user-text:${block.id}`,
         kind: 'user',
         label,
-        createdAt: block.createdAt
+        createdAt: block.invokedAt ?? block.createdAt,
+        ...(block.invokedAt === null && block.status === 'failed' ? { transient: true } : {}),
     }
 }
 

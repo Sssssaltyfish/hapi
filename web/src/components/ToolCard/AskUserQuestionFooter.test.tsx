@@ -24,19 +24,13 @@ function makeTool(id: string, allowFreeText?: boolean): ChatToolCall {
 
 function makeHeaderTool(questions: Array<{ header?: string; question: string }>): ChatToolCall {
     return {
-        id: 'tool-header', name: 'AskUserQuestion', state: 'pending',
-        input: { questions: questions.map(question => ({ question: question.question, header: question.header, multiSelect: false, options: [{ label: 'Alpha', description: null }, { label: 'Beta', description: null }] })) },
-        createdAt: 1, startedAt: null, completedAt: null, execStartedAt: null, execCompletedAt: null, description: null,
-        permission: { id: 'permission-1', status: 'pending' }
-    } as unknown as ChatToolCall
+        ...makeTool('tool-header'),
+        input: { questions: questions.map(question => ({ ...question, multiSelect: false, options: [{ label: 'Alpha' }, { label: 'Beta' }] })) },
+    }
 }
 
-function renderFooter(
-    sessionId: string,
-    tool: ChatToolCall,
-    approvePermission = vi.fn().mockResolvedValue(undefined),
-    denyPermission = vi.fn().mockResolvedValue(undefined)
-) {
+function renderFooter(sessionId: string, tool: ChatToolCall, approvePermission = vi.fn().mockResolvedValue(undefined)) {
+    const denyPermission = vi.fn().mockResolvedValue(undefined)
     return {
         ...render(
             <AskUserQuestionFooter
@@ -128,6 +122,7 @@ describe('AskUserQuestionFooter draft persistence (hapi#1734)', () => {
         fireEvent.click(screen.getByRole('radio', { name: /Alpha/ }))
         fireEvent.click(screen.getByRole('button', { name: 'tool.submit' }))
         await vi.waitFor(() => expect(approvePermission).toHaveBeenCalled())
+        await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'tool.submit' })).not.toBeInTheDocument())
 
         // Re-mount the same session/tool pair as if the widget were shown again
         rerender(<SessionKeyedWrapper sessionId="session-A" tool={tool} />)
@@ -219,4 +214,43 @@ describe('AskUserQuestionFooter header chip dedupe', () => {
         renderFooter('session-A', makeHeaderTool([{ question: 'Which database?' }]))
         expect(screen.getByText('Which database?')).toBeVisible()
     })
+})
+
+it('offers one custom answer and keeps it exclusive in multi-select questions', async () => {
+    const tool = makeTool('multi-choice')
+    tool.input = { questions: [{
+        question: 'Pick options', multiSelect: true,
+        options: [{ label: 'Alpha' }, { label: 'Beta' }, { label: 'Other' }]
+    }] }
+    const { approvePermission } = renderFooter('multi-session', tool)
+    const alpha = screen.getByRole('checkbox', { name: 'Alpha' })
+    const beta = screen.getByRole('checkbox', { name: 'Beta' })
+    const custom = screen.getByRole('checkbox', { name: 'tool.otherDescription' })
+    expect(screen.getAllByRole('checkbox')).toHaveLength(3)
+    fireEvent.click(alpha)
+    fireEvent.click(beta)
+    fireEvent.click(custom)
+    expect(alpha).toHaveAttribute('aria-checked', 'false')
+    expect(beta).toHaveAttribute('aria-checked', 'false')
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Gamma' } })
+    fireEvent.click(alpha)
+    expect(custom).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(custom)
+    fireEvent.click(screen.getByRole('button', { name: 'tool.submit' }))
+    await vi.waitFor(() => expect(approvePermission).toHaveBeenCalledWith('multi-session', 'permission-1', {
+        answers: { '0': ['Gamma'] }
+    }))
+})
+
+it('keeps the draft when dismiss fails and closes when a retry succeeds', async () => {
+    const { approvePermission, denyPermission } = renderFooter('dismiss-session', makeTool('dismiss-question'))
+    denyPermission.mockRejectedValueOnce(new Error('dismiss failed'))
+    fireEvent.click(screen.getByRole('radio', { name: 'Alpha' }))
+    fireEvent.click(screen.getByRole('button', { name: 'tool.dismissQuestion' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('dismiss failed')
+    expect(screen.getByRole('radio', { name: 'Alpha' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'tool.dismissQuestion' }))
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'tool.dismissQuestion' })).not.toBeInTheDocument())
+    expect(denyPermission).toHaveBeenLastCalledWith('dismiss-session', 'permission-1', { decision: 'abort' })
+    expect(approvePermission).not.toHaveBeenCalled()
 })

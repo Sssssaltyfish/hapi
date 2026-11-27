@@ -13,7 +13,7 @@ vi.mock('@/hooks/usePlatform', () => ({
 }))
 
 vi.mock('@/lib/use-translation', () => ({
-    useTranslation: () => ({ t: (key: string) => key === 'tool.requestUserInput.otherLabel' ? '以上都不是' : key })
+    useTranslation: () => ({ t: (key: string) => key === 'tool.otherDescription' ? '自己填写' : key })
 }))
 
 import { RequestUserInputFooter } from './RequestUserInputFooter'
@@ -21,17 +21,17 @@ import { AskUserQuestionFooter } from './AskUserQuestionFooter'
 
 const choice = { id: 'choice', question: 'Choose', isOther: true, options: [{ label: 'Alpha' }, { label: 'Beta' }] }
 
-function renderFooter(input: unknown = { questions: [choice] }) {
+function renderFooter(input: unknown = { questions: [choice] }, permissionId = 'permission-1') {
     const approvePermission = vi.fn().mockResolvedValue(undefined)
     const denyPermission = vi.fn().mockResolvedValue(undefined)
     const props = {
         api: { approvePermission, denyPermission } as unknown as ApiClient,
-        sessionId: 'session-1', tool: makeTool(input), disabled: false, onDone: vi.fn()
+        sessionId: 'session-1', tool: makeTool(input, permissionId), disabled: false, onDone: vi.fn()
     }
     return { ...render(<RequestUserInputFooter {...props} />), props, approvePermission, denyPermission }
 }
 
-function makeTool(input: unknown): ChatToolCall {
+function makeTool(input: unknown, permissionId = 'permission-1'): ChatToolCall {
     return {
         id: 'request-1',
         name: 'request_user_input',
@@ -44,83 +44,67 @@ function makeTool(input: unknown): ChatToolCall {
         execCompletedAt: null,
         description: null,
         permission: {
-            id: 'permission-1',
+            id: permissionId,
             status: 'pending'
         }
     }
 }
 
 describe('RequestUserInputFooter', () => {
-    it('dismisses only the optional request without validating or submitting answers', async () => {
-        const { props, denyPermission, approvePermission } = renderFooter({ isBlocking: false, questions: [choice] })
-        fireEvent.click(screen.getByRole('button', { name: 'button.dismiss' }))
-        await waitFor(() => expect(props.onDone).toHaveBeenCalledOnce())
-        expect(denyPermission).toHaveBeenCalledExactlyOnceWith('session-1', 'permission-1')
-        expect(approvePermission).not.toHaveBeenCalled()
-        expect(screen.queryByText('tool.selectOption')).not.toBeInTheDocument()
-    })
-
-    it.each([true, undefined, 'false'])('does not offer dismissal without explicit non-blocking status (%s)', (isBlocking) => {
-        renderFooter({ isBlocking, questions: [choice] })
-        expect(screen.queryByRole('button', { name: 'button.dismiss' })).not.toBeInTheDocument()
-    })
-
-    it('prevents concurrent actions during dismissal and keeps the draft on failure', async () => {
-        const { props, rerender, denyPermission, approvePermission } = renderFooter({ isBlocking: false, questions: [choice] })
-        let fail!: (reason: Error) => void
-        denyPermission.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
-        fireEvent.click(screen.getByRole('radio', { name: /Alpha/ }))
-        fireEvent.click(screen.getByRole('button', { name: 'tool.requestUserInput.addNote' }))
-        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'keep my draft' } })
-        fireEvent.click(screen.getByRole('button', { name: 'button.dismiss' }))
-        expect(screen.getByRole('button', { name: 'button.dismiss' })).toBeDisabled()
+    it('keeps the answer visible and disables resubmission until the server confirms it', async () => {
+        const { approvePermission } = renderFooter()
+        let confirm!: () => void
+        approvePermission.mockReturnValueOnce(new Promise<void>(resolve => { confirm = resolve }))
+        fireEvent.click(screen.getByRole('radio', { name: /自己填写/ }))
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'keep until confirmed' } })
+        fireEvent.click(screen.getByRole('button', { name: 'tool.submit' }))
+        expect(screen.getByRole('textbox')).toHaveValue('keep until confirmed')
         expect(screen.getByRole('button', { name: 'tool.submitting' })).toBeDisabled()
-        fail(new Error('Connection lost'))
-        await screen.findByText('Connection lost')
-        expect(props.onDone).not.toHaveBeenCalled()
-        expect(screen.getByRole('textbox')).toHaveValue('keep my draft')
-        expect(screen.getByRole('button', { name: 'button.dismiss' })).toBeEnabled()
-        rerender(<RequestUserInputFooter {...props} disabled />)
-        fireEvent.click(screen.getByRole('button', { name: 'button.dismiss' }))
-        expect(denyPermission).toHaveBeenCalledOnce()
-        expect(approvePermission).not.toHaveBeenCalled()
+        confirm()
+        await waitFor(() => expect(screen.queryByRole('textbox')).not.toBeInTheDocument())
     })
 
-    it.each(['', ' \n ', '  自定义\n说明  '])('focuses notes without submitting and posts canonical values (%j)', async (note) => {
+    it('focuses the custom answer and requires text before submitting canonical values', async () => {
         const { approvePermission } = renderFooter()
         fireEvent.click(screen.getByRole('radio', { name: /Alpha/ }))
-        fireEvent.click(screen.getByRole('radio', { name: /以上都不是/ }))
+        fireEvent.click(screen.getByRole('radio', { name: /自己填写/ }))
         expect(screen.getByRole('textbox')).toHaveFocus()
         expect(screen.getByRole('radio', { name: /Alpha/ })).toHaveAttribute('aria-checked', 'false')
-        expect(screen.getByRole('radio', { name: /以上都不是/ })).toHaveAttribute('aria-checked', 'true')
+        expect(screen.getByRole('radio', { name: /自己填写/ })).toHaveAttribute('aria-checked', 'true')
+        fireEvent.click(screen.getByRole('button', { name: 'tool.submit' }))
         expect(approvePermission).not.toHaveBeenCalled()
-        fireEvent.change(screen.getByRole('textbox'), { target: { value: note } })
+        expect(screen.getByRole('alert')).toHaveTextContent('tool.selectOption')
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: '  自定义\n说明  ' } })
         fireEvent.click(screen.getByRole('button', { name: 'tool.submit' }))
         await waitFor(() => expect(approvePermission).toHaveBeenCalledWith('session-1', 'permission-1', {
-            answers: { choice: { answers: ['None of the above', ...(note.trim() ? [`user_note: ${note.trim()}`] : [])] } }
+            answers: { choice: { answers: ['None of the above', 'user_note: 自定义\n说明'] } }
         }))
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'tool.submit' })).not.toBeInTheDocument())
     })
 
     it('retains notes across choices, questions, and SSE rerenders without auto-advancing', async () => {
         const { props, rerender, approvePermission } = renderFooter({ questions: [choice, { ...choice, id: 'second', question: 'Second' }] })
-        fireEvent.click(screen.getByRole('radio', { name: /以上都不是/ }))
+        fireEvent.click(screen.getByRole('radio', { name: /自己填写/ }))
         fireEvent.change(screen.getByRole('textbox'), { target: { value: 'keep this note' } })
         fireEvent.click(screen.getByRole('radio', { name: /Alpha/ }))
-        expect(screen.getByRole('radio', { name: /以上都不是/ })).toHaveAttribute('aria-checked', 'false')
+        expect(screen.getByRole('radio', { name: /自己填写/ })).toHaveAttribute('aria-checked', 'false')
+        expect(screen.getByRole('textbox')).toHaveValue('')
+        fireEvent.click(screen.getByRole('radio', { name: /自己填写/ }))
         expect(screen.getByRole('textbox')).toHaveValue('keep this note')
-        fireEvent.click(screen.getByRole('radio', { name: /以上都不是/ }))
         expect(screen.getByText('Choose')).toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: 'tool.next' }))
         expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
         fireEvent.click(screen.getByRole('radio', { name: /Beta/ }))
+        fireEvent.click(screen.getByRole('button', { name: 'tool.requestUserInput.addNote' }))
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'supplementary detail' } })
         fireEvent.click(screen.getByRole('button', { name: 'tool.prev' }))
         rerender(<RequestUserInputFooter {...props} tool={{ ...props.tool, input: structuredClone(props.tool.input) }} />)
         expect(screen.getByRole('textbox')).toHaveValue('keep this note')
-        expect(screen.getByRole('radio', { name: /以上都不是/ })).toHaveAttribute('aria-checked', 'true')
+        expect(screen.getByRole('radio', { name: /自己填写/ })).toHaveAttribute('aria-checked', 'true')
         fireEvent.click(screen.getByRole('button', { name: 'tool.next' }))
         fireEvent.click(screen.getByRole('button', { name: 'tool.submit' }))
         await waitFor(() => expect(approvePermission).toHaveBeenCalledWith('session-1', 'permission-1', {
-            answers: { choice: { answers: ['None of the above', 'user_note: keep this note'] }, second: { answers: ['Beta'] } }
+            answers: { choice: { answers: ['None of the above', 'user_note: keep this note'] }, second: { answers: ['Beta', 'user_note: supplementary detail'] } }
         }))
     })
 
@@ -133,48 +117,67 @@ describe('RequestUserInputFooter', () => {
 
     it.each([false, undefined])('does not add other to Pi or MCP choices (%s)', (isOther) => {
         renderFooter({ questions: [{ ...choice, isOther }] })
-        expect(screen.queryByRole('radio', { name: /以上都不是/ })).not.toBeInTheDocument()
-    })
-
-    it('exposes shared radio/checkbox option semantics', () => {
-        renderFooter({ questions: [choice, { ...choice, id: 'second', question: 'Second', multiple: true }] })
-        expect(screen.getByRole('radio', { name: /Alpha/ })).toHaveAttribute('aria-checked', 'false')
-        fireEvent.click(screen.getByRole('radio', { name: /Alpha/ }))
-        expect(screen.getByRole('radio', { name: /Alpha/ })).toHaveAttribute('aria-checked', 'true')
-        fireEvent.click(screen.getByRole('button', { name: 'tool.next' }))
-        expect(screen.getByRole('checkbox', { name: /Alpha/ })).toHaveAttribute('aria-checked', 'false')
-        fireEvent.click(screen.getByRole('checkbox', { name: /Alpha/ }))
-        fireEvent.click(screen.getByRole('checkbox', { name: /Beta/ }))
-        expect(screen.getByRole('checkbox', { name: /Alpha/ })).toHaveAttribute('aria-checked', 'true')
-        expect(screen.getByRole('checkbox', { name: /Beta/ })).toHaveAttribute('aria-checked', 'true')
-    })
-
-    it('renders option labels and descriptions as Markdown', () => {
-        const { container } = renderFooter({
-            questions: [{
-                id: 'md',
-                question: 'Pick a target',
-                isOther: true,
-                options: [{ label: 'Deploy to **staging**', description: 'Runs `bun test` first' }]
-            }]
-        })
-        expect(container.querySelector('strong')).not.toBeNull()
-        expect(container.querySelector('code')).not.toBeNull()
-        expect(screen.queryByText('Deploy to **staging**')).toBeNull()
+        expect(screen.queryByRole('radio', { name: /自己填写/ })).not.toBeInTheDocument()
     })
 
     it('retains the answer on failure and removes controls when resolved elsewhere', async () => {
         const { props, rerender, approvePermission } = renderFooter()
         approvePermission.mockRejectedValueOnce(new Error('try again'))
-        fireEvent.click(screen.getByRole('radio', { name: /以上都不是/ }))
+        fireEvent.click(screen.getByRole('radio', { name: /自己填写/ }))
         fireEvent.change(screen.getByRole('textbox'), { target: { value: 'draft' } })
         fireEvent.click(screen.getByRole('button', { name: 'tool.submit' }))
         await screen.findByText('try again')
         expect(screen.getByRole('textbox')).toHaveValue('draft')
-        expect(screen.getByRole('radio', { name: /以上都不是/ })).toHaveAttribute('aria-checked', 'true')
+        expect(screen.getByRole('radio', { name: /自己填写/ })).toHaveAttribute('aria-checked', 'true')
         rerender(<RequestUserInputFooter {...props} tool={{ ...props.tool, permission: { id: 'permission-1', status: 'resolved' } }} />)
         expect(screen.queryByRole('button', { name: 'tool.submit' })).not.toBeInTheDocument()
         expect(approvePermission).toHaveBeenCalledTimes(1)
+    })
+
+    it('dismisses the request without submitting or opening a selected sign-in URL', async () => {
+        const url = 'https://example.com/login'
+        const open = vi.spyOn(window, 'open')
+        try {
+            const { approvePermission, denyPermission } = renderFooter({ url, questions: [{
+                id: '__mcp_url_confirmation', question: 'Sign in', options: [{ label: 'Open', description: url }]
+            }] })
+            fireEvent.click(screen.getByRole('radio', { name: /Open/ }))
+            fireEvent.click(screen.getByRole('button', { name: 'tool.dismissQuestion' }))
+            await waitFor(() => expect(screen.queryByRole('button', { name: 'tool.dismissQuestion' })).not.toBeInTheDocument())
+            expect(denyPermission).toHaveBeenCalledWith('session-1', 'permission-1', { decision: 'abort' })
+            expect(approvePermission).not.toHaveBeenCalled()
+            expect(open).not.toHaveBeenCalled()
+        } finally {
+            open.mockRestore()
+        }
+    })
+
+    it('reuses a supplied Other option and submits Native async custom text without metadata', async () => {
+        const { approvePermission } = renderFooter({ questions: [{
+            ...choice, options: [...choice.options, { label: 'Other' }]
+        }] }, 'native-async:question')
+        expect(screen.queryByRole('button', { name: 'Other' })).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('radio', { name: /Alpha/ }))
+        fireEvent.click(screen.getByRole('button', { name: 'tool.requestUserInput.addNote' }))
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'regular choice note' } })
+        fireEvent.click(screen.getByRole('radio', { name: /自己填写/ }))
+        expect(screen.getByRole('textbox')).toHaveValue('')
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: '  My own answer  ' } })
+        fireEvent.click(screen.getByRole('button', { name: 'tool.submit' }))
+        await waitFor(() => expect(approvePermission).toHaveBeenCalledWith('session-1', 'native-async:question', {
+            answers: { choice: { answers: ['My own answer'] } }
+        }))
+    })
+
+    it('keeps a Native async supplementary note with a predefined choice', async () => {
+        const { approvePermission } = renderFooter({ questions: [choice] }, 'native-async:question')
+        fireEvent.click(screen.getByRole('radio', { name: /Alpha/ }))
+        fireEvent.click(screen.getByRole('button', { name: 'tool.requestUserInput.addNote' }))
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'regular choice note' } })
+        fireEvent.click(screen.getByRole('button', { name: 'tool.submit' }))
+        await waitFor(() => expect(approvePermission).toHaveBeenCalledWith('session-1', 'native-async:question', {
+            answers: { choice: { answers: ['Alpha', 'user_note: regular choice note'] } }
+        }))
     })
 
     it('uses a Pi extension pure-text placeholder and prefill when initializing the request', () => {
@@ -231,7 +234,7 @@ describe('RequestUserInputFooter', () => {
     it('expands and focuses the note textarea immediately when selecting the isOther option', () => {
         renderFooter()
         expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
-        fireEvent.click(screen.getByRole('radio', { name: /以上都不是/ }))
+        fireEvent.click(screen.getByRole('radio', { name: /自己填写/ }))
         const textarea = screen.getByRole('textbox')
         expect(textarea).toBeInTheDocument()
         expect(textarea).toHaveFocus()

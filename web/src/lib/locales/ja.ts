@@ -1,4 +1,17 @@
 export default {
+  'settings.chat.terminalToolDisplay': 'ツール呼び出しの表示',
+  'settings.chat.terminalToolDisplay.minimal': '最小限',
+  'settings.chat.terminalToolDisplay.minimal.desc': '1 行のプレビュー',
+  'settings.chat.terminalToolDisplay.compact': 'コンパクト',
+  'settings.chat.terminalToolDisplay.compact.desc': 'コマンドのみ',
+  'settings.chat.terminalToolDisplay.detailed': '詳細',
+  'settings.chat.terminalToolDisplay.detailed.desc': '出力のプレビュー',
+  'settings.chat.toolGrouping': 'ツールのグループ化',
+  'settings.chat.toolGrouping.grouped': 'まとめて表示',
+  'settings.chat.toolGrouping.classified': '操作別に表示',
+  'settings.chat.toolGrouping.legacy': '個別に表示',
+  'settings.chat.toolGroupsCollapsed': 'ツールのグループを既定で折りたたむ',
+  'settings.chat.toolGroupsCollapsed.desc': 'どの表示レベルでも、グループを開くまで関連するツール呼び出しを折りたたみます。',
   // 読み込み状態
   'loading': '読み込み中…',
   'authorizing': '認証中…',
