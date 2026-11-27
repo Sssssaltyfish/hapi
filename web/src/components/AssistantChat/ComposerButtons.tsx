@@ -72,28 +72,6 @@ function VoiceAssistantIcon(props: { size?: number }) {
 }
 
 /**
- * Primary composer control fills the collapsed card height (Quest / touch).
- * Empty → giant voice/dictate; draft → giant Send. Draft voice stays a
- * compact toolbar circle (no width stolen from the text column).
- * Expanded editor: stay compact — fill-height would become a full-shell strip.
- */
-export function isComposerPrimaryFillHeight(args: {
-    canSend: boolean
-    voiceEnabled: boolean
-    voiceStatus: ConversationStatus
-    routesToScratchlist?: boolean
-    expanded?: boolean
-}): boolean {
-    if (args.expanded) return false
-    if (args.voiceStatus === 'connecting' || args.voiceStatus === 'connected') return true
-    if (args.routesToScratchlist) return true
-    if (args.canSend) return true
-    if (args.voiceEnabled) return true
-    // Disabled grey Send when empty + voice off — still fill so layout does not jump.
-    return true
-}
-
-/**
  * When draft steals the primary for Send, keep voice/dictate reachable via the
  * compact toolbar DictationButton (under the text — does not eat composer width).
  */
@@ -108,18 +86,6 @@ export function shouldShowDraftVoiceButton(args: {
     if (args.routesToScratchlist) return false
     if (args.voiceStatus === 'connecting' || args.voiceStatus === 'connected') return false
     return true
-}
-
-export function unifiedButtonSizeClass(fillHeight: boolean): string {
-    // Fill the composer card column: fixed width, stretch height, soft square.
-    // Compact remains for isolated toolbar previews / legacy callers.
-    return fillHeight
-        ? 'h-full min-h-14 w-16 self-stretch rounded-none rounded-r-[20px]'
-        : 'h-8 w-8 rounded-full'
-}
-
-export function draftVoiceCompanionSizeClass(): string {
-    return 'h-full min-h-14 w-12 self-stretch rounded-none'
 }
 
 function SpeakerIcon(props: { muted?: boolean }) {
@@ -412,8 +378,11 @@ export function ComposerToolbarItemPreview(props: { item: ComposerToolbarItemId;
     )
 }
 
+const PRIMARY_BUTTON_COLORS = 'bg-[color-mix(in_srgb,var(--app-button)_16%,var(--app-secondary-bg))] text-[var(--app-fg)] enabled:hover:bg-[var(--app-button)] enabled:hover:text-[var(--app-button-text)] enabled:active:bg-[var(--app-button)] enabled:active:text-[var(--app-button-text)]'
+const ACTIVE_PRIMARY_BUTTON_COLORS = 'bg-[var(--app-button)] text-[var(--app-button-text)] enabled:hover:opacity-90'
+
 export function ComposerSendButtonPreview() {
-    return <span className="flex h-10 w-10 items-center justify-center rounded-full bg-black text-white dark:bg-white dark:text-black" aria-hidden="true"><SendIcon /></span>
+    return <span className={`flex h-10 w-10 items-center justify-center rounded-full ${PRIMARY_BUTTON_COLORS}`} aria-hidden="true"><SendIcon /></span>
 }
 
 /**
@@ -517,6 +486,7 @@ function TerminalButton(props: {
                 type="button"
                 aria-label={props.label}
                 title={props.label}
+                data-testid="composer-terminal-button"
                 className="relative flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                 onClick={() => {
                     if (fue.status !== 'acknowledged') {
@@ -596,11 +566,6 @@ export function UnifiedButton(props: {
     onVoiceToggle: () => void
     voiceLabel?: string
     /**
-     * When true, stretch to the composer card height (beside input + toolbar).
-     * Default true — Quest / touch need a full-height primary control.
-     */
-    fillHeight?: boolean
-    /**
      * When true, the send button repaints amber and the aria-label
      * announces "Send to scratchlist" instead of "Send message". The
      * actual routing happens in SessionChat's wrapped onSend - the
@@ -621,8 +586,6 @@ export function UnifiedButton(props: {
     const isDictation = props.dictationEnabled ?? false
     const hasText = props.canSend
     const routesToScratchlist = props.routesToScratchlist ?? false
-    const fillHeight = props.fillHeight ?? true
-    const iconSize = fillHeight ? 28 : 18
 
     const handleClick = () => {
         if (isVoiceActive) {
@@ -640,30 +603,30 @@ export function UnifiedButton(props: {
 
     if (isConnecting) {
         icon = <LoadingIcon />
-        className = 'bg-black text-white'
+        className = ACTIVE_PRIMARY_BUTTON_COLORS
         ariaLabel = t('voice.connecting')
     } else if (isConnected) {
         icon = <StopIcon />
-        className = 'bg-black text-white'
+        className = ACTIVE_PRIMARY_BUTTON_COLORS
         ariaLabel = t('composer.stop')
     } else if (routesToScratchlist) {
         // Amber send button - matches the scratchlist drawer accent.
         // Single visual signal carries the "this goes to the scratchlist"
         // contract; without it, the modal state is invisible to the user.
         icon = <SendIcon />
-        className = 'bg-amber-500 text-white hover:bg-amber-600'
+        className = 'bg-[var(--app-badge-warning-bg)] text-[var(--app-badge-warning-text)] ring-1 ring-inset ring-[var(--app-badge-warning-border)] enabled:hover:opacity-90'
         ariaLabel = t('scratchlist.sendToScratchlist')
     } else if (hasText) {
         icon = <SendIcon />
-        className = 'bg-black text-white'
+        className = PRIMARY_BUTTON_COLORS
         ariaLabel = t('composer.send')
     } else if (props.voiceEnabled) {
-        icon = <VoiceAssistantIcon size={iconSize} />
-        className = 'bg-black text-white'
+        icon = <VoiceAssistantIcon size={22} />
+        className = PRIMARY_BUTTON_COLORS
         ariaLabel = props.voiceLabel ?? t('composer.voice')
     } else {
         icon = <SendIcon />
-        className = 'bg-[#C0C0C0] text-white'
+        className = PRIMARY_BUTTON_COLORS
         ariaLabel = t('composer.send')
     }
 
@@ -687,8 +650,8 @@ export function UnifiedButton(props: {
                 aria-label={ariaLabel}
                 title={ariaLabel}
                 data-testid="composer-unified-button"
-                data-size={fillHeight ? 'fill' : 'compact'}
-                className={`flex ${unifiedButtonSizeClass(fillHeight)} items-center justify-center transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
+                data-size="round"
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--app-secondary-bg)] disabled:cursor-not-allowed disabled:bg-[var(--app-subtle-bg)] disabled:text-[var(--app-hint)] disabled:ring-0 ${className}`}
             >
                 {icon}
             </button>
@@ -725,8 +688,6 @@ export function DictationButton(props: {
     onVoiceToggle: () => void
     /** Override aria/title (dictate vs voice assistant). */
     voiceLabel?: string
-    /** Flush companion beside fill-height Send (HappyComposer omitPrimary). */
-    variant?: 'toolbar' | 'companion'
     routesToScratchlist?: boolean
 }) {
     const { t } = useTranslation()
@@ -739,8 +700,6 @@ export function DictationButton(props: {
     })) return null
 
     const label = props.voiceLabel ?? t('composer.dictate')
-    const companion = props.variant === 'companion'
-    const iconSize = companion ? 24 : 18
 
     return (
         <button
@@ -750,14 +709,10 @@ export function DictationButton(props: {
             aria-label={label}
             title={label}
             data-testid="composer-draft-voice-button"
-            data-variant={companion ? 'companion' : 'toolbar'}
-            className={
-                companion
-                    ? `flex ${draftVoiceCompanionSizeClass()} items-center justify-center bg-black text-white transition-colors hover:bg-black/90 disabled:cursor-not-allowed disabled:opacity-50`
-                    : 'flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)] disabled:cursor-not-allowed disabled:opacity-50'
-            }
+            data-variant="toolbar"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)] disabled:cursor-not-allowed disabled:opacity-50"
         >
-            <VoiceAssistantIcon size={iconSize} />
+            <VoiceAssistantIcon />
         </button>
     )
 }
@@ -812,6 +767,7 @@ export function ComposerButtons(props: {
     pendingSchedule?: PendingSchedule | null
     onSchedule?: (pending: PendingSchedule) => void
     onClearSchedule?: () => void
+    attachmentsDisabled?: boolean
     // The backend rejects scheduled-send + attachment combinations (the per-CLI
     // upload directory is torn down before a mature emit could read the files).
     // The composer must surface that constraint at UI time so the user never
@@ -830,6 +786,7 @@ export function ComposerButtons(props: {
     fastModeEnabled?: boolean
     onFastModeToggle?: () => void
     effortValueLabel?: string
+    effortValueTitle?: string
     effortValueButtonRef?: Ref<HTMLButtonElement>
     effortValueDisabled?: boolean
     effortValueOpen?: boolean
@@ -842,23 +799,25 @@ export function ComposerButtons(props: {
     scratchlistCount?: number
     onScratchlistToggle?: () => void
     /**
-     * When true, omit UnifiedButton — HappyComposer places it in a
-     * full-height column beside the input + toolbar.
+     * When true, omit UnifiedButton — HappyComposer places it inside the editor.
      */
     omitPrimaryButton?: boolean
+    modeControls?: ReactNode
 }) {
     const { t } = useTranslation()
     const { layout } = useComposerToolbarLayout()
     const isNarrowViewport = useNarrowViewport()
-    // Narrow viewports collapse the model/effort value buttons into the settings
-    // sheet, so the gear must stay reachable even when a persisted layout hides
-    // it (otherwise no session-settings trigger remains). Wide layouts keep
-    // honoring the user's hidden choice.
-    const effectiveLayout: ComposerToolbarLayout = isNarrowViewport && layout.hidden.includes('settings')
+    const narrowValues: ComposerToolbarItemId[] = []
+    if (isNarrowViewport && props.modelValueLabel) narrowValues.push('model')
+    if (isNarrowViewport && props.effortValueLabel && !layout.hidden.includes('effort')) narrowValues.push('effort')
+    const requiredItems: ComposerToolbarItemId[] = isNarrowViewport ? ['settings', ...narrowValues] : []
+    const restoredItems = requiredItems.filter(item => layout.hidden.includes(item))
+    const effectiveLayout: ComposerToolbarLayout = isNarrowViewport
         ? {
             ...layout,
-            hidden: layout.hidden.filter((item) => item !== 'settings'),
-            left: [...layout.left, 'settings'],
+            hidden: layout.hidden.filter((item) => !restoredItems.includes(item)),
+            left: [...narrowValues, ...layout.left.filter(item => !narrowValues.includes(item)), ...restoredItems.filter(item => !narrowValues.includes(item))],
+            right: layout.right.filter(item => !narrowValues.includes(item)),
         }
         : layout
     const isVoiceConnected = props.voiceStatus === 'connected'
@@ -867,7 +826,7 @@ export function ComposerButtons(props: {
 
     const hasSchedule = props.pendingSchedule != null
     const hasAttachments = props.hasAttachments ?? false
-    const attachmentsEnabled = props.attachmentsEnabled ?? true
+    const attachmentsEnabled = (props.attachmentsEnabled ?? true) && !props.attachmentsDisabled
     const toolbarJustifyContent = getComposerToolbarJustifyContent(layout.mode)
     const api = useAui()
     const handleAttachmentFiles = useCallback(async (files: readonly File[]) => {
@@ -875,13 +834,16 @@ export function ComposerButtons(props: {
         await addSelectedAttachments((file) => composer.addAttachment(file), files)
     }, [api])
 
+    // Horizontal scrolling clips vertical overflow too; keep onboarding dots
+    // and counters inside the scrollport's padding.
     return (
-        <div className="flex shrink-0 items-center gap-1 px-2 pb-2">
+        <div className="flex shrink-0 items-center gap-1 px-2">
             <div
                 data-testid="composer-toolbar-items"
-                className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-0.5 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
                 style={{ justifyContent: toolbarJustifyContent }}
             >
+                {props.modeControls}
                 <OrderedToolbarItems layout={effectiveLayout}>
                 <ToolbarItemSlot item="attachment">
                 {isNarrowViewport ? (
@@ -892,8 +854,8 @@ export function ComposerButtons(props: {
                 ) : (
                     <ComposerPrimitive.AddAttachment
                         aria-label={t('composer.attach')}
-                        title={t('composer.attach')}
-                        disabled={props.controlsDisabled || hasSchedule}
+                        title={props.attachmentsDisabled ? t('native.unsupported') : t('composer.attach')}
+                        disabled={props.controlsDisabled || hasSchedule || !attachmentsEnabled}
                         className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                         <AttachmentIcon />
@@ -951,7 +913,7 @@ export function ComposerButtons(props: {
                         type="button"
                         aria-label={props.modelValueLabel}
                         title={props.modelValueLabel}
-                        className={`flex h-8 items-center gap-1 rounded-full px-3 text-xs font-medium transition-colors ${
+                        className={`flex h-8 shrink-0 max-w-[min(16rem,60vw)] items-center gap-1 rounded-full px-2 text-xs font-medium transition-colors sm:max-w-none sm:px-3 ${
                             props.modelValueOpen
                                 ? 'bg-[var(--app-secondary-bg)] text-[var(--app-link)]'
                                 : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]'
@@ -959,7 +921,7 @@ export function ComposerButtons(props: {
                         onClick={props.onModelValueToggle}
                         disabled={props.modelValueDisabled}
                     >
-                        {props.modelValueLabel}
+                        <span className="min-w-0 truncate">{props.modelValueLabel}</span>
                         <ChevronIcon />
                     </button>
                 ) : null}
@@ -970,9 +932,9 @@ export function ComposerButtons(props: {
                     <button
                         ref={props.effortValueButtonRef}
                         type="button"
-                        aria-label={props.effortValueLabel}
-                        title={props.effortValueLabel}
-                        className={`flex h-8 items-center gap-1 rounded-full px-3 text-xs font-medium transition-colors ${
+                        aria-label={props.effortValueTitle ?? props.effortValueLabel}
+                        title={props.effortValueTitle ?? props.effortValueLabel}
+                        className={`flex h-8 shrink-0 max-w-[min(12rem,45vw)] items-center gap-1 rounded-full px-2 text-xs font-medium transition-colors sm:max-w-none sm:px-3 ${
                             props.effortValueOpen
                                 ? 'bg-[var(--app-secondary-bg)] text-[var(--app-link)]'
                                 : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]'
@@ -980,7 +942,7 @@ export function ComposerButtons(props: {
                         onClick={props.onEffortValueToggle}
                         disabled={props.effortValueDisabled}
                     >
-                        {props.effortValueLabel}
+                        <span className="min-w-0 truncate">{props.effortValueLabel}</span>
                         <ChevronIcon />
                     </button>
                 ) : null}
@@ -1112,8 +1074,7 @@ export function ComposerButtons(props: {
 
             {/*
               Draft voice/dictate: compact circle in the toolbar row (under text).
-              Primary column stays a single fill-height Send/voice control so we
-              do not steal horizontal space from the composer.
+              The primary action inside the editor switches to Send.
             */}
             <DictationButton
                 enabled={props.voiceEnabled}
@@ -1140,7 +1101,6 @@ export function ComposerButtons(props: {
                     onSend={props.onSend}
                     onVoiceToggle={props.onVoiceToggle}
                     voiceLabel={props.dictationEnabled ? t('composer.dictate') : undefined}
-                    fillHeight={false}
                     /*
                      * Derived, NOT raw scratchlistMode. Mirror SessionChat's
                      * shouldRouteToScratchlist: amber + "Send to scratchlist"

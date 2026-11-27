@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { NativeAppPromoButton, NativeAppPromoSheet } from '@/components/NativeAppPromo'
-import { useQueryClient } from '@tanstack/react-query'
+import { randomId } from '@/lib/randomId'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
     Navigate,
     Outlet,
@@ -23,10 +24,12 @@ import {
 } from '@/lib/sessionNavigation'
 import { App } from '@/App'
 import { SessionChat } from '@/components/SessionChat'
-import { SessionList } from '@/components/SessionList'
+import { SessionList, type WorkspaceSessionTarget } from '@/components/SessionList'
 import { SidebarShowButton } from '@/components/SidebarToggle'
 import { NewSession } from '@/components/NewSession'
 import { WorkspaceBrowser } from '@/components/WorkspaceBrowser'
+import { nativeWorkspaceBrowserSource, runnerWorkspaceBrowserSource } from '@/components/WorkspaceBrowserSource'
+import { selectedBrowserDirectorySearch, sessionCreationBrowseSearch, type SessionCreationBrowseSearch } from '@/routes/sessionCreationBrowse'
 import { LoadingState } from '@/components/LoadingState'
 import { useAppContext } from '@/lib/app-context'
 import { useAppGoBack } from '@/hooks/useAppGoBack'
@@ -43,7 +46,8 @@ import { useSlashCommands } from '@/hooks/queries/useSlashCommands'
 import { useSkills } from '@/hooks/queries/useSkills'
 import { buildSessionMentionSuggestions } from '@/lib/sessionMentionSuggestions'
 import { createDeferredSuggestions } from '@/lib/deferredSuggestions'
-import type { Suggestion, SuggestionRequestContext } from '@/hooks/useActiveSuggestions'
+import type { SuggestionRequestContext } from '@/hooks/useActiveSuggestions'
+import { getRunnerWorkspaceSuggestions } from '@/hooks/queries/runnerWorkspaceSuggestions'
 import { useSendMessage, type SendErrorInfo } from '@/hooks/mutations/useSendMessage'
 import type { ComposerSendError } from '@/components/AssistantChat/HappyComposer'
 import { ApiError } from '@/api/client'
@@ -65,7 +69,7 @@ import { getMergedSessionRedirectId, getSupersedingSessionId, prepareFollowSuper
 import { migrateSuppressedSendError } from '@/lib/suppressed-send-error'
 import { useConsumedMessageTarget } from '@/lib/useConsumedMessageTarget'
 import { normalizeMessageSearchTarget } from '@/lib/messageSearchTarget'
-import { buildFileMentionSearchQuery } from '@/lib/file-search-query'
+import { parseCodexNativeSessionId } from '@/codex-native/session-key'
 import FilesPage from '@/routes/sessions/files'
 import FilePage from '@/routes/sessions/file'
 import TerminalPage from '@/routes/sessions/terminal'
@@ -82,9 +86,16 @@ import SettingsAboutPage from '@/routes/settings/about'
 import SettingsStoragePage from '@/routes/settings/storage'
 import SettingsUsagePage from '@/routes/settings/usage'
 import SharePage from '@/routes/share'
+import { NativeSessionPage } from '@/codex-native/NativeSessionPage'
+import { NativeSessionCatalog } from '@/codex-native/NativeSessionCatalog'
 import { retargetSharePendingTransfer, setSharePendingTransfer } from '@/lib/sharePendingState'
 import { deleteShareTransfer, parseShareSearch } from '@/lib/shareTransfer'
 
+declare module '@tanstack/react-router' {
+    interface HistoryState {
+        newSessionWorkspaceEntry?: string
+    }
+}
 
 function BackIcon(props: { className?: string }) {
     return (
@@ -170,7 +181,7 @@ function SessionsPage() {
         })()
     }, [addToast, refetch, t])
 
-    const machineLabelsById = useMachineLabels(machines)
+    const machineLabelsById = useMachineLabels(machines, sessions)
     const machinesById = useMemo(() => {
         const byId: Record<string, typeof machines[number]> = {}
         for (const machine of machines) {
@@ -185,7 +196,9 @@ function SessionsPage() {
         [machines]
     )
     const sessionMatch = matchRoute({ to: '/sessions/$sessionId', fuzzy: true })
-    const selectedSessionId = sessionMatch && sessionMatch.sessionId !== 'new' ? sessionMatch.sessionId : null
+    const selectedRouteSessionId = sessionMatch && sessionMatch.sessionId !== 'new' ? sessionMatch.sessionId : null
+    const { session: resolvedSelectedSession } = useSession(api, selectedRouteSessionId)
+    const selectedSessionId = resolvedSelectedSession?.metadata?.nativeCodex ? resolvedSelectedSession.id : selectedRouteSessionId
     const selectedSession = useMemo(
         () => selectedSessionId ? sessions.find((session) => session.id === selectedSessionId) ?? null : null,
         [selectedSessionId, sessions]
@@ -274,12 +287,13 @@ function SessionsPage() {
             isSessionSidebarHidden(sidebarSearch) ? { sidebar: 'hidden' } : undefined,
         ))
     }, [navigate, sidebarSearch])
-    const handleNewSessionInDirectory = useCallback((args: { machineId: string | null; directory: string }) => {
+    const handleNewSessionInDirectory = useCallback(({ machineId, directory, agent, nativeEndpointId, nativeProjectId, nativeProjectName }: WorkspaceSessionTarget) => {
         navigate({
             to: '/sessions/new',
-            search: args.machineId
-                ? { directory: args.directory, machineId: args.machineId }
-                : { directory: args.directory },
+            search: nativeEndpointId
+                ? { directory, nativeEndpointId, nativeProjectId, nativeProjectName }
+                : { directory, machineId: machineId ?? undefined, agent },
+            state: { newSessionWorkspaceEntry: randomId() },
             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
     }, [navigate])
@@ -311,6 +325,7 @@ function SessionsPage() {
                         </div>
                     ) : null}
                     <SessionList
+                        footer={<NativeSessionCatalog api={api} onSelect={handleSelectSession} selectedId={selectedSessionId} />}
                         key={initializedHub === baseUrl ? 'last-seen-ready' : 'last-seen-pending'}
                         sessions={sessions}
                         selectedSessionId={selectedSessionId}
@@ -423,6 +438,17 @@ function classifySendError(
 }
 
 function SessionPage() {
+    const { api } = useAppContext()
+    const { sessionId } = useParams({ from: '/sessions/$sessionId' })
+    const { outline } = useSearch({ from: '/sessions/$sessionId' })
+    const { session, isLoading } = useSession(api, sessionId)
+    const goBack = useAppGoBack()
+    if (isLoading) return <div className="flex h-full items-center justify-center"><LoadingState /></div>
+    if (session?.metadata?.nativeCodex) return <NativeSessionPage api={api} session={session} onBack={goBack} outline={outline} />
+    return <HapiSessionPage />
+}
+
+function HapiSessionPage() {
     const { api, titleSuggestionAvailable = false } = useAppContext()
     const { t } = useTranslation()
     const goBack = useAppGoBack()
@@ -456,6 +482,7 @@ function SessionPage() {
     const {
         messages,
         warning: messagesWarning,
+        contextUsage,
         isSyncingTail: messagesSyncingTail,
         isCatchingUpFromCache: messagesCatchingUpFromCache,
         cachedTailFirstFrame: messagesCachedTailFirstFrame,
@@ -464,6 +491,8 @@ function SessionPage() {
         hasMoreNewer: messagesHasMoreNewer,
         loadMore: loadMoreMessages,
         loadNewer: loadNewerMessages,
+        prefetchHistory,
+        loadNewerHistory,
         cancelLoadMore: cancelLoadMoreMessages,
         refetch: refetchMessages,
         loadMessageContext: loadMessageContextForSession,
@@ -788,9 +817,11 @@ function SessionPage() {
 
     // Get agent type from session metadata for slash commands
     const agentType = session?.metadata?.flavor ?? 'claude'
+    const workspacePath = session?.metadata?.path
     const {
         commands: slashCommands,
         getSuggestions: getSlashSuggestions,
+        refreshCommands: refreshSlashCommands,
     } = useSlashCommands(api, sessionId, agentType)
     const {
         getSuggestions: getSkillSuggestions,
@@ -799,7 +830,7 @@ function SessionPage() {
     const { sessions: allSessions } = useSessions(api)
     const { mentionInactiveCollapsed, setMentionInactiveCollapsed } = useMentionInactiveCollapsed()
     const { machines: mentionMachines } = useMachines(api, true)
-    const mentionMachineLabelsById = useMachineLabels(mentionMachines)
+    const mentionMachineLabelsById = useMachineLabels(mentionMachines, allSessions)
     // Same fallbacks as share picker / SessionList search.
     const resolveMentionMachineLabel = useCallback((machineId: string | null) => {
         if (machineId && mentionMachineLabelsById[machineId]) {
@@ -820,7 +851,7 @@ function SessionPage() {
             // v2: segmented rich composer with inline session tokens — #1215.
             // Match via sessionMatchesQuery (share/sidebar).
             const sessionHits = buildSessionMentionSuggestions({
-                sessions: allSessions,
+                sessions: allSessions.filter(session => !session.metadata?.nativeCodex && !parseCodexNativeSessionId(session.id)),
                 query: search,
                 excludeId: sessionId,
                 resolveMachineLabel: resolveMentionMachineLabel,
@@ -829,44 +860,24 @@ function SessionPage() {
                 toggleInactive: () => setMentionInactiveCollapsed(!mentionInactiveCollapsed),
             })
 
-            if ((agentType === 'codex' || agentType === 'copilot') && api && sessionId) {
-                return fileSuggestions(JSON.stringify([sessionId, agentType, search]), sessionHits, async () => {
-                    const response = await api.searchSessionFiles(
-                        sessionId,
-                        buildFileMentionSearchQuery(search),
-                        50,
-                        context.signal
-                    )
-                    if (!response.success) throw new Error(response.error ?? 'File search failed')
-                    const fileHits: Suggestion[] = []
-                    if (response.files) {
-                        for (const file of response.files) {
-                            // Codex App Server expects @"path"; Copilot CLI uses @path (relative preferred).
-                            const mentionText = agentType === 'copilot'
-                                ? `@${file.fullPath}`
-                                : `@"${file.fullPath.replace(/(["\\])/g, '\\$1')}"`
-                            fileHits.push({
-                                key: mentionText,
-                                text: mentionText,
-                                label: `@${file.fileName}`,
-                                description: file.filePath || file.fullPath,
-                            })
-                        }
-                    }
-                    return fileHits
-                }, context)
+            if (api && sessionId && (workspacePath || agentType === 'codex' || agentType === 'copilot')) {
+                return fileSuggestions(JSON.stringify([sessionId, agentType, workspacePath, search]), sessionHits,
+                    () => getRunnerWorkspaceSuggestions(api, queryClient, sessionId, workspacePath, agentType, search, context.signal),
+                    context)
             }
             return sessionHits
         }
         if (query.startsWith('$')) {
-            return await getSkillSuggestions(query)
+            return (await getSkillSuggestions(query)).map(suggestion => ({ ...suggestion, group: 'skills' as const }))
         }
         return await getSlashSuggestions(query)
     }, [
         agentType,
         fileSuggestions,
         api,
+        queryClient,
         sessionId,
+        workspacePath,
         allSessions,
         mentionInactiveCollapsed,
         setMentionInactiveCollapsed,
@@ -967,6 +978,7 @@ function SessionPage() {
             reopenHint={cursorReopenUnverifiedHint}
             messages={messages}
             messagesWarning={messagesWarning}
+            contextUsage={contextUsage}
             hasMoreMessages={messagesHasMore}
             hasMoreNewerMessages={messagesHasMoreNewer}
             isSyncingTail={messagesSyncingTail}
@@ -981,7 +993,9 @@ function SessionPage() {
             onBack={goBack}
             onRefresh={refreshSelectedSession}
             onLoadMore={loadMoreMessages}
-            onLoadNewer={handleLoadNewerMessages}
+            onLoadContextNewer={handleLoadNewerMessages}
+            onLoadNewer={loadNewerHistory}
+            onPrefetchHistory={prefetchHistory}
             onCancelLoadMore={cancelLoadMoreMessages}
             onSend={sendMessage}
             resolveSessionIdForUpload={async (id) => (await resolveSessionId(id)).sessionId}
@@ -993,6 +1007,7 @@ function SessionPage() {
             onRetryMessage={retryMessage}
             autocompleteSuggestions={getAutocompleteSuggestions}
             availableSlashCommands={slashCommands}
+            resolveSlashCommands={refreshSlashCommands}
             sendError={sendError}
             onClearSendError={clearSendError}
             onSuppressSendErrorRestore={suppressSendErrorRestore}
@@ -1028,13 +1043,12 @@ function SessionPage() {
 
 function SessionDetailRoute() {
     const { api } = useAppContext()
-    const pathname = useLocation({ select: location => location.pathname })
+    const matchRoute = useMatchRoute()
     const { sessionId } = useParams({ from: '/sessions/$sessionId' })
     const navigate = useNavigate()
     const { session, notFound: sessionNotFound } = useSession(api, sessionId)
     useSessionBrowserTitle(session)
-    const basePath = `/sessions/${sessionId}`
-    const isChat = pathname === basePath || pathname === `${basePath}/`
+    const isChat = Boolean(matchRoute({ to: '/sessions/$sessionId', fuzzy: false }))
     const supersedingSessionId = getSupersedingSessionId(sessionId, session?.metadata)
     const observedSessionRef = useRef<{
         sessionId: string
@@ -1112,7 +1126,13 @@ function NewSessionPage() {
     const queryClient = useQueryClient()
     const { machines, isLoading: machinesLoading, error: machinesError } = useMachines(api, true)
     const { t } = useTranslation()
-    const { directory: initialDirectory, machineId: initialMachineId, shareTransferId } = newSessionRoute.useSearch()
+    const {
+        directory: initialDirectory, machineId: initialMachineId, agent: initialAgent,
+        nativeEndpointId: initialNativeEndpointId, nativeProjectId: initialNativeProjectId,
+        nativeProjectName: initialNativeProjectName, shareTransferId, browseDraftId,
+    } = newSessionRoute.useSearch()
+    const workspaceEntry = useLocation({ select: location => location.state.newSessionWorkspaceEntry })
+    const browseNavigationRef = useRef(false)
 
     const handleCancel = useCallback(() => {
         if (shareTransferId) {
@@ -1145,17 +1165,34 @@ function NewSessionPage() {
         })
     }, [navigate, queryClient, shareTransferId])
 
-    const handleChooseFolder = useCallback((args: { machineId: string | null; directory: string }) => {
+    const handleChooseFolder = useCallback(async (args: { machineId: string | null; nativeEndpointId?: string; directory: string; browseDraftId: string }) => {
+        if (browseNavigationRef.current) return
+        browseNavigationRef.current = true
         // Forward the currently-selected machine so /browse opens scoped to
         // it rather than falling back to `hapi:lastMachineId`, which can
         // disagree if the user changed machines without yet creating a
         // session. Preserve shareTransferId so a share-target spawn that
         // detours through /browse still seeds the composer after success.
-        const search: { machineId?: string; shareTransferId?: string } = {}
+        const search: SessionCreationBrowseSearch = {}
         if (args.machineId) search.machineId = args.machineId
+        if (args.nativeEndpointId) search.nativeEndpointId = args.nativeEndpointId
+        if (args.nativeEndpointId && args.nativeEndpointId === initialNativeEndpointId) {
+            search.nativeProjectId = initialNativeProjectId
+            search.nativeProjectName = initialNativeProjectName
+        }
+        if (args.machineId && args.machineId === initialMachineId) search.agent = initialAgent
+        search.directory = args.directory
         if (shareTransferId) search.shareTransferId = shareTransferId
-        navigate({ to: '/browse', search })
-    }, [navigate, shareTransferId])
+        search.browseDraftId = args.browseDraftId
+        try {
+            // Preserve the return destination for the header and browser Back
+            // controls, including a form whose execution directory is empty.
+            await navigate({ to: '/sessions/new', search, replace: true, state: { newSessionWorkspaceEntry: workspaceEntry } })
+            await navigate({ to: '/browse', search })
+        } finally {
+            browseNavigationRef.current = false
+        }
+    }, [navigate, shareTransferId, initialAgent, initialMachineId, initialNativeEndpointId, initialNativeProjectId, initialNativeProjectName, workspaceEntry])
 
     return (
         <div className="flex h-full min-h-0 flex-col">
@@ -1183,6 +1220,7 @@ function NewSessionPage() {
                 ) : null}
 
                 <NewSession
+                    key={workspaceEntry}
                     api={api}
                     machines={machines}
                     isLoading={machinesLoading}
@@ -1191,6 +1229,11 @@ function NewSessionPage() {
                     onChooseFolder={handleChooseFolder}
                     initialDirectory={initialDirectory}
                     initialMachineId={initialMachineId}
+                    initialAgent={initialAgent}
+                    initialNativeEndpointId={initialNativeEndpointId}
+                    initialNativeProjectId={initialNativeProjectId}
+                    initialNativeProjectName={initialNativeProjectName}
+                    browseDraftId={browseDraftId}
                 />
             </div>
         </div>
@@ -1203,16 +1246,26 @@ function BrowsePage() {
     const goBack = useAppGoBack()
     const { machines, isLoading: machinesLoading } = useMachines(api, true)
     const { t } = useTranslation()
-    const { machineId: initialMachineId, shareTransferId } = browseRoute.useSearch()
+    const context = browseRoute.useSearch()
+    const { machineId: initialMachineId, nativeEndpointId, directory: initialDirectory } = context
+    const queryClient = useQueryClient()
+    const endpoints = useQuery({
+        queryKey: ['codex-native', 'endpoints'],
+        queryFn: () => api.getCodexNativeEndpoints(),
+        enabled: Boolean(nativeEndpointId),
+        staleTime: 30_000,
+    })
+    const source = useMemo(() => nativeEndpointId
+        ? nativeWorkspaceBrowserSource(api, endpoints.data?.endpoints ?? [], endpoints.isPending, nativeEndpointId, initialDirectory)
+        : runnerWorkspaceBrowserSource(api, machines, machinesLoading, () => { void queryClient.invalidateQueries({ queryKey: queryKeys.machines }) }),
+    [api, nativeEndpointId, initialDirectory, endpoints.data, endpoints.isPending, machines, machinesLoading, queryClient])
 
     const handleStartSession = useCallback((machineId: string, directory: string) => {
         navigate({
             to: '/sessions/new',
-            search: shareTransferId
-                ? { directory, machineId, shareTransferId }
-                : { directory, machineId }
+            search: selectedBrowserDirectorySearch(machineId, directory, context)
         })
-    }, [navigate, shareTransferId])
+    }, [navigate, context])
 
     return (
         <div className="flex h-full min-h-0 flex-col">
@@ -1231,11 +1284,10 @@ function BrowsePage() {
 
             <div className="flex-1 min-h-0">
                 <WorkspaceBrowser
-                    api={api}
-                    machines={machines}
-                    machinesLoading={machinesLoading}
+                    source={source}
                     onStartSession={handleStartSession}
-                    initialMachineId={initialMachineId}
+                    initialMachineId={nativeEndpointId ?? initialMachineId}
+                    initialDirectory={initialDirectory}
                 />
             </div>
         </div>
@@ -1314,6 +1366,7 @@ const sessionTerminalRoute = createRoute({
 
 type SessionFileSearch = {
     path: string
+    line?: number
     staged?: boolean
     tab?: 'changes' | 'directories'
     query?: string
@@ -1343,6 +1396,8 @@ const sessionFileRoute = createRoute({
         const origin = search.origin === 'chat' ? 'chat' : undefined
 
         const result: SessionFileSearch = { path }
+        const line = Number(search.line)
+        if (Number.isInteger(line) && line > 0) result.line = line
         if (staged !== undefined) {
             result.staged = staged
         }
@@ -1360,45 +1415,24 @@ const sessionFileRoute = createRoute({
     component: FilePage,
 })
 
-type NewSessionSearch = {
-    directory?: string
-    machineId?: string
-    shareTransferId?: string
-}
-
 const newSessionRoute = createRoute({
     getParentRoute: () => sessionsRoute,
     path: 'new',
-    validateSearch: (search: Record<string, unknown>): NewSessionSearch => {
-        const result: NewSessionSearch = {}
-        if (typeof search.directory === 'string' && search.directory) {
-            result.directory = search.directory
-        }
-        if (typeof search.machineId === 'string' && search.machineId) {
-            result.machineId = search.machineId
-        }
-        if (typeof search.shareTransferId === 'string' && search.shareTransferId) {
-            result.shareTransferId = search.shareTransferId
-        }
-        return result
-    },
+    validateSearch: sessionCreationBrowseSearch,
     component: NewSessionPage,
 })
 
 const browseRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/browse',
-    validateSearch: (search: Record<string, unknown>): { machineId?: string; shareTransferId?: string } => {
-        const result: { machineId?: string; shareTransferId?: string } = {}
-        if (typeof search.machineId === 'string' && search.machineId) {
-            result.machineId = search.machineId
-        }
-        if (typeof search.shareTransferId === 'string' && search.shareTransferId) {
-            result.shareTransferId = search.shareTransferId
-        }
-        return result
-    },
+    validateSearch: sessionCreationBrowseSearch,
     component: BrowsePage,
+})
+
+const codexNativeRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/codex-native',
+    component: () => <Navigate to="/sessions" replace />,
 })
 
 const settingsRoute = createRoute({
@@ -1497,6 +1531,7 @@ export const routeTree = rootRoute.addChildren([
         ]),
     ]),
     browseRoute,
+    codexNativeRoute,
     settingsRoute.addChildren([
         settingsIndexRoute,
         settingsGeneralRoute,

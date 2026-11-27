@@ -65,6 +65,7 @@ function Pipeline({ state, api, concise, search, running = false, sessionId = st
     const boundary = resolveLatestCompletedBoundaryIdForView(state.viewMode, current, memory, revision, scope)
     const session = { id: sessionId, active: true, thinking: running, activeTurnStartedAt: running ? 1 : null } as Session
     const runtime = useHappyRuntime({ session, blocks: visible, messagesVersion: state.messagesVersion, historyVersion: state.historyVersion,
+        cacheResetRevision: JSON.stringify([state.epoch, concise && !search]),
         viewMode: state.viewMode, isSending: false, isRunning: running, onSendMessage: () => {}, onAbort: async () => {} })
     return <I18nProvider><AssistantRuntimeProvider runtime={runtime}><HappyChatProvider value={{ api, sessionId,
         metadata: { capabilities: { conversationHistory: { forkCurrent: true } } } as SessionMetadataSummary,

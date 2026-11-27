@@ -3,6 +3,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffec
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
+import { CREATABLE_AGENT_FLAVORS, type AgentFlavor } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import {
     buildSessionSearchScoreIndex,
@@ -155,6 +156,7 @@ import { formatGithubPrChipDetailParts, SessionPrChip } from '@/components/Sessi
 import { useScratchlistSessionIds } from '@/hooks/queries/useScratchlistSessionIds'
 import { CalendarIcon, formatDateValue, parseLocalDate, SessionDateRangePicker } from '@/components/SessionDateFilter'
 import { Spinner } from '@/components/Spinner'
+import { NativeProjectActions, NativeThreadDialogs } from '@/codex-native/NativeCatalogActions'
 import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { useAddToast } from '@/lib/toast-context'
 import {
@@ -207,6 +209,18 @@ type SessionGroup = {
     latestOrderAt: number
     hasActiveSession: boolean
     hasPinnedSession: boolean
+    nativeEndpointId?: string
+    nativeProjectId?: string | null
+    nativeDesktopOnly?: boolean
+}
+
+export type WorkspaceSessionTarget = {
+    machineId: string | null
+    directory: string
+    agent?: AgentFlavor
+    nativeEndpointId?: string
+    nativeProjectId?: string
+    nativeProjectName?: string
 }
 
 export type SessionSearchMode = 'default' | 'exclude'
@@ -386,7 +400,7 @@ type MachineGroup = {
 export const UNKNOWN_MACHINE_ID = '__unknown__'
 export const GROUP_SESSION_PREVIEW_LIMIT = DEFAULT_SESSION_PREVIEW_LIMIT
 
-const MACHINE_LOCAL_AGENT_FLAVORS = new Set(['codex', 'claude', 'pi', 'opencode'])
+const MACHINE_LOCAL_AGENT_FLAVORS = new Set(['codex', 'claude', 'pi', 'opencode', 'cursor'])
 
 export function getSessionDedupKey(session: SessionSummary): string | null {
     const agentId = session.metadata?.agentSessionId?.trim()
@@ -565,12 +579,15 @@ export function groupSessionsByDirectory(
     const groups = new Map<string, { directory: string; machineId: string | null; sessions: SessionSummary[] }>()
 
     sessions.forEach(session => {
-        const path = getSessionProjectPath(session.metadata) ?? 'Other'
+        const path = session.metadata?.nativeCodex?.projectPath ?? getSessionProjectPath(session.metadata) ?? 'Other'
         const machineId = session.metadata?.machineId ?? null
-        const key = `${machineId ?? UNKNOWN_MACHINE_ID}::${path}`
+        const native = session.metadata?.nativeCodex
+        const groupId = native?.projectId ?? native?.desktopProjectId
+        const identity = native ? `native:${native.endpointId}:${groupId ? `project:${groupId}` : 'projectless'}` : path
+        const key = `${machineId ?? UNKNOWN_MACHINE_ID}::${identity}`
         if (!groups.has(key)) {
             groups.set(key, {
-                directory: path,
+                directory: native && !groupId ? '' : path,
                 machineId,
                 sessions: []
             })
@@ -590,7 +607,8 @@ export function groupSessionsByDirectory(
             )
             const hasActiveSession = group.sessions.some(s => s.active)
             const hasPinnedSession = group.sessions.some(s => s.pinned)
-            const displayName = getSessionProjectLabel(group.directory)
+            const displayName = group.sessions.find(session => session.metadata?.nativeCodex?.projectName)?.metadata?.nativeCodex?.projectName ?? getSessionProjectLabel(group.directory)
+            const native = group.sessions[0]?.metadata?.nativeCodex
 
             return {
                 key,
@@ -600,7 +618,8 @@ export function groupSessionsByDirectory(
                 sessions: sortedSessions,
                 latestOrderAt,
                 hasActiveSession,
-                hasPinnedSession
+                hasPinnedSession,
+                ...(native ? { nativeEndpointId: native.endpointId, nativeProjectId: native.projectId ?? native.desktopProjectId ?? null, nativeDesktopOnly: Boolean(native.desktopProjectId && !native.projectId) } : {})
             }
         })
         .sort((a, b) => {
@@ -1484,7 +1503,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const [linkPrOpen, setLinkPrOpen] = useState(false)
     const [exportOpen, setExportOpen] = useState(false)
     const [archiveOpen, setArchiveOpen] = useState(false)
-    const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
+    const githubPrAwarenessEnabled = !s.metadata?.nativeCodex && Boolean(features?.githubPrAwareness.enabled)
     const prChipDisplay = features?.prChipDisplay
     const forkFlow = useForkFlow({
         session: s,
@@ -1497,6 +1516,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const rowButtonRef = useRef<HTMLButtonElement>(null)
     const quickUnpinFocusRef = useContext(QuickUnpinFocusContext)
     const panelOpen = useContext(CollapsiblePanelOpenContext)
+    const [nativeDialog, setNativeDialog] = useState<'hide' | 'move' | null>(null)
     const {
         status: cursorChatStoreStatus,
         isApplicable: cursorChatStoreApplicable,
@@ -1529,7 +1549,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     )
     const [reopenError, setReopenError] = useState<string | null>(null)
     const holdPanel = useContext(CollapsiblePanelHoldContext)
-    const overlayOpen = menuOpen || renameOpen || linkPrOpen || exportOpen || archiveOpen || forkFlowOpen || reopenError !== null
+    const overlayOpen = menuOpen || renameOpen || linkPrOpen || exportOpen || archiveOpen || nativeDialog !== null || forkFlowOpen || reopenError !== null
     useEffect(() => {
         if (!overlayOpen || !holdPanel) return
         holdPanel(true)
@@ -1576,7 +1596,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const isPinned = Boolean(s.pinned || s.globalPinned)
     // The row can lose its pinned flags before the unpin request settles;
     // keep the spinner until it does.
-    const showQuickUnpin = isPinned || quickUnpinPending
+    const showQuickUnpin = !s.metadata?.nativeCodex && (isPinned || quickUnpinPending)
     const handleQuickUnpin = async (event: MouseEvent<HTMLButtonElement>) => {
         const hadFocus = rowRef.current?.contains(document.activeElement) ?? false
         if (event.detail === 0 && hadFocus && quickUnpinFocusRef) {
@@ -1634,7 +1654,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     // The row can turn inactive before the archive request settles (the hub
     // still confirms cleanup); keep the spinner until it does.
     const canArchive = s.active || isLiveLifecycleState(s.metadata?.lifecycleState)
-    const showQuickArchive = s.active || quickArchivePending
+    const showQuickArchive = !s.metadata?.nativeCodex && (s.active || quickArchivePending)
     const quickActionCount = (showQuickUnpin ? 1 : 0) + (showQuickArchive ? 1 : 0)
     const hasQuickAction = quickActionCount > 0
     const handleQuickArchive = async () => {
@@ -1669,9 +1689,9 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         }
     }
 
-    const supportsCurrentFork = s.active && s.metadata?.flavor === 'codex'
+    const supportsCurrentFork = !s.metadata?.nativeCodex && s.active && s.metadata?.flavor === 'codex'
         && s.metadata?.conversationHistory?.forkCurrent === true
-    const supportsArchivedFork = !s.active && s.metadata?.flavor === 'codex'
+    const supportsArchivedFork = !s.metadata?.nativeCodex && !s.active && s.metadata?.flavor === 'codex'
         && s.metadata?.lifecycleState === 'archived'
         && Boolean(s.metadata.agentSessionId && s.metadata.machineId)
     const supportsCompletedFork = s.metadata?.conversationHistory?.forkLatestCompleted === true
@@ -1831,6 +1851,10 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
             </div>
 
             <SessionActionMenu
+                disabledActions={s.metadata?.nativeCodex ? {
+                    pin: t('native.unsupported'), export: t('native.unsupported'), delete: t('native.unsupported'), reopen: t('native.unsupported'),
+                    ...(s.metadata.nativeCodex.available === false ? { rename: t('native.unavailable'), archive: t('native.unavailable') } : {})
+                } : undefined}
                 isOpen={menuOpen}
                 onClose={() => setMenuOpen(false)}
                 sessionId={s.id}
@@ -1854,6 +1878,8 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 reopenDisabledReason={cursorReopenDisabledReason}
                 reopenHint={cursorReopenUnverifiedHint}
                 onDelete={() => props.onRequestDelete(s)}
+                onHide={s.metadata?.nativeCodex && api ? () => setNativeDialog('hide') : undefined}
+                onMoveToProject={s.metadata?.nativeCodex && api ? () => setNativeDialog('move') : undefined}
                 anchorPoint={menuAnchorPoint}
             />
 
@@ -1903,6 +1929,8 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 />
             ) : null}
 
+            {nativeDialog && api && s.metadata?.nativeCodex ? <NativeThreadDialogs api={api} session={s} mode={nativeDialog} onClose={() => setNativeDialog(null)} /> : null}
+
             {reopenError ? (
                 <ConfirmDialog
                     isOpen={true}
@@ -1921,12 +1949,13 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 <RenameSessionDialog
                     isOpen={true}
                     onClose={() => setRenameOpen(false)}
+                    titleLockAvailable={!s.metadata?.nativeCodex}
                     currentName={sessionName}
                     currentTitleLocked={s.metadata?.titleLocked === true}
                     sessionId={s.id}
                     onRename={renameSession}
-                    onSuggestTitle={api && titleSuggestionAvailable ? suggestSessionTitle : undefined}
-                    onUpdateSummary={api && titleSuggestionAvailable ? updateSessionSummary : undefined}
+                    onSuggestTitle={api && !s.metadata?.nativeCodex && titleSuggestionAvailable ? suggestSessionTitle : undefined}
+                    onUpdateSummary={api && !s.metadata?.nativeCodex && titleSuggestionAvailable ? updateSessionSummary : undefined}
                     isPending={isPending}
                 />
             ) : null}
@@ -2014,10 +2043,11 @@ function PullRefreshIcon(props: { rotation: number }) {
 }
 
 export function SessionList(props: {
+    footer?: React.ReactNode
     sessions: SessionSummary[]
     onSelect: (sessionId: string, targetMessageId?: string, targetMessageQuery?: string, pendingRequestId?: string) => void
     onNewSession: () => void
-    onNewSessionInDirectory?: (args: { machineId: string | null; directory: string }) => void
+    onNewSessionInDirectory?: (target: WorkspaceSessionTarget) => void
     onBrowse?: () => void
     onRefresh: () => Promise<unknown> | void
     isLoading: boolean
@@ -2815,7 +2845,7 @@ export function SessionList(props: {
                                             selected={s.id === selectedSessionId}
                                             showDetailedStatus={showDetailedStatus}
                                             inRunningSection
-                                            projectLabel={getSessionProjectLabel(getSessionProjectPath(s.metadata) ?? 'Other')}
+                                            projectLabel={s.metadata?.nativeCodex ? s.metadata.nativeCodex.projectName ?? t('newSession.native.noWorkspace') : getSessionProjectLabel(getSessionProjectPath(s.metadata) ?? 'Other')}
                                             machineLabel={showMachineFilterBar && activeMachineFilter === null
                                                 ? resolveMachineLabel(s.metadata?.machineId ?? null)
                                                 : undefined}
@@ -2836,11 +2866,27 @@ export function SessionList(props: {
         )
     }
 
-    const getNewSessionInGroup = (group: SessionGroup) => (
-        onNewSessionInDirectory && group.directory !== 'Other'
-            ? () => onNewSessionInDirectory({ machineId: group.machineId, directory: group.directory })
-            : undefined
-    )
+    const getNewSessionInGroup = (group: SessionGroup) => {
+        if (!onNewSessionInDirectory || !group.directory || group.directory === 'Other') return undefined
+        return () => {
+            const target: WorkspaceSessionTarget = { machineId: group.machineId, directory: group.directory }
+            if (group.nativeEndpointId) {
+                target.nativeEndpointId = group.nativeEndpointId
+                if (group.nativeProjectId && !group.nativeDesktopOnly) {
+                    target.nativeProjectId = group.nativeProjectId
+                    target.nativeProjectName = group.displayName
+                }
+            } else {
+                const latest = group.sessions.reduce<SessionSummary | undefined>((current, session) => {
+                    const flavor = session.metadata?.flavor
+                    return CREATABLE_AGENT_FLAVORS.some(value => value === flavor) && (!current || session.updatedAt > current.updatedAt)
+                        ? session : current
+                }, undefined)
+                target.agent = CREATABLE_AGENT_FLAVORS.find(value => value === latest?.metadata?.flavor)
+            }
+            onNewSessionInDirectory(target)
+        }
+    }
 
     const renderNewSessionInGroupButton = (group: SessionGroup) => {
         const onNew = getNewSessionInGroup(group)
@@ -2863,9 +2909,10 @@ export function SessionList(props: {
     const renderActionOnlyGroupHeader = (group: SessionGroup) => {
         // With multiple machines in the unfiltered view, disambiguate
         // same-named directories by suffixing the machine label.
+        const groupName = group.nativeEndpointId && group.nativeProjectId === null ? t('newSession.native.noWorkspace') : group.displayName
         const groupTitle = showMachineFilterBar && activeMachineFilter === null
-            ? `${group.displayName} · ${resolveMachineLabel(group.machineId)}`
-            : group.displayName
+            ? `${groupName} · ${resolveMachineLabel(group.machineId)}`
+            : groupName
         return (
             <div key={group.key} data-session-scroll-anchor>
                 <ProjectGroupRow
@@ -2873,13 +2920,14 @@ export function SessionList(props: {
                     directory={group.directory}
                     displayName={groupTitle}
                     sessions={projectSessionsByKey.get(group.key) ?? group.sessions}
-                    api={api}
+                    api={group.nativeEndpointId ? null : api}
                     onNewSession={getNewSessionInGroup(group)}
                 >
                     <span className="font-medium text-sm truncate flex-1">
                         {groupTitle}
                     </span>
-                    <CopyPathButton path={group.directory} className="opacity-0 group-hover/project:opacity-100 transition-opacity duration-150" />
+                    {group.nativeEndpointId && group.nativeProjectId && api ? <NativeProjectActions api={api} endpointId={group.nativeEndpointId} projectId={group.nativeProjectId} name={group.displayName} desktopOnly={group.nativeDesktopOnly} /> : null}
+                    {group.directory ? <CopyPathButton path={group.directory} className="opacity-0 group-hover/project:opacity-100 transition-opacity duration-150" /> : null}
                     {renderNewSessionInGroupButton(group)}
                 </ProjectGroupRow>
             </div>
@@ -2926,9 +2974,10 @@ export function SessionList(props: {
         const expandCount = Math.min(sessionPreviewLimit, hiddenSessionCount)
         // With multiple machines in the unfiltered view, disambiguate
         // same-named directories by suffixing the machine label.
+        const groupName = group.nativeEndpointId && group.nativeProjectId === null ? t('newSession.native.noWorkspace') : group.displayName
         const groupTitle = showMachineFilterBar && activeMachineFilter === null
-            ? `${group.displayName} · ${resolveMachineLabel(group.machineId)}`
-            : group.displayName
+            ? `${groupName} · ${resolveMachineLabel(group.machineId)}`
+            : groupName
         return (
             <div key={group.key} data-session-scroll-anchor>
                 <ProjectGroupRow
@@ -2936,7 +2985,7 @@ export function SessionList(props: {
                     directory={group.directory}
                     displayName={groupTitle}
                     sessions={projectSessionsByKey.get(group.key) ?? group.sessions}
-                    api={api}
+                    api={group.nativeEndpointId ? null : api}
                     onClick={() => toggleGroup(group.key, isCollapsed)}
                     expanded={!isCollapsed}
                     onNewSession={getNewSessionInGroup(group)}
@@ -2945,7 +2994,8 @@ export function SessionList(props: {
                     <span className="font-medium text-sm truncate flex-1">
                         {groupTitle}
                     </span>
-                    <CopyPathButton path={group.directory} className="opacity-0 group-hover/project:opacity-100 transition-opacity duration-150" />
+                    {group.nativeEndpointId && group.nativeProjectId && api ? <NativeProjectActions api={api} endpointId={group.nativeEndpointId} projectId={group.nativeProjectId} name={group.displayName} desktopOnly={group.nativeDesktopOnly} /> : null}
+                    {group.directory ? <CopyPathButton path={group.directory} className="opacity-0 group-hover/project:opacity-100 transition-opacity duration-150" /> : null}
                     {renderNewSessionInGroupButton(group)}
                     <span className="text-[11px] tabular-nums text-[var(--app-hint)] shrink-0">
                         ({group.sessions.length})
@@ -3782,7 +3832,7 @@ export function SessionList(props: {
                                             selected={s.id === selectedSessionId}
                                             showDetailedStatus={showDetailedStatus}
                                             inRunningSection
-                                            projectLabel={getSessionProjectLabel(getSessionProjectPath(s.metadata) ?? 'Other')}
+                                            projectLabel={s.metadata?.nativeCodex ? s.metadata.nativeCodex.projectName ?? t('newSession.native.noWorkspace') : getSessionProjectLabel(getSessionProjectPath(s.metadata) ?? 'Other')}
                                             machineLabel={showMachineFilterBar && activeMachineFilter === null
                                                 ? resolveMachineLabel(s.metadata?.machineId ?? null)
                                                 : undefined}
@@ -3810,6 +3860,7 @@ export function SessionList(props: {
                 })}
                 {groups.map(renderDirectoryGroup)}
                 {actionOnlyGroups.map(renderActionOnlyGroupHeader)}
+                {props.footer}
             </SessionListScrollAnchor>
             </QuickUnpinFocusContext.Provider>
             </div>

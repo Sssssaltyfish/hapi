@@ -12,7 +12,7 @@ import SettingsVoiceVoicesPage from './voice-voices'
 import SettingsVoiceAdvancedPage from './voice-advanced'
 import SettingsUsagePage from './usage'
 
-const { context, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setCodexExplorationCollapsed, setVoice, setAppBadgeEnabled } = vi.hoisted(() => ({
+const { context, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setToolGroupsCollapsed, setVoice, setAppBadgeEnabled } = vi.hoisted(() => ({
     context: { token: '' },
     navigate: vi.fn(),
     setAppearance: vi.fn(),
@@ -20,7 +20,7 @@ const { context, navigate, setAppearance, setColorTheme, setFontScale, setTermin
     setFontScale: vi.fn(),
     setTerminalFontSize: vi.fn(),
     setComposerEnterBehavior: vi.fn(),
-    setCodexExplorationCollapsed: vi.fn(),
+    setToolGroupsCollapsed: vi.fn(),
     setVoice: vi.fn(),
     setAppBadgeEnabled: vi.fn(),
 }))
@@ -223,8 +223,8 @@ vi.mock('@/hooks/useComposerEnterBehavior', () => ({
     ],
 }))
 
-vi.mock('@/hooks/useCodexExplorationCollapse', () => ({
-    useCodexExplorationCollapse: () => ({ codexExplorationCollapsed: true, setCodexExplorationCollapsed }),
+vi.mock('@/hooks/useToolGroupCollapse', () => ({
+    useToolGroupCollapse: () => ({ toolGroupsCollapsed: true, setToolGroupsCollapsed }),
 }))
 
 vi.mock('@/hooks/useChatSurfaceColors', () => ({
@@ -368,7 +368,7 @@ describe('responsive settings pages', () => {
         expect(screen.getByRole('checkbox', { name: 'Show status summaries in chat' })).toBeInTheDocument()
         fireEvent.click(screen.getByRole('radio', { name: '简体中文' }))
         expect(localStorage.getItem('hapi-lang')).toBe('zh-CN')
-        expect(screen.getByText('选择是否让受支持的智能体输出状态摘要，以及是否在聊天中显示。')).toBeInTheDocument()
+        expect(screen.getByText(/默认关闭。开启后会要求受支持的智能体/)).toBeInTheDocument()
     })
 
     it('explains and keeps summary generation separate from chat display', async () => {
@@ -380,11 +380,10 @@ describe('responsive settings pages', () => {
         renderPage(<SettingsGeneralPage />)
 
         expect(await screen.findByRole('heading', { name: 'Session status summaries' })).toBeInTheDocument()
-        expect(screen.getByText('Choose whether supported agents emit status summaries and whether they appear in chat.')).toBeInTheDocument()
         expect(await screen.findByRole('checkbox', { name: 'Emit status summaries' })).toBeInTheDocument()
         expect(screen.getByText('Off by default. When enabled, supported agents are asked to add a trailing AGENT_NOTIFY_SUMMARY line after each turn for notifications and background work records. Applies to new/resumed sessions. (Supported: Claude, Codex, OpenCode, remote Grok, Cursor ACP; not yet supported: local Grok)')).toBeInTheDocument()
         expect(screen.queryByRole('heading', { name: 'Chat display', level: 3 })).not.toBeInTheDocument()
-        expect(screen.getByText('Only affects display in chat and copied content; it does not affect summary generation, notifications, or background work records. When on, a status row is shown; when off, it is hidden. Stored messages remain unchanged.')).toBeInTheDocument()
+        expect(screen.getByText('Also controls copied text; notifications are unaffected.')).toBeInTheDocument()
 
         fireEvent.click(screen.getByRole('checkbox', { name: 'Emit status summaries' }))
         await waitFor(() => {
@@ -424,7 +423,7 @@ describe('responsive settings pages', () => {
     it('keeps the session status description visible with its choice group', () => {
         renderPage(<SettingsDisplayPage />)
 
-        const description = screen.getByText('Choose which status hints appear in the session list. Basic shows runtime state; Extended also shows permission, input, background-task, new-activity, and scheduled-message hints (clock icon).')
+        const description = screen.getByText('Extended adds permission, input, background-task and activity hints.')
         const choices = screen.getByRole('radiogroup', { name: 'Session list status hints' })
         expect(screen.getByRole('radio', { name: 'Basic' })).toBeInTheDocument()
         expect(screen.getByRole('radio', { name: 'Extended' })).toBeInTheDocument()
@@ -447,56 +446,38 @@ describe('responsive settings pages', () => {
         expect(getHubSettings).not.toHaveBeenCalled()
     })
 
-    it('shows one three-level tool card control with a persistent live preview', () => {
+    it('offers the three verbosity levels independently from group collapse', () => {
         renderPage(<SettingsChatPage />)
-        fireEvent.click(screen.getByRole('radio', { name: 'Insert newline' }))
-        expect(setComposerEnterBehavior).toHaveBeenCalledWith('newline')
-
-        expect(screen.getByRole('radiogroup', { name: 'Display Style' })).toBeInTheDocument()
-        expect(screen.getByRole('radio', { name: 'Combined' })).toBeInTheDocument()
-        expect(screen.getByRole('radio', { name: 'Combined' })).toBeChecked()
-        expect(screen.getByRole('radio', { name: 'Compact' })).toBeInTheDocument()
-        expect(screen.getByRole('radio', { name: 'Detailed' })).toBeInTheDocument()
-        expect(screen.getByText('Combine consecutive tool calls into one card')).toBeInTheDocument()
-        expect(screen.getByText('Edit project files')).toBeInTheDocument()
-        expect(screen.getByText('Edit 2')).toBeInTheDocument()
-        const groupedPreview = screen.getByTestId('tool-card-display-preview')
-        const groupedPreviewContent = screen.getByTestId('tool-card-display-preview-content')
-        expect(groupedPreview.className).toContain('bg-[var(--app-bg)]')
-        expect(groupedPreviewContent.className).not.toContain('min-h-')
-        expect(groupedPreviewContent).not.toHaveAttribute('inert')
-        expect(groupedPreviewContent).not.toHaveAttribute('aria-hidden')
-
-        fireEvent.click(within(groupedPreviewContent).getByText('Edit project files'))
-        expect(within(groupedPreviewContent).getAllByText('Apply changes')).toHaveLength(2)
-
-        fireEvent.click(screen.getByRole('radio', { name: 'Compact' }))
-        expect(screen.getByText('Show each tool separately; terminal cards show commands only')).toBeInTheDocument()
-        expect(screen.getByText('bun run test:web -- toolGroups.test.ts')).toBeInTheDocument()
-        expect(screen.getByText('git diff --stat')).toBeInTheDocument()
-        expect(screen.queryByText('12 tests passed')).not.toBeInTheDocument()
-
-        fireEvent.click(screen.getByRole('radio', { name: 'Detailed' }))
-        expect(screen.getByText('Show each tool separately; terminal cards include an output preview')).toBeInTheDocument()
-        const detailedPreview = within(screen.getByTestId('tool-card-display-preview-content'))
-        expect(detailedPreview.getByText('Input')).toBeInTheDocument()
-        expect(detailedPreview.getByText('Result')).toBeInTheDocument()
-        expect(detailedPreview.getByText('12 tests passed')).toBeInTheDocument()
-        expect(screen.getByText('Combined Tool Use Background')).toBeInTheDocument()
+        const display = screen.getByRole('radiogroup', { name: 'Tool Call Display' })
+        expect(within(display).getByRole('radio', { name: /Minimal/ })).toBeInTheDocument()
+        expect(within(display).getByRole('radio', { name: /Compact/ })).toBeInTheDocument()
+        expect(within(display).getByRole('radio', { name: /Detailed/ })).toBeInTheDocument()
     })
 
-    it('only enables the Codex exploration collapse switch outside grouped mode', () => {
+    it('persists composer send behavior and validates the long-paste threshold', () => {
+        renderPage(<SettingsChatPage />)
+        fireEvent.click(screen.getByRole('radio', { name: /Steer/ }))
+        expect(localStorage.getItem('hapi-composer-send-mode')).toBe('steer')
+
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Paste long text as a file' }))
+        const threshold = screen.getByRole('spinbutton', { name: 'Minimum characters' })
+        fireEvent.change(threshold, { target: { value: '512' } })
+        fireEvent.blur(threshold)
+        expect(JSON.parse(localStorage.getItem('hapi-long-paste-attachment') ?? '{}')).toEqual({ enabled: true, threshold: 512 })
+        fireEvent.change(threshold, { target: { value: '0' } })
+        fireEvent.blur(threshold)
+        expect(threshold).toHaveValue(512)
+    })
+
+    it('allows the shared group collapse preference at every verbosity level', () => {
         renderPage(<SettingsChatPage />)
 
-        const toggle = screen.getByRole('checkbox', { name: 'Collapse explored tool groups' })
+        const toggle = screen.getByRole('checkbox', { name: 'Collapse grouped tool calls by default' })
         expect(toggle).toBeChecked()
-        expect(toggle).toBeDisabled()
-        expect(screen.getByText('Collapse Codex read and search activity; click to view details.')).toBeInTheDocument()
-
-        fireEvent.click(screen.getByRole('radio', { name: 'Compact' }))
+        expect(screen.getByText('Keep related tool calls collapsed until you open the group, at every preview level.')).toBeInTheDocument()
         expect(toggle).toBeEnabled()
         fireEvent.click(toggle)
-        expect(setCodexExplorationCollapsed).toHaveBeenCalledWith(false)
+        expect(setToolGroupsCollapsed).toHaveBeenCalledWith(false)
     })
 
     it('renders About metadata on its own route page', () => {

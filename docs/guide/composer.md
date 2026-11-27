@@ -20,7 +20,7 @@ Each queued row has:
 - **Cancel** — removes it.
 - **Steer** — shown only when the agent supports it (see below).
 
-Sending in the web app always queues. To push a queued message into the running turn, press its **Steer** button.
+In the web app, choose **Queue** or **Steer** as the default send behavior in Chat settings. While a supported turn is running, **Steer** sends input into that turn. You can also press **Steer** on a message already in the queue.
 
 ### Steer
 
@@ -34,7 +34,8 @@ Sending in the web app always queues. To push a queued message into the running 
 | Cursor | Yes for ACP sessions. Older stream-json Cursor sessions cannot steer. |
 | Antigravity | Yes when running over `agy acp`. The steer is folded in after any running tool call finishes. |
 | Pi | Yes |
-| Gemini, Kimi, Copilot, Grok Build, DeepSeek Harness | No — messages always queue |
+| DeepSeek Harness | Available when the connected DSH session advertises steering. |
+| Gemini, Kimi, Copilot, Grok Build | Messages queue. |
 
 Steer appears only while the session is active, a turn is running, and the session is controlled remotely (not from the local terminal). Scheduled messages cannot be steered.
 

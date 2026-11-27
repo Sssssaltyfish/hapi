@@ -272,8 +272,9 @@ describe('markdown <A> component — SPA-safe no-scheme hrefs still navigate', (
         clickAndCheckNotPrevented('/settings')
     })
 
-    it('#section → click not prevented (hash fragment link)', () => {
-        clickAndCheckNotPrevented('#section')
+    it('#section → prevents document navigation when the message target is absent', () => {
+        renderA({ href: '#section', children: 'link' })
+        expect(fireEvent.click(document.querySelector('a')!)).toBe(false)
     })
 
     it('?q=1 → click not prevented (query-only link)', () => {
@@ -335,6 +336,18 @@ describe('markdown <A> component — fail-closed path-like hrefs (#1452)', () =>
         )
         expect(document.querySelector('a')).toBeNull()
         expect(document.querySelector('.aui-md-a-inert')?.textContent).toBe('etc')
+    })
+
+    it('routes native host absolute file references and preserves their source line', () => {
+        renderA(
+            { href: '/home/igna/shared/report.md#L42', children: 'report' },
+            chatContext({ sessionId: 'codex-native:wsl:thread-1' })
+        )
+        const href = document.querySelector('a')!.getAttribute('href')!
+        const url = new URL(href, 'https://hapi.test')
+        expect(url.pathname).toBe('/sessions/codex-native%3Awsl%3Athread-1/file')
+        expect(url.searchParams.get('line')).toBe('42')
+        expect(atob(url.searchParams.get('path')!)).toBe('/home/igna/shared/report.md')
     })
 
     it('keeps outside-workspace Windows absolute href inert despite drive colon looking like a scheme', () => {

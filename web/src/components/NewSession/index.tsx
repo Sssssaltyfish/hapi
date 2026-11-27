@@ -1,7 +1,8 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import { apiErrorMessage } from '@/api/client'
+import { randomId } from '@/lib/randomId'
 import type { CodexDuplicateSessionGroup, CodexLocalSessionSummary, Machine, OpencodeLocalSessionSummary, PiLocalSessionSummary } from '@/types/api'
 import { CREATABLE_AGENT_FLAVORS, getYoloToggleMigrationMode, usesNativePermissionSelect, usesSharedPermissionModeState, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
 import type { AgentAvailabilityEntry, CodexCollaborationMode, PermissionModeOf, Flavors, PermissionMode, CopilotAgentMode } from '@hapi/protocol'
@@ -51,7 +52,7 @@ import {
 import { isOpencodeReasoningEffortValid } from './types'
 import type { AgentType, LaunchEffort, CodexReasoningEffort, NewSessionServiceTier, SessionType } from './types'
 import { ActionButtons } from './ActionButtons'
-import { AgentSelector } from './AgentSelector'
+import { AgentSelector, type AgentSelection } from './AgentSelector'
 import { CollaborationModeSelector } from './CollaborationModeSelector'
 import { CodexImportActions } from './CodexImportActions'
 import { PiImportActions } from './PiImportActions'
@@ -78,7 +79,8 @@ import {
     loadPreferredYoloMode,
     hasSavedPreferredYoloMode,
     resolvePreferredLaunchSettings,
-    savePreferredAgent,
+    loadPreferredCreationChoice,
+    savePreferredCreationChoice,
     savePreferredLaunchSettings,
     savePreferredYoloMode,
     seedNewSessionFromPeerSpawnDefaults,
@@ -98,20 +100,31 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { formatRunnerSpawnError } from '../../utils/formatRunnerSpawnError'
 import { markCodexSessionsImported } from '@/lib/codexImportedSessions'
 import { useToast } from '@/lib/toast-context'
+import { NativeCodexTarget, useNativeCreationTarget } from './NativeCodexTarget'
+import { NativeWorkspaceSection, useNativeWorkspace } from './NativeWorkspaceSection'
+import { NativeImportTree } from '@/codex-native/NativeImportTree'
+import { creationChoiceFlavor, type CreationTarget } from './creationChoices'
 
 
 
 
-export function NewSession(props: {
+type NewSessionProps = {
     api: ApiClient
     machines: Machine[]
     isLoading?: boolean
     onSuccess: (sessionId: string) => void
     onCancel: () => void
-    onChooseFolder?: (args: { machineId: string | null; directory: string }) => void
+    onChooseFolder?: (args: { machineId: string | null; nativeEndpointId?: string; directory: string; browseDraftId: string }) => void
     initialDirectory?: string
     initialMachineId?: string
-}) {
+    initialAgent?: AgentType
+    initialNativeEndpointId?: string
+    initialNativeProjectId?: string
+    initialNativeProjectName?: string
+    browseDraftId?: string
+}
+
+export function NewSession(props: NewSessionProps) {
     const { haptic } = usePlatform()
     const { t } = useTranslation()
     const { addToast } = useToast()
@@ -154,7 +167,26 @@ export function NewSession(props: {
     const [directory, setDirectory] = useState(props.initialDirectory ?? '')
     const [suppressSuggestions, setSuppressSuggestions] = useState(false)
     const [isDirectoryFocused, setIsDirectoryFocused] = useState(false)
-    const [agent, setAgent] = useState<AgentType>(loadPreferredAgent)
+    const [creationChoice, setAgent] = useState<AgentSelection>(() => {
+        if (props.initialNativeEndpointId) return 'codex-native'
+        if (props.initialAgent) return props.initialAgent
+        const preferred = loadPreferredCreationChoice()
+        return props.initialMachineId ? creationChoiceFlavor(preferred) : preferred
+    })
+    const agent = creationChoiceFlavor(creationChoice)
+    const modelFilter = hubSettingsQuery.data?.modelFilters?.[creationChoice]
+    const isNative = creationChoice === 'codex-native'
+    const nativeTarget = useNativeCreationTarget(props.api, isNative, props.initialNativeEndpointId)
+    const nativeWorkspace = useNativeWorkspace(props.api, nativeTarget.endpointId, isNative,
+        props.initialNativeEndpointId === nativeTarget.endpointId && props.initialNativeProjectId
+            ? { id: props.initialNativeProjectId, name: props.initialNativeProjectName }
+            : undefined
+    )
+    const nativeMachineKey = nativeTarget.selected ? `codex-native:${nativeTarget.selected.id}` : null
+    const target: CreationTarget = isNative
+        ? { kind: 'native', endpointId: nativeTarget.selected?.id ?? null }
+        : { kind: 'runner', machineId }
+    const queryClient = useQueryClient()
     // Snapshot a saved HAPI YOLO toggle for bridge flavors (incl. Cursor after
     // native-select move). null = no sticky key; true/false = migrate into native mode.
     const [legacyYoloBridge] = useState(() => {
@@ -261,10 +293,9 @@ export function NewSession(props: {
     const [duplicateSessionGroups, setDuplicateSessionGroups] = useState<CodexDuplicateSessionGroup[]>([])
     const [isDuplicateMergeConfirmOpen, setIsDuplicateMergeConfirmOpen] = useState(false)
     const [isMergingDuplicateSessions, setIsMergingDuplicateSessions] = useState(false)
-    const isFormDisabled = Boolean(
+    const operationPending = Boolean(
         isCreating
         || isPending
-        || props.isLoading
         || isImportingCodexSession
         || isBulkImportingCodexSessions
         || isImportingPiSession
@@ -276,8 +307,12 @@ export function NewSession(props: {
         || isImportingCursorSession
         || isBulkImportingCursorSessions
     )
+    const isFormDisabled = operationPending || Boolean(!isNative && props.isLoading)
     const worktreeInputRef = useRef<HTMLInputElement>(null)
     const preserveRestoredDraftRef = useRef(false)
+    const restoredNativeEndpointRef = useRef<string | null>(null)
+    const mountedBrowseDraftIdRef = useRef(props.browseDraftId)
+    const outgoingBrowseDraftIdRef = useRef<string | null>(null)
 
     useEffect(() => {
         if (sessionType === 'worktree') {
@@ -300,20 +335,20 @@ export function NewSession(props: {
             setModel('auto')
             setCursorSelectedBase('auto')
         }
-    }, [agent])
+    }, [creationChoice])
 
     useEffect(() => {
-        savePreferredAgent(agent)
-    }, [agent])
+        savePreferredCreationChoice(creationChoice)
+    }, [creationChoice])
 
     useEffect(() => {
-        if (agent !== 'codex') {
+        if (agent !== 'codex' || isNative) {
             setSelectedCodexImportSessionId(null)
             setCodexImportSessions([])
             setCodexImportMachineId(null)
             setCodexImportError(null)
         }
-    }, [agent])
+    }, [agent, isNative])
 
     useEffect(() => {
         if (props.initialDirectory !== undefined) {
@@ -332,9 +367,14 @@ export function NewSession(props: {
         if (restoredFromBrowseRef.current) {
             return
         }
+        // Updating the current history entry before leaving for Browse must not
+        // consume its draft while this same form is still mounted.
+        if (props.browseDraftId && props.browseDraftId !== mountedBrowseDraftIdRef.current) return
+        if (!props.browseDraftId && (props.initialAgent || props.initialNativeEndpointId)) return
         if (!shouldRestoreNewSessionFormDraft({
             initialDirectory: props.initialDirectory,
-            initialMachineId: props.initialMachineId
+            initialMachineId: props.initialMachineId,
+            browseDraftId: props.browseDraftId,
         })) {
             return
         }
@@ -342,14 +382,22 @@ export function NewSession(props: {
         if (!draft) {
             return
         }
+        if (draft.browseDraftId && draft.browseDraftId !== props.browseDraftId) return
         const targetMachineId = props.initialMachineId ?? machineId
-        if (!newSessionDraftMatchesMachine(draft, targetMachineId)) {
+        if (!newSessionDraftMatchesMachine(draft, targetMachineId, props.initialNativeEndpointId)) {
             clearNewSessionFormDraft()
             return
         }
         restoredFromBrowseRef.current = true
         preserveRestoredDraftRef.current = true
-        setAgent(draft.agent)
+        setAgent(draft.native ? 'codex-native' : draft.agent)
+        if (draft.native) {
+            restoredNativeEndpointRef.current = draft.native.endpointId
+            nativeWorkspace.setMode(draft.native.workspaceMode)
+            nativeWorkspace.setName(draft.native.workspaceName)
+            nativeWorkspace.setProjectId(draft.native.projectId)
+            nativeWorkspace.restoreCreationDraft(draft.native.creation)
+        }
         setModel(draft.model)
         setCursorSelectedBase(draft.cursorSelectedBase)
         setEffort(draft.effort)
@@ -374,8 +422,12 @@ export function NewSession(props: {
         setWorktreeName(draft.worktreeName)
         clearNewSessionFormDraft()
     }, [
+        isNative,
         props.initialDirectory,
         props.initialMachineId,
+        props.initialAgent,
+        props.initialNativeEndpointId,
+        props.browseDraftId,
         machineId
     ])
 
@@ -385,7 +437,7 @@ export function NewSession(props: {
     // Browse-draft restore wins; explicit form edits after seed are not overwritten.
     // A sticky agent must not suppress hub defaults for unset permission/model.
     useEffect(() => {
-        if (seededFromHubRef.current || restoredFromBrowseRef.current || !hubPeerSpawnDefaults) {
+        if (seededFromHubRef.current || restoredFromBrowseRef.current || !hubPeerSpawnDefaults || isNative) {
             return
         }
         seededFromHubRef.current = true
@@ -393,7 +445,7 @@ export function NewSession(props: {
         const { hasStickyAgent, hasStickyYolo } = initialStickyPreferences
         // If the operator already edited permission/Yolo/model, do not swap the
         // agent — agent-change effects would wipe the restrictive choice.
-        const applyHubAgent = !hasStickyAgent
+        const applyHubAgent = !props.initialAgent && !isNative && !hasStickyAgent
             && !editedAgentRef.current
             && !editedPermissionRef.current
             && !editedModelRef.current
@@ -454,10 +506,11 @@ export function NewSession(props: {
         if (!hasStickyYolo && !editedPermissionRef.current) {
             setYoloMode(isYoloStylePermissionMode(remappedPermission))
         }
-    }, [agent, hubPeerSpawnDefaults, initialStickyPreferences, legacyYoloBridge, machineId])
+    }, [agent, props.initialAgent, isNative, hubPeerSpawnDefaults, initialStickyPreferences, legacyYoloBridge, machineId])
 
     useEffect(() => {
         if (props.machines.length === 0) return
+        if (machineId === props.initialMachineId) return
         if (machineId && props.machines.find((m) => m.id === machineId)) return
 
         const lastUsed = getLastUsedMachineId()
@@ -465,14 +518,30 @@ export function NewSession(props: {
 
         if (foundLast) {
             setMachineId(foundLast.id)
-            if (!props.initialDirectory) {
+            if (!isNative && props.initialDirectory === undefined) {
                 const paths = getRecentPaths(foundLast.id)
                 if (paths[0]) setDirectory(paths[0])
             }
         } else if (props.machines[0]) {
             setMachineId(props.machines[0].id)
         }
-    }, [props.machines, machineId, getLastUsedMachineId, getRecentPaths, props.initialDirectory])
+    }, [isNative, props.machines, machineId, getLastUsedMachineId, getRecentPaths, props.initialDirectory, props.initialMachineId])
+
+    const initializedNativeTarget = useRef<string | null>(null)
+    useEffect(() => {
+        if (!isNative) { initializedNativeTarget.current = null; return }
+        if (!nativeTarget.selected || initializedNativeTarget.current === nativeTarget.selected.id) return
+        initializedNativeTarget.current = nativeTarget.selected.id
+        const initialDirectory = !props.initialNativeEndpointId || props.initialNativeEndpointId === nativeTarget.selected.id
+            ? props.initialDirectory : undefined
+        setDirectory(initialDirectory ?? getRecentPaths(`codex-native:${nativeTarget.selected.id}`)[0] ?? '')
+        if (restoredNativeEndpointRef.current === nativeTarget.selected.id) {
+            restoredNativeEndpointRef.current = null
+        } else {
+            setModel('auto')
+            setModelReasoningEffort('default')
+        }
+    }, [isNative, nativeTarget.selected, props.initialDirectory, props.initialNativeEndpointId, getRecentPaths])
 
     const selectedMachine = useMemo(
         () => (machineId ? props.machines.find((machine) => machine.id === machineId) ?? null : null),
@@ -495,6 +564,14 @@ export function NewSession(props: {
                 reason: 'not_found' as const,
             })
     }, [agentAvailability.agents, agentAvailability.error, agentAvailability.isLoading, machineId])
+    // Keep the runner target and its availability alive while Native is selected.
+    // Selecting a provider must remain possible before a runner target is known;
+    // the actual Create action still requires a supported runner and directory.
+    const runnerAvailabilityKnown = Boolean(
+        machineId && props.machines.some(machine => machine.id === machineId)
+        && !props.isLoading && !agentAvailability.isLoading && !agentAvailability.error
+        && (!isNative || agentAvailability.agents.length > 0)
+    )
     const availableAgents = useMemo(
         () => agentOptions
             .filter((entry) => entry.available)
@@ -504,16 +581,18 @@ export function NewSession(props: {
     const selectedAgentAvailable = availableAgents.includes(agent)
 
     useEffect(() => {
-        if (agentAvailability.isLoading || agentAvailability.error || availableAgents.length === 0) return
+        if (isNative || agentAvailability.isLoading || agentAvailability.error || availableAgents.length === 0) return
         if (availableAgents.includes(agent)) return
+        if (agent === props.initialAgent && (!props.initialMachineId || machineId === props.initialMachineId)) return
         preserveRestoredDraftRef.current = false
         setAgent(availableAgents[0]!)
-    }, [agent, agentAvailability.error, agentAvailability.isLoading, availableAgents])
-    const codexModelsState = useCodexModels({
+    }, [agent, isNative, agentAvailability.error, agentAvailability.isLoading, availableAgents, machineId, props.initialAgent, props.initialMachineId])
+    const runnerCodexModelsState = useCodexModels({
         api: props.api,
         machineId,
-        enabled: agent === 'codex' && Boolean(machineId)
+        enabled: !isNative && agent === 'codex' && Boolean(machineId)
     })
+    const codexModelsState = isNative ? nativeTarget.catalog : runnerCodexModelsState
     const [agySelectedModel, setAgySelectedModel] = useState<string | null>(null)
     // Whether the AGY model on screen is one the user picked here, as opposed to
     // one restored from a draft or a saved preference. A restored model that the
@@ -574,7 +653,7 @@ export function NewSession(props: {
             setModel('auto')
         }
     }, [agent, codexModelsState.error, codexModelsState.isLoading, codexModelsState.models, model])
-    const showCodexFastMode = agent === 'codex'
+    const showCodexFastMode = !isNative && agent === 'codex'
         && !codexModelsState.error
         && codexModelAdvertisesFastTier(model === 'auto' ? null : model, codexModelsState.models)
 
@@ -747,8 +826,8 @@ export function NewSession(props: {
 
     const { pathExistence, outsideWorkspaceRoots, checkPathsExists } = useMachinePathsExists(
         props.api,
-        machineId,
-        pathsToCheck
+        isNative ? null : machineId,
+        isNative ? [] : pathsToCheck
     )
 
     const verifiedPaths = useMemo(
@@ -902,7 +981,11 @@ export function NewSession(props: {
         [agyModelsState.availableModels]
     )
     const agySelectedChoice = agyModelChoices.find((choice) => choice.modelId === agySelectedModel)
-    const agyEffortOptions = agySelectedChoice?.supportedEfforts.map((level) => ({
+    const agyDefault = splitAgyModelSelection(agyModelsState.currentModelId)
+    const agyDefaultChoice = agyModelChoices.find(choice => choice.modelId === agyModelsState.currentModelId)
+        ?? agyModelChoices.find(choice => choice.modelId === agyDefault.model)
+    const agyEffortChoice = agySelectedModel === null ? agyDefaultChoice : agySelectedChoice
+    const agyEffortOptions = agyEffortChoice?.supportedEfforts.map((level) => ({
         value: level,
         label: level === 'xhigh' ? 'XHigh' : level.charAt(0).toUpperCase() + level.slice(1)
     })) ?? []
@@ -1144,7 +1227,7 @@ export function NewSession(props: {
     const usesSharedPermissionMode = usesSharedPermissionModeState(agent)
 
     useEffect(() => {
-        if (!machineId || preserveRestoredDraftRef.current) {
+        if (isNative || !machineId || preserveRestoredDraftRef.current) {
             return
         }
 
@@ -1220,7 +1303,7 @@ export function NewSession(props: {
         setDshSelectedModel(
             agent === 'dsh' && nextModel !== 'auto' ? nextModel : null
         )
-    }, [agent, legacyYoloBridge, machineId, usesSharedPermissionMode])
+    }, [agent, isNative, legacyYoloBridge, machineId, usesSharedPermissionMode])
 
     useEffect(() => {
         if (
@@ -1890,11 +1973,13 @@ export function NewSession(props: {
     // model/effort controls would silently not apply, so hide them.
     const showPiLaunchConfig = agent !== 'pi' || !selectedPiImportSession
 
-    const handleAgentChange = useCallback((newAgent: AgentType) => {
+    const handleAgentChange = useCallback((newAgent: AgentSelection) => {
         preserveRestoredDraftRef.current = false
         editedAgentRef.current = true
+        setError(null)
+        if (isNative && newAgent !== 'codex-native') setDirectory((machineId ? getRecentPaths(machineId)[0] : '') ?? props.initialDirectory ?? '')
         setAgent(newAgent)
-    }, [])
+    }, [isNative, machineId, getRecentPaths, props.initialDirectory])
 
     const handleMachineChange = useCallback((newMachineId: string) => {
         preserveRestoredDraftRef.current = false
@@ -1950,7 +2035,10 @@ export function NewSession(props: {
         if (!props.onChooseFolder) {
             return
         }
+        const nativeCreationDraft = nativeWorkspace.captureCreationDraft()
+        const browseDraftId = outgoingBrowseDraftIdRef.current ??= randomId()
         saveNewSessionFormDraft({
+            browseDraftId,
             agent,
             model: agent === 'agy'
                 ? (agySelectedModel ?? 'auto')
@@ -1970,9 +2058,18 @@ export function NewSession(props: {
             nativePermissionMode,
             grokPermissionMode,
             sessionType,
-            worktreeName
+            worktreeName,
+            ...(isNative && nativeTarget.selected ? { native: {
+                endpointId: nativeTarget.selected.id,
+                workspaceMode: nativeWorkspace.mode,
+                workspaceName: nativeWorkspace.name,
+                projectId: nativeWorkspace.projectId,
+                ...(nativeCreationDraft ? { creation: nativeCreationDraft } : {}),
+            } } : {})
         })
-        props.onChooseFolder({ machineId, directory: trimmedDirectory })
+        props.onChooseFolder(isNative && nativeTarget.selected
+            ? { machineId: null, nativeEndpointId: nativeTarget.selected.id, directory: trimmedDirectory, browseDraftId }
+            : { machineId, directory: trimmedDirectory, browseDraftId })
     }, [
         props.onChooseFolder,
         agent,
@@ -1992,7 +2089,13 @@ export function NewSession(props: {
         grokPermissionMode,
         sessionType,
         worktreeName,
-        trimmedDirectory
+        trimmedDirectory,
+        isNative,
+        nativeTarget.selected,
+        nativeWorkspace.mode,
+        nativeWorkspace.name,
+        nativeWorkspace.projectId,
+        nativeWorkspace.captureCreationDraft
     ])
 
     const handleSelectCodexImportSession = useCallback((session: CodexLocalSessionSummary) => {
@@ -2075,13 +2178,29 @@ export function NewSession(props: {
     }, [suggestions, selectedIndex, moveUp, moveDown, clearSuggestions, handleSuggestionSelect])
 
     async function handleCreate() {
-        if (!machineId || !trimmedDirectory || createInFlightRef.current) return
-        if (hubDefaultsPending) return
+        if (!trimmedDirectory || createInFlightRef.current || (target.kind === 'runner' ? !selectedMachine : !target.endpointId)) return
+        if (target.kind === 'runner' && hubDefaultsPending) return
 
         createInFlightRef.current = true
         setIsCreating(true)
         setError(null)
         try {
+            if (target.kind === 'native' && target.endpointId) {
+                const projectId = await nativeWorkspace.resolveProjectId(trimmedDirectory)
+                const result = await props.api.createCodexNativeThread(target.endpointId, {
+                    cwd: trimmedDirectory,
+                    projectId,
+                    ...(model !== 'auto' ? { model } : {}),
+                    ...(modelReasoningEffort !== 'default' ? { effort: modelReasoningEffort } : {}),
+                })
+                clearNewSessionFormDraft()
+                addRecentPath(`codex-native:${target.endpointId}`, trimmedDirectory)
+                await queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+                haptic.notification('success')
+                props.onSuccess(result.session.id)
+                return
+            }
+            if (!machineId) return
             if (!selectedAgentAvailable) {
                 haptic.notification('error')
                 setError(t('newSession.agentUnavailable'))
@@ -2398,8 +2517,8 @@ export function NewSession(props: {
     const fastModeSelectionPending = agent === 'codex'
         && serviceTier === 'fast'
         && codexModelsState.isLoading
-    const canCreate = Boolean(
-        machineId
+    const canCreate = isNative ? Boolean(nativeTarget.selected && trimmedDirectory && nativeWorkspace.canCreate && !isCreating && !nativeTarget.catalog.isLoading) : Boolean(
+        selectedMachine
         && trimmedDirectory
         && !isFormDisabled
         && !missingWorktreeDirectory
@@ -2414,49 +2533,53 @@ export function NewSession(props: {
 
     return (
         <div className="flex flex-col divide-y divide-[var(--app-divider)] [&>div]:pr-[10px] lg:[&>div]:pr-3">
-            <MachineSelector
+            <AgentSelector
+                agent={creationChoice}
+                agents={[...(runnerAvailabilityKnown
+                    ? agentOptions
+                    : CREATABLE_AGENT_FLAVORS.map(choice => ({ agent: choice, available: true, disabled: !isNative }))),
+                    { agent: 'codex-native', available: true }]}
+                isDisabled={operationPending}
+                onAgentChange={handleAgentChange}
+            />
+            {isNative ? <NativeCodexTarget target={nativeTarget} isDisabled={isFormDisabled} /> : <MachineSelector
                 machines={props.machines}
                 machineId={machineId}
                 isLoading={props.isLoading}
                 isDisabled={isFormDisabled}
                 onChange={handleMachineChange}
-            />
-            {runnerSpawnError ? (
+            />}
+            {isNative ? <NativeWorkspaceSection workspace={nativeWorkspace} isDisabled={isFormDisabled} onSelect={project => { if (project.roots[0]?.path) setDirectory(project.roots[0].path) }} /> : null}
+            {!isNative && runnerSpawnError ? (
                 <div className="px-3 py-2 text-xs text-red-600">
                     Runner last spawn error: {runnerSpawnError}
                 </div>
             ) : null}
             <DirectorySection
                 directory={directory}
-                suggestions={suggestions}
+                suggestions={isNative ? [] : suggestions}
                 selectedIndex={selectedIndex}
                 isDisabled={isFormDisabled}
-                recentPaths={recentPaths}
-                statusMessage={directoryStatusMessage}
-                statusTone={directoryStatusTone}
-                onDirectoryChange={handleDirectoryChange}
-                onDirectoryFocus={handleDirectoryFocus}
-                onDirectoryBlur={handleDirectoryBlur}
-                onDirectoryKeyDown={handleDirectoryKeyDown}
+                recentPaths={isNative ? getRecentPaths(nativeMachineKey) : recentPaths}
+                statusMessage={isNative ? null : directoryStatusMessage}
+                statusTone={isNative ? null : directoryStatusTone}
+                onDirectoryChange={isNative ? setDirectory : handleDirectoryChange}
+                onDirectoryFocus={isNative ? () => {} : handleDirectoryFocus}
+                onDirectoryBlur={isNative ? () => {} : handleDirectoryBlur}
+                onDirectoryKeyDown={isNative ? () => {} : handleDirectoryKeyDown}
                 onSuggestionSelect={handleSuggestionSelect}
                 onPathClick={handlePathClick}
-                onChooseFolder={props.onChooseFolder ? handleChooseFolderClick : undefined}
+                onChooseFolder={props.onChooseFolder && (!isNative || nativeTarget.selected) ? handleChooseFolderClick : undefined}
             />
-            <SessionTypeSelector
+            {!isNative ? <SessionTypeSelector
                 sessionType={sessionType}
                 worktreeName={worktreeName}
                 worktreeInputRef={worktreeInputRef}
                 isDisabled={isFormDisabled}
                 onSessionTypeChange={setSessionType}
                 onWorktreeNameChange={setWorktreeName}
-            />
-            <AgentSelector
-                agent={agent}
-                agents={agentOptions}
-                isDisabled={isFormDisabled || agentAvailability.isLoading || Boolean(agentAvailability.error)}
-                onAgentChange={handleAgentChange}
-            />
-            {agentAvailability.isLoading ? (
+            /> : null}
+            {!isNative && (agentAvailability.isLoading ? (
                 <div className="px-3 py-2 text-xs text-[var(--app-hint)]">
                     {t('newSession.agentAvailabilityLoading')}
                 </div>
@@ -2475,8 +2598,9 @@ export function NewSession(props: {
                 <div className="px-3 py-2 text-xs text-red-600">
                     {t('newSession.noAvailableAgents')}
                 </div>
-            ) : null}
-            {agent === 'codex' ? (
+            ) : null)}
+            {isNative ? <NativeImportTree api={props.api} endpoints={nativeTarget.configured} /> : null}
+            {!isNative && agent === 'codex' ? (
                 <CodexImportActions
                     selectedSession={selectedCodexImportSession}
                     isLoading={isLoadingCodexImportSessions}
@@ -2543,6 +2667,7 @@ export function NewSession(props: {
             ) : null}
             {agent === 'dsh' ? (
                 <ModelSelector
+                    modelFilter={modelFilter}
                     agent={agent}
                     model={dshSelectedModel ?? 'auto'}
                     options={[
@@ -2564,6 +2689,7 @@ export function NewSession(props: {
                 />
             ) : agent === 'agy' ? (
                 <AgyModelSelector
+                    modelFilter={modelFilter}
                     machineId={machineId}
                     isLoading={agyModelsState.isLoading}
                     error={agyModelsState.error}
@@ -2571,6 +2697,8 @@ export function NewSession(props: {
                     isFetching={agyModelsState.isFetching}
                     availableModels={agyModelChoices}
                     selectedModel={agySelectedModel}
+                    currentModelId={agyDefaultChoice?.modelId}
+                    isDisabled={isFormDisabled}
                     onModelChange={(modelId) => {
                         editedModelRef.current = true
                         agyModelPickedByUserRef.current = modelId !== null
@@ -2579,9 +2707,11 @@ export function NewSession(props: {
                         if (!levels.some((level) => level === effort)) setEffort('auto')
                     }}
                     onRetry={agyModelsState.refetch}
+                    onOpen={agyModelsState.refreshIfStale}
                 />
             ) : agent === 'opencode' ? (
                 <OpencodeModelSelector
+                    modelFilter={modelFilter}
                     cwd={deferredDirectory}
                     machineId={machineId}
                     isLoading={opencodeModelsState.isLoading}
@@ -2599,6 +2729,7 @@ export function NewSession(props: {
                 agent === 'cursor' ? (
                     <>
                         <ModelSelector
+                            modelFilter={modelFilter}
                             agent={agent}
                             model={cursorPicker.mode === 'dual' ? cursorBaseSelectValue : model}
                             options={cursorPicker.modelOptions}
@@ -2638,6 +2769,7 @@ export function NewSession(props: {
                     </>
                 ) : (
                     <ModelSelector
+                        modelFilter={modelFilter}
                         agent={agent}
                         model={model}
                         options={
@@ -2687,8 +2819,15 @@ export function NewSession(props: {
             {showPiLaunchConfig ? (
                 <EffortField
                     agent={agent}
-                    effort={effort}
-                    onEffortChange={setEffort}
+                    effort={agent === 'agy' && agySelectedModel === null ? agyDefault.effort ?? 'auto' : effort}
+                    onEffortChange={value => {
+                        if (agent === 'agy' && agySelectedModel === null && agyDefaultChoice && value !== 'auto') {
+                            editedModelRef.current = true
+                            agyModelPickedByUserRef.current = true
+                            setAgySelectedModel(agyDefaultChoice.modelId)
+                        }
+                        setEffort(value)
+                    }}
                     reasoningEffort={modelReasoningEffort}
                     onReasoningEffortChange={setModelReasoningEffort}
                     isDisabled={isFormDisabled || (agent === 'codex' && codexModelsState.isLoading)}
@@ -2700,7 +2839,7 @@ export function NewSession(props: {
                     piSelectedModel={agent === 'pi' ? piSelectedModel : null}
                 />
             ) : null}
-            <PermissionField
+            {!isNative ? <><PermissionField
                 agent={agent}
                 nativeValue={agent === 'grok' ? grokPermissionMode : nativePermissionMode}
                 yoloMode={yoloMode}
@@ -2738,10 +2877,11 @@ export function NewSession(props: {
                 isDisabled={isFormDisabled}
                 onChange={setServiceTier}
             />
+            </> : null}
 
-            {(error ?? spawnError) ? (
+            {(error ?? (!isNative ? spawnError : null)) ? (
                 <div className="px-3 py-2 text-sm text-red-600">
-                    {error ?? spawnError}
+                    {error ?? (!isNative ? spawnError : null)}
                 </div>
             ) : null}
 
@@ -2749,7 +2889,7 @@ export function NewSession(props: {
                 isPending={isCreating || isPending || isImportingCodexSession || isImportingPiSession || isImportingOpencodeSession || isImportingClaudeSession || isImportingCursorSession}
                 canCreate={canCreate}
                 isDisabled={isFormDisabled}
-                createLabel={createLabel}
+                createLabel={isNative ? undefined : createLabel}
                 onCancel={props.onCancel}
                 onCreate={handleCreate}
             />

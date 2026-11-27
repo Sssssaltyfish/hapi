@@ -6,7 +6,9 @@ import { I18nProvider } from '@/lib/i18n-context'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import type { ComposerSendIntent } from '@/lib/messageDelivery'
 import type { ComposerToolbarLayout } from '@/hooks/useComposerToolbarLayout'
+import type { ApiClient } from '@/api/client'
 import { HappyComposer } from './HappyComposer'
+import { SessionConfigSettings } from './SessionConfigSettings'
 
 /**
  * Focused harness for the generic model/effort value buttons and the
@@ -150,6 +152,46 @@ describe('HappyComposer generic model/effort value buttons', () => {
         runtime.sentIntents = []
     })
 
+    it('applies model filters to both the picker and keyboard cycling', () => {
+        const onModelChange = vi.fn()
+        renderComposer('agy', {
+            model: 'gemini-4-hydrogen-xhigh', modelFilter: ['gemini-*'], onModelChange,
+            availableModelOptions: [
+                { value: 'gemini-4-hydrogen-xhigh', label: 'Hydrogen' },
+                { value: 'claude-sonnet-5-5', label: 'Sonnet' },
+                { value: 'gemini-4-argon-high', label: 'Argon' },
+            ],
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Hydrogen' }))
+        expect(screen.queryByRole('button', { name: 'Sonnet' })).toBeNull()
+        fireEvent.keyDown(window, { key: 'm', ctrlKey: true })
+        expect(onModelChange).toHaveBeenLastCalledWith('gemini-4-argon-high')
+    })
+
+    it('offers refresh after a failed first catalog load and refreshes on opening', () => {
+        const onOpen = vi.fn()
+        const onRefresh = vi.fn()
+        renderComposer('agy', {
+            model: null, availableModelOptions: [],
+            modelCatalog: { onOpen, onRefresh, isFetching: false, error: 'Catalog unavailable' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Model' }))
+        expect(onOpen).toHaveBeenCalledOnce()
+        expect(screen.getByText('Catalog unavailable')).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+        expect(onRefresh).toHaveBeenCalledOnce()
+    })
+
+    it('keeps the AGY model picker reachable before a default is known', () => {
+        runtime.narrowViewport = true
+        renderComposer('agy', {
+            model: null, effort: null,
+            availableModelOptions: [{ value: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)' }],
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Model' }))
+        expect(screen.getByRole('button', { name: 'Gemini 4 Argon (High)' })).toBeTruthy()
+    })
+
     it('shows model and effort value buttons for Claude on wide viewports', () => {
         renderComposer('claude')
         expect(screen.getByRole('button', { name: 'Sonnet 4' })).toBeTruthy()
@@ -206,6 +248,44 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(screen.queryByRole('button', { name: 'XHigh' })).toBeNull()
     })
 
+    it('keeps the AGY selection visible while its session is disconnected', () => {
+        renderComposer('agy', {
+            active: false, model: 'gemini-4-argon', effort: 'high', onEffortChange: undefined,
+            availableModelOptions: [{ value: 'gemini-4-argon', label: 'Gemini 4 Argon' }],
+            availableEffortOptions: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }],
+        })
+        expect(screen.getByRole('button', { name: 'Gemini 4 Argon' })).toBeDisabled()
+        expect(screen.getByRole('button', { name: 'High' })).toBeDisabled()
+    })
+
+    it('displays advertised defaults while retaining default selections', () => {
+        const changeModel = vi.fn()
+        const changeEffort = vi.fn()
+        renderComposer('codex', {
+            model: null, modelReasoningEffort: null,
+            resolvedDefaultModelLabel: 'GPT-6.1 Sol', resolvedDefaultReasoningEffort: 'high',
+            availableModelOptions: [{ value: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' }],
+            availableModelReasoningEffortOptions: [{ value: 'high' }, { value: 'ultra' }],
+            onModelChange: changeModel, onModelReasoningEffortChange: changeEffort,
+        })
+        expect(screen.getByRole('button', { name: 'GPT-6.1 Sol' })).toBeTruthy()
+        fireEvent.click(screen.getByRole('button', { name: 'Reasoning Effort: High' }))
+        expect(changeModel).not.toHaveBeenCalled()
+        expect(changeEffort).not.toHaveBeenCalled()
+        fireEvent.click(screen.getByRole('button', { name: 'Default' }))
+        expect(changeEffort).toHaveBeenCalledWith(null)
+    })
+
+    it('keeps explicit effort ahead of the advertised default', () => {
+        renderComposer('codex', {
+            model: 'gpt-6.1-sol', modelReasoningEffort: 'ultra',
+            resolvedDefaultReasoningEffort: 'high',
+            availableModelReasoningEffortOptions: [{ value: 'high' }, { value: 'ultra' }],
+            onModelReasoningEffortChange: vi.fn(),
+        })
+        expect(screen.getByRole('button', { name: 'Reasoning Effort: Ultra' })).toBeTruthy()
+    })
+
     it('shows only the model button for flavors without effort support', () => {
         renderComposer('codex')
         expect(screen.getByRole('button', { name: 'Sonnet 4' })).toBeTruthy()
@@ -219,7 +299,7 @@ describe('HappyComposer generic model/effort value buttons', () => {
             modelReasoningEffort: 'high',
             onModelReasoningEffortChange
         })
-        fireEvent.click(screen.getByRole('button', { name: 'High' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Reasoning Effort: High' }))
         expect(screen.getByText('Effort')).toBeTruthy()
         expect(screen.queryByText('Model')).toBeNull()
         fireEvent.click(screen.getByRole('button', { name: 'Low' }))
@@ -234,12 +314,88 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(screen.getByRole('button', { name: 'Default effort' })).toBeTruthy()
     })
 
-    it('hides value buttons on narrow viewports, keeping settings', () => {
+    it('opens Claude effort from its mobile shortcut when effort is unset', () => {
         runtime.narrowViewport = true
+        const changeEffort = vi.fn()
+        renderComposer('claude', { effort: null, onEffortChange: changeEffort })
+        expect(screen.getByRole('button', { name: 'Sonnet 4' })).toBeTruthy()
+        fireEvent.click(screen.getByRole('button', { name: 'Default effort' }))
+        expect(screen.queryByText('Model')).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'High' }))
+        expect(changeEffort).toHaveBeenCalledExactlyOnceWith('high')
+    })
+
+    it('offers only published efforts for the selected Antigravity family on mobile', () => {
+        runtime.narrowViewport = true
+        const changeEffort = vi.fn()
+        renderComposer('agy', {
+            model: 'gemini-4-argon-high',
+            effort: 'max',
+            onEffortChange: changeEffort,
+            availableModelOptions: [
+                { value: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)' },
+                { value: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)' },
+                { value: 'gemini-4-flash-max', label: 'Gemini 4 Flash (Max)' },
+            ],
+        })
+        expect(screen.getByRole('button', { name: 'Gemini 4 Argon' })).toBeTruthy()
+        fireEvent.click(screen.getByRole('button', { name: 'High' }))
+        expect(screen.queryByRole('button', { name: 'Max' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'XHigh' })).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Medium' }))
+        expect(changeEffort).toHaveBeenCalledExactlyOnceWith('medium')
+    })
+
+    it('opens the runner-advertised DSH effort options from the mobile toolbar', async () => {
+        runtime.narrowViewport = true
+        const setSessionConfigOption = vi.fn(async () => ({ ok: true }))
+        const api = { setSessionConfigOption } as unknown as ApiClient
+        renderComposer('dsh', {
+            reasoningSettings: {
+                selectedLabel: 'Deep',
+                content: <SessionConfigSettings api={api} sessionId="composer-test" disabled={false} options={[
+                    { id: 'thought_level', name: 'Reasoning effort', category: 'reasoning', currentValue: 'minimal', selectedValue: 'deep', options: [
+                        { value: 'minimal', name: 'Minimal' }, { value: 'deep', name: 'Deep' },
+                    ] },
+                ]} />,
+            },
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Reasoning Effort: Deep' }))
+        const selector = screen.getByRole('combobox', { name: 'Reasoning effort' })
+        expect(selector).toHaveValue('deep')
+        await act(async () => { fireEvent.change(selector, { target: { value: 'minimal' } }) })
+        expect(setSessionConfigOption).toHaveBeenCalledExactlyOnceWith('composer-test', 'thought_level', 'minimal')
+    })
+
+    it('respects a hidden effort shortcut on mobile and keeps effort in settings', () => {
+        runtime.narrowViewport = true
+        runtime.toolbarLayout = { mode: 'left', left: ['model', 'settings'], right: [], hidden: ['effort'] }
         renderComposer('claude')
-        expect(screen.queryByRole('button', { name: 'Sonnet 4' })).toBeNull()
         expect(screen.queryByRole('button', { name: 'High' })).toBeNull()
-        expect(screen.getByRole('button', { name: 'Settings' })).toBeTruthy()
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        expect(screen.getByRole('button', { name: 'High' })).toBeTruthy()
+    })
+
+    it('opens Codex reasoning directly on phones and omits unavailable scheduling', () => {
+        runtime.narrowViewport = true
+        runtime.toolbarLayout = { mode: 'left', left: ['attachment', 'expand', 'effort'], right: [], hidden: ['settings', 'model'] }
+        const changeEffort = vi.fn()
+        renderComposer('codex', {
+            model: 'gpt-6-astra', modelReasoningEffort: 'high', onModelReasoningEffortChange: changeEffort,
+            availableModelOptions: Array.from({ length: 8 }, (_, index) => ({ value: `model-${index}`, label: `Model ${index}` })),
+            availableModelReasoningEffortOptions: [{ value: 'high' }, { value: 'ultra' }],
+            onSchedule: undefined,
+        })
+        expect(screen.queryByRole('button', { name: 'Schedule send' })).toBeNull()
+        expect(screen.getByRole('button', { name: 'gpt-6-astra' })).toBeTruthy()
+        fireEvent.click(screen.getByRole('button', { name: 'Reasoning Effort: High' }))
+        expect(screen.getByText('Effort')).toBeTruthy()
+        expect(screen.queryByText('Model')).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Ultra' }))
+        expect(changeEffort).toHaveBeenCalledExactlyOnceWith('ultra')
+        fireEvent.click(screen.getByRole('button', { name: 'gpt-6-astra' }))
+        expect(screen.getByText('Model')).toBeTruthy()
+        expect(screen.queryByText('Effort')).toBeNull()
     })
 
     it('opens only the Model section from the model button (anchored open)', () => {
@@ -361,9 +517,8 @@ describe('HappyComposer generic model/effort value buttons', () => {
             hidden: ['settings', 'abort'],
         }
         renderComposer('claude')
-        // Narrow mode collapses the value buttons into the settings sheet, so the
-        // gear must stay visible regardless of the persisted layout.
-        expect(screen.queryByRole('button', { name: 'Sonnet 4' })).toBeNull()
+        // Model and gear remain reachable regardless of the persisted layout.
+        expect(screen.getByRole('button', { name: 'Sonnet 4' })).toBeTruthy()
         expect(screen.getByRole('button', { name: 'Settings' })).toBeTruthy()
     })
 
@@ -376,13 +531,12 @@ describe('HappyComposer generic model/effort value buttons', () => {
             ],
             piSelectedModel: { provider: 'gemini', modelId: 'gemini-2.5-pro' },
         })
-        // Value buttons are collapsed on narrow; the gear is the only trigger and
-        // must stay clickable while a Pi turn is running (#1442).
+        // The full settings trigger remains clickable mid-turn (#1442).
         const gear = screen.getByRole('button', { name: 'Settings' })
         expect(gear).not.toBeDisabled()
         fireEvent.click(gear)
         expect(screen.getByText('Model')).toBeTruthy()
-        expect(screen.getByText('Gemini 2.5 Pro')).toBeTruthy()
+        expect(screen.getAllByText('Gemini 2.5 Pro').length).toBeGreaterThan(0)
     })
 
     it('highlights only the matching provider row when model IDs collide across providers', () => {

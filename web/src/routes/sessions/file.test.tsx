@@ -19,6 +19,7 @@ const fileSize = 1024
 const fileModified = 1_784_175_060_000
 
 vi.mock('@tanstack/react-router', () => ({
+    useRouter: () => undefined,
     useParams: () => ({ sessionId: 'session-1' }),
     useSearch: () => ({
         path: encodedPath,
@@ -29,6 +30,7 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('@/lib/app-context', () => ({
     useAppContext: () => ({
         api: {
+            getSession: vi.fn(async () => ({ session: { id: 'session-1', metadata: { path: '/repo', host: 'local' } } })),
             getGitDiffFile: getGitDiffFileMock,
             readSessionFile: readSessionFileMock,
         },

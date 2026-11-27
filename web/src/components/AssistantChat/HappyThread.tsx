@@ -5,6 +5,8 @@ import type { ComponentProps } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import type { HappyRuntimeExtras } from '@/lib/assistant-runtime'
+import type { TimelineHistoryLocator } from '@/lib/stable-chat-timeline'
+import { getTurnRowRange, VirtualThreadMessages, type VirtualThreadHandle } from './VirtualThreadMessages'
 import type { Session, SessionContentMatch, SessionMetadataSummary } from '@/types/api'
 import type { ConversationOutlineItem } from '@/chat/outline'
 import {
@@ -22,10 +24,11 @@ import { HappyUserMessage } from '@/components/AssistantChat/messages/UserMessag
 import { HappySystemMessage } from '@/components/AssistantChat/messages/SystemMessage'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/Spinner'
-import { getToolCardDisplayPresentation, useToolCardDisplayMode } from '@/hooks/useToolCardDisplayMode'
+import { useToolDisplayPreferences } from '@/hooks/useToolDisplayPreferences'
 import { useTranslation } from '@/lib/use-translation'
 import { CloseIcon } from '@/components/icons'
 import { ShareTurnDialog } from '@/components/AssistantChat/ShareTurnDialog'
+import { SelectedTextQuote } from '@/components/AssistantChat/SelectedTextQuote'
 import { getSessionModelLabel } from '@/lib/sessionModelLabel'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { isFastServiceTier } from '@/components/AssistantChat/codexFastMode'
@@ -43,11 +46,18 @@ import { queryKeys } from '@/lib/query-keys'
 import { useSessionInputTranslation } from '@/hooks/useSessionInputTranslation'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
 import { matchesSearchQuery } from '@hapi/protocol'
+import { getConversationReadingPosition, saveConversationReadingPosition } from '@/lib/conversation-reading-position'
+import { revealConversationMessage } from '@/lib/revealConversationMessage'
+import { alignResponseAnnotation, highlightResponseAnnotation } from '@/lib/revealResponseAnnotation'
+import { useResponseAnnotationSession } from './ResponseAnnotationSession'
+import { HistoryScrollPrefetch } from '@/lib/history-page-cache'
+import {
+    captureConversationScrollAnchor as captureScrollAnchor,
+    restoreConversationScrollAnchor as restoreScrollAnchor,
+    type ConversationScrollAnchor as ScrollAnchor
+} from '@/lib/conversation-scroll-anchor'
 
-type ScrollAnchor = {
-    id: string
-    topOffset: number
-}
+export { captureScrollAnchor, restoreScrollAnchor }
 
 type PrependAnchorMetrics = {
     bottomOffset: number
@@ -62,10 +72,10 @@ type PendingScrollRestore = {
     scrollHeight: number
     targetHistoryVersion: number | null
     preserveTail: boolean
+    direction?: 'older' | 'newer'
 }
 
 type HistoryLoadSource = 'coverage' | 'user' | 'consumer'
-type PullToLoadState = 'idle' | 'pulling' | 'ready'
 
 type HistoryLoaderState = {
     runId: number
@@ -73,9 +83,11 @@ type HistoryLoaderState = {
     source: HistoryLoadSource | null
     failureCount: number
     autoPaused: boolean
+    direction?: 'older' | 'newer'
+    coverageMargin?: number
 }
 
-type SearchTargetPhase = 'idle' | 'loading' | 'waiting-runtime' | 'waiting-render' | 'complete' | 'failed'
+type SearchTargetPhase = 'idle' | 'loading' | 'waiting-runtime' | 'waiting-render' | 'virtualizing' | 'complete' | 'failed'
 
 type ShareTurnState = {
     id: number
@@ -100,7 +112,7 @@ export function isNestedScrollEvent(event: Event): boolean {
 }
 
 function findNearestMessageElement(content: HTMLElement, clientY?: number): HTMLElement | null {
-    const messages = Array.from(content.querySelectorAll('.happy-thread-messages > [id]'))
+    const messages = Array.from(content.querySelectorAll('.happy-thread-messages [data-hapi-message-role][id]'))
         .filter((element): element is HTMLElement => element instanceof HTMLElement)
     if (messages.length === 0) return null
     if (typeof clientY !== 'number' || !Number.isFinite(clientY)) {
@@ -137,7 +149,6 @@ export function prependMissingUserSnapshot(
     return [fallbackSnapshot, ...snapshots]
 }
 
-const MESSAGE_ANCHOR_SELECTOR = '.happy-thread-messages > [id]'
 const SEARCH_TARGET_HIGHLIGHT_CLASS = 'hapi-message-search-target'
 const PENDING_REQUEST_TARGET_HIGHLIGHT_CLASS = 'hapi-message-pending-target'
 const SEARCH_TARGET_MATCH_ATTRIBUTE = 'data-hapi-source-search-match'
@@ -153,6 +164,7 @@ const SEARCH_TARGET_SCROLL_DELAYS_MS = [
 // A wider proximity threshold makes a downward-reading user enter tail mode
 // early; the next content/layout update then snaps the viewport to the end.
 const AUTO_SCROLL_RESUME_THRESHOLD_PX = 1
+const MESSAGE_ANCHOR_SELECTOR = '.happy-thread-messages > [id], .happy-thread-messages [data-hapi-message-role][id]'
 const MANUAL_SCROLL_EPSILON_PX = 1
 const INITIAL_SCROLL_SETTLE_MS = 1800
 const INITIAL_SCROLL_SETTLE_DELAYS_MS = [0, 16, 50, 120, 250, 500, 900, 1400, 1800] as const
@@ -161,9 +173,6 @@ const HISTORY_PRELOAD_MARGIN_PX = 200
 // viewport geometry unchanged, so no new scroll/resize signal is guaranteed.
 const COVERAGE_FAILURE_RETRY_DELAY_MS = 1000
 const MAX_COVERAGE_LOAD_RETRIES = 3
-// Show feedback early, but require a deliberate pull before release loads.
-const TOP_PULL_FEEDBACK_PX = 16
-const TOP_PULL_TRIGGER_PX = 64
 // Silence between wheel events that marks the end of one upward gesture.
 // Trackpads emit a burst per swipe; one signal is enough to restart a paused
 // run after its bounded retry budget is exhausted.
@@ -171,28 +180,11 @@ const WHEEL_GESTURE_GAP_MS = 250
 const POINTER_CANCEL_INTENT_WINDOW_MS = 750
 const UPWARD_SCROLL_KEYS = new Set(['ArrowUp', 'PageUp', 'Home'])
 
-export function getPullToLoadState(distancePx: number): PullToLoadState {
-    if (distancePx >= TOP_PULL_TRIGGER_PX) {
-        return 'ready'
-    }
-    if (distancePx >= TOP_PULL_FEEDBACK_PX) {
-        return 'pulling'
-    }
-    return 'idle'
-}
-
 type ScrollIntent = {
     distanceFromBottom: number
     isNearBottom: boolean
     isScrollingUp: boolean
     isScrollingDown: boolean
-}
-
-type LocateOutlineTargetOptions = {
-    targetMessageId: string
-    findTarget: (anchorId: string) => HTMLElement | null
-    hasMoreMessages: () => boolean
-    loadOlderPreservingScroll: () => Promise<boolean>
 }
 
 export function getScrollIntent(params: {
@@ -251,8 +243,9 @@ export function shouldCancelInitialScrollSettling(
 export function anchorMessageIdFromAnchor(anchor: ScrollAnchor | null): string | null {
     if (!anchor) return null
 
-    const element = document.getElementById(anchor.id)
-    if (element) {
+    for (const point of [anchor, ...(anchor.alternatives ?? [])]) {
+        const element = document.getElementById(point.id)
+        if (!element) continue
         const own = element
             .closest('[data-hapi-source-message-id]')
             ?.getAttribute('data-hapi-source-message-id')
@@ -268,21 +261,6 @@ export function anchorMessageIdFromAnchor(anchor: ScrollAnchor | null): string |
     const withoutPrefix = anchor.id.replace(/^hapi-message-/, '')
     const parts = withoutPrefix.split(':')
     return parts.length > 1 ? parts[1]! : null
-}
-
-export function captureScrollAnchor(viewport: HTMLElement): ScrollAnchor | null {
-    const viewportRect = viewport.getBoundingClientRect()
-    const messages = Array.from(viewport.querySelectorAll<HTMLElement>(MESSAGE_ANCHOR_SELECTOR))
-    for (const message of messages) {
-        const rect = message.getBoundingClientRect()
-        if (rect.bottom > viewportRect.top && rect.top < viewportRect.bottom) {
-            return {
-                id: message.id,
-                topOffset: rect.top - viewportRect.top
-            }
-        }
-    }
-    return null
 }
 
 function capturePrependFirstCardMetrics(
@@ -301,18 +279,12 @@ function capturePrependFirstCardMetrics(
     }
 }
 
-export function restoreScrollAnchor(viewport: HTMLElement, anchor: ScrollAnchor): boolean {
-    const target = document.getElementById(anchor.id)
-    if (!target || !viewport.contains(target)) {
-        return false
-    }
-    const viewportRect = viewport.getBoundingClientRect()
-    const targetRect = target.getBoundingClientRect()
-    viewport.scrollTop += targetRect.top - viewportRect.top - anchor.topOffset
-    return true
-}
-
-export async function locateOutlineTargetMessage(options: LocateOutlineTargetOptions): Promise<HTMLElement | null> {
+export async function locateOutlineTargetMessage(options: {
+    targetMessageId: string
+    findTarget: (anchorId: string) => HTMLElement | null
+    hasMoreMessages: () => boolean
+    loadOlderPreservingScroll: () => Promise<boolean>
+}): Promise<HTMLElement | null> {
     const anchorId = getConversationMessageAnchorId(options.targetMessageId)
     let target = options.findTarget(anchorId)
     while (!target && options.hasMoreMessages()) {
@@ -437,6 +409,13 @@ function removeSearchMatchMarker(marker: HTMLElement, target: HTMLElement): void
     }
     marker.remove()
     parent.normalize()
+}
+
+export function hasAppliedHistoryVersion(
+    pendingHistoryVersion: number,
+    appliedHistoryVersion: number
+): boolean {
+    return appliedHistoryVersion > pendingHistoryVersion
 }
 
 export function shouldLoadOlderForViewport(params: {
@@ -571,6 +550,9 @@ export function ConversationOutlinePanel(props: {
     onLoadMore: () => void
     onSelect: (item: ConversationOutlineItem) => void
     onClose: () => void
+    error?: string | null
+    capped?: boolean
+    scannedPages?: number
 }) {
     const { t, locale } = useTranslation()
     const [searchQuery, setSearchQuery] = useState('')
@@ -618,7 +600,7 @@ export function ConversationOutlinePanel(props: {
                             className="h-9 w-full rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] py-2 pl-9 pr-3 text-sm text-[var(--app-fg)] outline-none placeholder:text-[var(--app-hint)] focus:border-[var(--app-link)] focus:ring-1 focus:ring-[var(--app-link)]"
                         />
                     </div>
-                    {props.hasMoreMessages ? (
+                    {props.hasMoreMessages || props.isLoadingMoreMessages ? (
                         <Button
                             variant="outline"
                             onClick={props.onLoadMore}
@@ -656,6 +638,10 @@ export function ConversationOutlinePanel(props: {
                 ) : null}
             </div>
 
+            <div className="border-b border-[var(--app-border)] px-3 py-2 text-xs text-[var(--app-hint)]" role="status">
+                <div>{t(props.isLoadingMoreMessages ? 'session.outline.completing' : 'session.outline.indexedPrompts', { n: props.items.length })}</div>
+                {props.error || t(props.capped ? 'session.outline.indexLimit' : props.hasMoreMessages ? 'session.outline.partialIndex' : 'session.outline.indexComplete')}
+            </div>
             <div className="app-scroll-y min-h-0 flex-1 p-2">
                 {props.items.length === 0 ? (
                     <div className="px-2 py-8 text-center text-sm text-[var(--app-hint)]">
@@ -735,8 +721,12 @@ export function HappyThread(props: {
     isLoadingMoreMessages: boolean
     onLoadMore: (onBeforeApply?: (historyVersion: number) => boolean) => Promise<OlderLoadOutcome>
     /** Walk a context window one page forward; resolves true once caught up. */
-    onLoadNewer?: (resolvePreserveMessageId?: () => string | null) => Promise<boolean>
+    onLoadContextNewer?: (resolvePreserveMessageId?: () => string | null) => Promise<boolean>
+    hasNewerMessages?: boolean
+    onLoadNewer?: (onBeforeApply?: (historyVersion: number) => boolean) => Promise<OlderLoadOutcome>
+    onPrefetchHistory?: (direction: 'older' | 'newer', pages?: number) => Promise<void>
     onCancelLoadMore: () => void
+    canContinueHistoryEdge?: (direction: 'older' | 'newer') => boolean
     unseenCount: number
     rawMessagesCount: number
     normalizedMessagesCount: number
@@ -754,11 +744,19 @@ export function HappyThread(props: {
     onLoadMessageContext?: (messageId: string) => Promise<boolean>
     onInitialTargetConsumed?: () => void
     onSearchTargetDismissed?: () => void
+    outlineHasEarlier?: boolean
+    outlineLoading?: boolean
+    outlineError?: string | null
+    outlineCapped?: boolean
+    outlineScannedPages?: number
+    onLoadEarlierOutline?: () => Promise<void>
+    onLocateOutlineItem?: (item: ConversationOutlineItem, isCurrent?: () => boolean) => Promise<boolean>
+    onHydrateHistoryRow?: (locator: TimelineHistoryLocator, isCurrent?: () => boolean) => Promise<boolean>
 }) {
     const { t, locale } = useTranslation()
     const { preferences: headerMetadata } = useSessionHeaderMetadata()
     const { machines } = useMachines(props.api, true)
-    const machineLabelsById = useMachineLabels(machines)
+    const machineLabelsById = useMachineLabels(machines, [props.session])
     const [shareTurn, setShareTurn] = useState<ShareTurnState>(null)
     const shareDialogOpen = shareTurn !== null
     const getGeneratedMediaBlob = useCallback(
@@ -813,8 +811,7 @@ export function HappyThread(props: {
             } : undefined,
         })
     }, [headerMetadata, locale, machineLabelsById, props.serviceTier, props.session, shareDialogOpen, shareRelativeTimeTick, t])
-    const { toolCardDisplayMode } = useToolCardDisplayMode()
-    const { terminalToolDisplayMode } = getToolCardDisplayPresentation(toolCardDisplayMode)
+    const { terminalToolDisplayMode } = useToolDisplayPreferences()
     const hubSettingsQuery = useQuery({
         queryKey: queryKeys.hubSettings,
         queryFn: async () => props.api.getHubSettings(),
@@ -859,24 +856,36 @@ export function HappyThread(props: {
             ? '…'
             : '—'
     const runtimeExtras = useAuiState((s) => s.thread.extras) as HappyRuntimeExtras | undefined
+    const readingExtrasRef = useRef(runtimeExtras)
+    readingExtrasRef.current = runtimeExtras
     const appliedMessagesVersion = runtimeExtras?.messagesVersion ?? props.messagesVersion
     const appliedHistoryVersion = runtimeExtras?.historyVersion ?? props.historyVersion
     const viewportRef = useRef<HTMLDivElement | null>(null)
+    const virtualThreadRef = useRef<VirtualThreadHandle>(null)
     useTransientScrollbar(viewportRef, 'right')
     const contentRef = useRef<HTMLDivElement | null>(null)
     const messagesRef = useRef<HTMLDivElement | null>(null)
-    const [pullToLoadState, setPullToLoadState] = useState<PullToLoadState>('idle')
     const [searchTargetRetryVersion, setSearchTargetRetryVersion] = useState(0)
     const [isLocatingSearchTarget, setIsLocatingSearchTarget] = useState(false)
     const [showScrollToBottom, setShowScrollToBottom] = useState(false)
-    const pullToLoadStateRef = useRef<PullToLoadState>('idle')
+    const [historyLoading, setHistoryLoading] = useState(false)
+    const [outlineNavigating, setOutlineNavigating] = useState(false)
+    const [outlineNavigationError, setOutlineNavigationError] = useState<string | null>(null)
     const shareTurnIdRef = useRef(0)
     const topSentinelRef = useRef<HTMLDivElement | null>(null)
     const pendingScrollRef = useRef<PendingScrollRestore | null>(null)
+    const historyDirectionRef = useRef<'older' | 'newer'>('older')
+    const noProgressPagesRef = useRef(0)
     const isLoadingMoreRef = useRef(props.isLoadingMoreMessages)
     const hasMoreMessagesRef = useRef(props.hasMoreMessages)
     const isSyncingTailRef = useRef(props.isSyncingTail)
     const onLoadMoreRef = useRef(props.onLoadMore)
+    const onLoadNewerRef = useRef(props.onLoadNewer)
+    onLoadMoreRef.current = props.onLoadMore
+    onLoadNewerRef.current = props.onLoadNewer
+    const prefetchHistoryRef = useRef(props.onPrefetchHistory)
+    prefetchHistoryRef.current = props.onPrefetchHistory
+    const scrollPrefetchRef = useRef(new HistoryScrollPrefetch())
     const onCancelLoadMoreRef = useRef(props.onCancelLoadMore)
     const pendingLoadPromiseRef = useRef<Promise<OlderHistoryLoadResult> | null>(null)
     const pendingLoadResolveRef = useRef<((value: OlderHistoryLoadResult) => void) | null>(null)
@@ -915,15 +924,18 @@ export function HappyThread(props: {
     const requestOlderRef = useRef<(source: HistoryLoadSource) => Promise<OlderHistoryLoadResult>>(
         () => Promise.resolve('transient-stop')
     )
+    const requestNewerRef = useRef<(source: HistoryLoadSource) => Promise<OlderHistoryLoadResult>>(() => Promise.resolve('transient-stop'))
     const startHistoryLoadAttemptRef = useRef<(runId: number) => void>(() => {})
-    const needsViewportCoverageRef = useRef<(options?: { includePreloadMargin?: boolean }) => boolean>(() => false)
     const checkVisibleReceipt = useSelectedSessionSeen(props.sessionId,
         !props.isSyncingTail && !props.messagesWarning ? props.readThroughRevision : undefined,
         props.session.readState?.version, viewportRef, messagesRef)
+    const needsViewportCoverageRef = useRef<(margin?: number | { includePreloadMargin?: boolean }) => boolean>(() => false)
+    const needsNewerCoverageRef = useRef<(margin?: number) => boolean>(() => false)
     const atBottomRef = useRef(true)
     const onViewModeChangeRef = useRef(props.onViewModeChange)
     const forceScrollTokenRef = useRef(props.forceScrollToken)
     const lastScrollTopRef = useRef(0)
+    const acknowledgeHistoryAnchor = useCallback((scrollTop: number) => { lastScrollTopRef.current = scrollTop }, [])
     const sessionIdRef = useRef(props.sessionId)
     const userCancelledInitialTailRef = useRef(false)
     const initialTargetMessageIdRef = useRef(Boolean(props.initialTargetMessageId?.trim()))
@@ -953,18 +965,27 @@ export function HappyThread(props: {
     // the unchanged scrollTop lands ~200 messages later.
     const pendingForwardAnchorRef = useRef<ScrollAnchor | null>(null)
     const requestForwardPageRef = useRef<() => void>(() => {})
-    const onLoadNewerRef = useRef(props.onLoadNewer)
+    const onLoadContextNewerRef = useRef(props.onLoadContextNewer)
     const loadingNewerRef = useRef(false)
     const searchTargetInputKeyRef = useRef<string | null>(null)
     const searchTargetValidatedRequestKeyRef = useRef<string | null>(null)
     const searchTargetRetryTimerRef = useRef<number | null>(null)
     const searchTargetQueryRetryCountRef = useRef(0)
     const searchTargetContextRetryCountRef = useRef(0)
+    const searchVirtualizedTargetRef = useRef<string | null>(null)
     const searchTargetRenderRetryCountRef = useRef(0)
     const searchTargetScrollTimersRef = useRef<number[]>([])
     const searchTargetScrollCleanupTimerRef = useRef<number | null>(null)
     const preserveSearchTargetScrollOnReleaseRef = useRef(false)
     const pendingRequestTargetCleanupTimerRef = useRef<number | null>(null)
+    const pendingReadingPositionRef = useRef(getConversationReadingPosition(props.sessionId))
+    const outlineNavigationRef = useRef(0)
+    const outlineSeekPendingRef = useRef(false)
+    const closingOutlineNavigationRef = useRef<number | null>(null)
+    const outlineOpenRef = useRef(props.outlineOpen)
+    outlineOpenRef.current = props.outlineOpen
+    const hasNewerMessagesRef = useRef(Boolean(props.hasNewerMessages))
+    hasNewerMessagesRef.current = Boolean(props.hasNewerMessages)
 
     // Smart scroll state: enabled only while the user is intentionally at the bottom.
     const autoScrollEnabledRef = useRef(true)
@@ -1001,13 +1022,13 @@ export function HappyThread(props: {
     }, [props.hasMoreNewerMessages])
 
     useEffect(() => {
-        onLoadNewerRef.current = props.onLoadNewer
-    }, [props.onLoadNewer])
+        onLoadContextNewerRef.current = props.onLoadContextNewer
+    }, [props.onLoadContextNewer])
 
     useEffect(() => {
         requestForwardPageRef.current = () => {
             if (!hasMoreNewerRef.current || loadingNewerRef.current) return
-            const load = onLoadNewerRef.current
+            const load = onLoadContextNewerRef.current
             if (!load) return
             loadingNewerRef.current = true
             const viewport = viewportRef.current
@@ -1061,9 +1082,6 @@ export function HappyThread(props: {
         appliedHistoryVersion
     ])
     useEffect(() => {
-        onLoadMoreRef.current = props.onLoadMore
-    }, [props.onLoadMore])
-    useEffect(() => {
         onCancelLoadMoreRef.current = props.onCancelLoadMore
     }, [props.onCancelLoadMore])
 
@@ -1100,6 +1118,14 @@ export function HappyThread(props: {
             setActiveSearchMatchId(nextMatch.messageId)
         }
     }, [activeSearchMatchIndex, activeSearchTargetId, props.searchRequestId, searchMatches])
+    const historyReadyForPrefetch = props.rawMessagesCount > 0 && !props.isSyncingTail
+    useEffect(() => {
+        if (!historyReadyForPrefetch) return
+        // Prime only the immediate neighbors; the first fling need not wait
+        // for a cold request. This fills the transport cache, not the timeline.
+        if (props.hasMoreMessages) void prefetchHistoryRef.current?.('older', 1)
+        if (props.hasNewerMessages) void prefetchHistoryRef.current?.('newer', 1)
+    }, [props.sessionId, historyReadyForPrefetch, props.hasMoreMessages, props.hasNewerMessages])
 
     const isInitialScrollSettling = useCallback(() => {
         return initialScrollSessionRef.current === sessionIdRef.current && Date.now() < initialScrollDeadlineRef.current
@@ -1261,6 +1287,7 @@ export function HappyThread(props: {
     }, [])
 
     const settlePendingLoad = useCallback((result: OlderHistoryLoadResult) => {
+        setHistoryLoading(false)
         const resolve = pendingLoadResolveRef.current
         pendingLoadResolveRef.current = null
         pendingLoadPromiseRef.current = null
@@ -1289,8 +1316,17 @@ export function HappyThread(props: {
             phase: 'idle',
             source: null,
             failureCount: 0,
-            autoPaused: true
+            autoPaused: false
         }
+        settlePendingLoad('transient-stop')
+    }, [clearCoverageCheckTimer, clearFailureRetryTimer, settlePendingLoad])
+
+    const stopHistoryForNavigation = useCallback(() => {
+        onCancelLoadMoreRef.current()
+        pendingScrollRef.current = null
+        clearCoverageCheckTimer()
+        clearFailureRetryTimer()
+        historyLoaderRef.current = { runId: historyLoaderRef.current.runId + 1, phase: 'idle', source: null, failureCount: 0, autoPaused: true }
         settlePendingLoad('transient-stop')
     }, [clearCoverageCheckTimer, clearFailureRetryTimer, settlePendingLoad])
 
@@ -1300,6 +1336,10 @@ export function HappyThread(props: {
         if (!viewport) return
 
         lastScrollTopRef.current = viewport.scrollTop
+        const beginPrefetchGesture = () => scrollPrefetchRef.current.beginGesture(
+            viewport.scrollTop, viewport.scrollHeight, viewport.clientHeight, Date.now()
+        )
+        beginPrefetchGesture()
 
         const setAutoScrollMode = (enabled: boolean) => {
             if (autoScrollEnabledRef.current === enabled) {
@@ -1312,7 +1352,7 @@ export function HappyThread(props: {
             if (atBottom === atBottomRef.current) {
                 return
             }
-            if (atBottom && searchTargetHistoryLockRef.current) {
+            if (atBottom && (searchTargetHistoryLockRef.current || hasMoreNewerRef.current)) {
                 // A clamped/programmatic scroll can look like the bottom was
                 // reached while the historical search window is being mounted.
                 // Do not let that transient event re-enter tail mode.
@@ -1333,6 +1373,7 @@ export function HappyThread(props: {
         let pointerResumeLatched = false
         let keyboardResumeActive = false
         let lastWheelAt = 0
+        let lastPrefetchWheelAt = 0
         let wheelIntentUntil = 0
         let wheelLatched = false
 
@@ -1372,16 +1413,23 @@ export function HappyThread(props: {
         }
 
         const handleScroll = () => {
-            if (viewport.scrollTop > lastScrollTopRef.current) {
+            const { scrollTop, scrollHeight, clientHeight } = viewport
+            const previousScrollTop = lastScrollTopRef.current
+            const movingUp = scrollTop < previousScrollTop
+            const movingDown = scrollTop > previousScrollTop
+            if (movingDown) {
                 keyboardResumeActive = false
             }
             const intent = getScrollIntent({
-                scrollTop: viewport.scrollTop,
-                scrollHeight: viewport.scrollHeight,
-                clientHeight: viewport.clientHeight,
-                previousScrollTop: lastScrollTopRef.current
+                scrollTop,
+                scrollHeight,
+                clientHeight,
+                previousScrollTop,
             })
-            lastScrollTopRef.current = viewport.scrollTop
+            lastScrollTopRef.current = scrollTop
+            if (movingUp || movingDown) {
+                historyDirectionRef.current = movingUp ? 'older' : 'newer'
+            }
 
             // A slow older-page request must not restore the position from
             // when it started after the user has already scrolled elsewhere.
@@ -1403,8 +1451,26 @@ export function HappyThread(props: {
                 pendingForwardAnchorRef.current = captureScrollAnchor(viewport)
             }
 
+            if ((movingUp || movingDown) && pending && historyLoaderRef.current.runId === pending.runId) {
+                pending.scrollTop = scrollTop
+                pending.scrollHeight = scrollHeight
+            }
+
+            if (!outlineSeekPendingRef.current && !tailScrollInProgressRef.current && !isSyncingTailRef.current
+                && (!isInitialScrollSettling() || hasExplicitUpwardIntent(intent))) {
+                const plan = scrollPrefetchRef.current.sample(viewport.scrollTop, viewport.scrollHeight, viewport.clientHeight, Date.now())
+                if (plan && (plan.direction === 'older' ? hasMoreMessagesRef.current : hasNewerMessagesRef.current)) {
+                    void prefetchHistoryRef.current?.(plan.direction, plan.pages)
+                }
+            }
             const needsCoverage = needsViewportCoverageRef.current()
-            if (!needsCoverage) {
+            const needsNewerCoverage = needsNewerCoverageRef.current()
+            const { direction: activeDirection, coverageMargin } = historyLoaderRef.current
+            const stillCovered = activeDirection === 'newer'
+                ? needsNewerCoverageRef.current(coverageMargin)
+                : needsViewportCoverageRef.current(coverageMargin)
+            if ((movingUp || movingDown) && activeDirection !== undefined &&
+                (activeDirection !== historyDirectionRef.current || !stillCovered)) {
                 // Older pages retain the oldest side of the bounded window.
                 // Once the user reverses toward newer history, applying this
                 // request could evict their new anchor. Invalidate it instead;
@@ -1449,12 +1515,15 @@ export function HappyThread(props: {
             // Scroll position is the source of truth. The loader controller
             // decides whether this demand may start a request; programmatic
             // scroll events cannot bypass backoff or a paused coverage run.
-            if (needsCoverage) {
+            if (movingDown && needsNewerCoverage && hasNewerMessagesRef.current && !searchTargetHistoryLockRef.current && !outlineSeekPendingRef.current && !tailScrollInProgressRef.current) {
+                void requestNewerRef.current('user')
+            }
+            if (needsCoverage && !(movingDown && needsNewerCoverage && hasNewerMessagesRef.current)) {
                 // A search jump owns the viewport while its historical window
                 // is being displayed. Keep automatic resize/scroll events from
                 // changing that window, but preserve an explicit user gesture.
-                if (explicitUpwardIntent || !searchTargetHistoryLockRef.current) {
-                    void requestOlderRef.current(explicitUpwardIntent ? 'user' : 'coverage')
+                if (explicitUpwardIntent || (movingUp && !searchTargetHistoryLockRef.current)) {
+                    void requestOlderRef.current('user')
                 }
             }
 
@@ -1465,6 +1534,7 @@ export function HappyThread(props: {
             if (
                 autoScrollEnabledRef.current
                 && !searchTargetHistoryLockRef.current
+                && !hasNewerMessagesRef.current
                 && !intent.isScrollingUp
                 && !tailScrollInProgressRef.current
                 && !hasBlockingScrollRestore()
@@ -1491,7 +1561,19 @@ export function HappyThread(props: {
             }
 
             if (intent.isNearBottom) {
+                if (tailScrollInProgressRef.current && hasNewerMessagesRef.current) {
+                    // The explicit Latest action is still fetching a new window;
+                    // this is only the end of the previous history page.
+                    setShowScrollToBottom(false)
+                    return
+                }
                 tailScrollInProgressRef.current = false
+                if (hasNewerMessagesRef.current || outlineSeekPendingRef.current) {
+                    setShowScrollToBottom(true)
+                    setAutoScrollMode(false)
+                    setAtBottomMode(false)
+                    return
+                }
                 setShowScrollToBottom(false)
                 setAutoScrollMode(true)
                 setAtBottomMode(true)
@@ -1512,21 +1594,17 @@ export function HappyThread(props: {
             setAtBottomMode(false)
         }
 
-        // Gesture fallback: at scrollTop=0 no further scroll events fire. Give
-        // touch users progressive feedback, then load only when they release
-        // after crossing the threshold.
-        let pullStartY: number | null = null
-
-        const updatePullToLoadState = (state: PullToLoadState) => {
-            if (pullToLoadStateRef.current === state) {
-                return
-            }
-            pullToLoadStateRef.current = state
-            setPullToLoadState(state)
-        }
+        // At an exact edge the browser may not emit another scroll event.
+        // Touch movement submits the same edge demand immediately.
+        let lastTouchY: number | null = null
 
         const handleKeyDown = (event: KeyboardEvent) => {
             if (isNestedScrollEvent(event)) return
+            if (['ArrowDown', 'PageDown', 'End', ' '].includes(event.key)
+                && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+                && !(event.target instanceof HTMLInputElement) && !(event.target instanceof HTMLTextAreaElement)
+                && !(event.target instanceof HTMLElement && event.target.isContentEditable)
+                && hasNewerMessagesRef.current && needsNewerCoverageRef.current()) void requestNewerRef.current('user')
             if (!UPWARD_SCROLL_KEYS.has(event.key)) {
                 keyboardResumeActive = false
             }
@@ -1566,6 +1644,7 @@ export function HappyThread(props: {
                 return
             }
             cancelSearchRecentering()
+            beginPrefetchGesture()
             armPointerIntent()
         }
 
@@ -1620,9 +1699,20 @@ export function HappyThread(props: {
         const handleWheel = (event: WheelEvent) => {
             if (isNestedScrollEvent(event)) return
             cancelSearchRecentering()
+            const sampledAt = Date.now()
+            if (sampledAt - lastPrefetchWheelAt > WHEEL_GESTURE_GAP_MS) beginPrefetchGesture()
+            lastPrefetchWheelAt = sampledAt
             keyboardResumeActive = false
             if (event.deltaY >= 0) {
                 wheelIntentUntil = 0
+                if (event.deltaY > 0 && !outlineSeekPendingRef.current && !tailScrollInProgressRef.current && needsNewerCoverageRef.current()) {
+                    if (historyLoaderRef.current.direction !== 'newer') cancelActiveHistoryLoad()
+                    if (hasNewerMessagesRef.current) void requestNewerRef.current('user')
+                    else if (viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= AUTO_SCROLL_RESUME_THRESHOLD_PX) {
+                        setAutoScrollMode(true)
+                        setAtBottomMode(true)
+                    }
+                }
                 return
             }
             // One trigger per gesture: a trackpad swipe is a burst of wheel
@@ -1635,7 +1725,7 @@ export function HappyThread(props: {
             }
             lastWheelAt = now
             wheelIntentUntil = now + WHEEL_GESTURE_GAP_MS
-            if (!needsViewportCoverageRef.current({ includePreloadMargin: true }) || wheelLatched) {
+            if (!needsViewportCoverageRef.current({ includePreloadMargin: true }) || (wheelLatched && historyLoaderRef.current.phase !== 'idle')) {
                 return
             }
             wheelLatched = true
@@ -1645,51 +1735,27 @@ export function HappyThread(props: {
         const handleTouchStart = (event: TouchEvent) => {
             if (isNestedScrollEvent(event)) return
             cancelSearchRecentering()
+            beginPrefetchGesture()
             keyboardResumeActive = false
-            updatePullToLoadState('idle')
-            pullStartY = (
-                viewport.scrollTop <= 0
-                && hasMoreMessagesRef.current
-                && !isSyncingTailRef.current
-                && !isLoadingMoreRef.current
-                && !pendingLoadPromiseRef.current
-            )
-                ? event.touches[0]?.clientY ?? null
-                : null
+            lastTouchY = event.touches[0]?.clientY ?? null
         }
 
         const handleTouchMove = (event: TouchEvent) => {
             if (isNestedScrollEvent(event)) return
-            if (pullStartY === null) {
-                return
-            }
-            if (viewport.scrollTop > 0) {
-                pullStartY = null
-                updatePullToLoadState('idle')
-                return
-            }
-            const currentY = event.touches[0]?.clientY
-            if (currentY !== undefined) {
-                updatePullToLoadState(getPullToLoadState(currentY - pullStartY))
-            }
+            const y = event.touches[0]?.clientY
+            if (y !== undefined && lastTouchY !== null && y < lastTouchY - 1 && hasNewerMessagesRef.current && needsNewerCoverageRef.current()) void requestNewerRef.current('user')
+            if (y !== undefined && lastTouchY !== null && y > lastTouchY + 1 && needsViewportCoverageRef.current()) void requestOlderRef.current('user')
+            lastTouchY = y ?? null
         }
 
         const handleTouchEnd = (event: TouchEvent) => {
             if (isNestedScrollEvent(event)) return
-            const shouldLoad = pullStartY !== null
-                && pullToLoadStateRef.current === 'ready'
-                && viewport.scrollTop <= 0
-            pullStartY = null
-            updatePullToLoadState('idle')
-            if (shouldLoad) {
-                void requestOlderRef.current('user')
-            }
+            lastTouchY = null
         }
 
         const handleTouchCancel = (event: TouchEvent) => {
             if (isNestedScrollEvent(event)) return
-            pullStartY = null
-            updatePullToLoadState('idle')
+            lastTouchY = null
         }
 
         const clearKeyboardIntent = () => {
@@ -1747,7 +1813,7 @@ export function HappyThread(props: {
         const viewport = viewportRef.current
         setShowScrollToBottom(false)
         if (viewport) {
-            viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'instant' })
+            virtualThreadRef.current?.scrollToEnd('instant')
             lastScrollTopRef.current = viewport.scrollTop
             checkVisibleReceipt()
         }
@@ -1759,7 +1825,9 @@ export function HappyThread(props: {
         if (!viewport) {
             return
         }
-        if (content && typeof content.scrollIntoView === 'function') {
+        if (virtualThreadRef.current) {
+            virtualThreadRef.current.scrollToEnd('smooth')
+        } else if (content && typeof content.scrollIntoView === 'function') {
             content.scrollIntoView({ block: 'end', behavior: 'smooth' })
         } else {
             viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'smooth' })
@@ -1781,6 +1849,12 @@ export function HappyThread(props: {
         } else {
             releaseSearchTargetHistoryLock()
         }
+        outlineNavigationRef.current += 1
+        stopHistoryForNavigation()
+        outlineSeekPendingRef.current = false
+        closingOutlineNavigationRef.current = null
+        setOutlineNavigating(false)
+        pendingReadingPositionRef.current = null
         const viewport = viewportRef.current
         setShowScrollToBottom(false)
         if (viewport) {
@@ -1804,28 +1878,28 @@ export function HappyThread(props: {
         } else {
             onViewModeChangeRef.current('tail')
         }
-    }, [activeSearchTargetId, dismissSearchTarget, props.onJumpToTail, releaseSearchTargetHistoryLock, scrollToBottomSmooth])
+    }, [activeSearchTargetId, dismissSearchTarget, props.onJumpToTail, releaseSearchTargetHistoryLock, scrollToBottomSmooth, stopHistoryForNavigation])
 
     // Reset state when session changes
     useLayoutEffect(() => {
+        const saved = getConversationReadingPosition(props.sessionId)
+        scrollPrefetchRef.current = new HistoryScrollPrefetch()
         const hasInitialSearchTarget = Boolean(props.initialTargetMessageId?.trim())
         userCancelledInitialTailRef.current = false
         searchTargetHistoryLockRef.current = false
-        setShowScrollToBottom(false)
-        autoScrollEnabledRef.current = true
+        const restoringHistory = !hasInitialSearchTarget && saved?.atBottom === false
+        pendingReadingPositionRef.current = restoringHistory ? saved : null
+        outlineNavigationRef.current += 1
+        setShowScrollToBottom(restoringHistory)
+        autoScrollEnabledRef.current = !restoringHistory && !hasInitialSearchTarget
         tailScrollInProgressRef.current = false
         lastScrollTopRef.current = viewportRef.current?.scrollTop ?? 0
-        atBottomRef.current = true
-        if (hasInitialSearchTarget) {
-            autoScrollEnabledRef.current = false
-            atBottomRef.current = false
-        } else {
-            onViewModeChangeRef.current('tail')
-        }
+        atBottomRef.current = !restoringHistory && !hasInitialSearchTarget
+        if (!hasInitialSearchTarget) onViewModeChangeRef.current(restoringHistory ? 'history' : 'tail')
         forceScrollTokenRef.current = props.forceScrollToken
         pendingScrollRef.current = null
-        pullToLoadStateRef.current = 'idle'
-        setPullToLoadState('idle')
+        historyDirectionRef.current = 'older'
+        noProgressPagesRef.current = 0
         historyLoaderRef.current = {
             runId: historyLoaderRef.current.runId + 1,
             phase: 'idle',
@@ -1858,6 +1932,41 @@ export function HappyThread(props: {
     ])
 
     useLayoutEffect(() => {
+        const viewport = viewportRef.current
+        if (!viewport) return
+        let timer: number | null = null
+        const save = () => {
+            if (pendingReadingPositionRef.current) return
+            const anchor = captureScrollAnchor(viewport)
+            const extras = readingExtrasRef.current
+            const historyLocator = (anchor ? [anchor, ...(anchor.alternatives ?? [])] : []).flatMap(point => {
+                const alias = point.id.startsWith('hapi-message-') ? point.id.slice('hapi-message-'.length) : point.id
+                const rowId = extras?.resolveRowId?.(alias) ?? (alias.startsWith('tool:') ? extras?.resolveRowId?.(`tool-call:${alias.slice('tool:'.length)}`) : null)
+                const locator = extras?.timelineRows?.find(row => row.id === rowId)?.locator
+                return locator ? [locator] : []
+            })[0]
+            saveConversationReadingPosition(props.sessionId, {
+                anchor,
+                historyLocator,
+                scrollTop: viewport.scrollTop,
+                atBottom: atBottomRef.current && autoScrollEnabledRef.current,
+            })
+        }
+        const scheduleSave = () => {
+            if (timer !== null) window.clearTimeout(timer)
+            timer = window.setTimeout(save, 120)
+        }
+        viewport.addEventListener('scroll', scheduleSave, { passive: true })
+        window.addEventListener('pagehide', save)
+        return () => {
+            if (timer !== null) window.clearTimeout(timer)
+            save()
+            viewport.removeEventListener('scroll', scheduleSave)
+            window.removeEventListener('pagehide', save)
+        }
+    }, [props.sessionId])
+
+    useLayoutEffect(() => {
         // Cached re-entry fast path: a hydrated tail window (usable cursor
         // kept; not a retained history window — those carry
         // requiresLatestReset and keep the settle-first gate) already renders
@@ -1876,6 +1985,31 @@ export function HappyThread(props: {
             || appliedMessagesVersion !== props.messagesVersion
             || hasBlockingScrollRestore()
         ) {
+            return
+        }
+
+        const saved = pendingReadingPositionRef.current
+        if (saved && !saved.atBottom) {
+            const viewport = viewportRef.current
+            if (!viewport) return
+            initialScrollSessionRef.current = props.sessionId
+            const sessionId = props.sessionId
+            const isCurrent = () => sessionIdRef.current === sessionId && pendingReadingPositionRef.current === saved
+            void (async () => {
+                if (saved.anchor) {
+                    let found = await virtualThreadRef.current?.ensureRow(saved.anchor.id, isCurrent)
+                    if (!found && saved.historyLocator && isCurrent()) {
+                        await virtualThreadRef.current?.hydrateLocator(saved.historyLocator)
+                        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+                        found = await virtualThreadRef.current?.ensureRow(saved.anchor.id, isCurrent)
+                    }
+                }
+                if (!isCurrent()) return
+                if (!saved.anchor || !restoreScrollAnchor(viewport, saved.anchor)) viewport.scrollTop = saved.scrollTop
+                pendingReadingPositionRef.current = null
+                lastScrollTopRef.current = viewport.scrollTop
+                setShowScrollToBottom(true)
+            })()
             return
         }
 
@@ -1985,6 +2119,7 @@ export function HappyThread(props: {
             searchTargetQueryRetryCountRef.current = 0
             searchTargetContextRetryCountRef.current = 0
             searchTargetRenderRetryCountRef.current = 0
+            searchVirtualizedTargetRef.current = null
             searchTargetJumpRef.current = {
                 messageId: targetMessageId,
                 messageQuery: targetSearchQuery,
@@ -2109,6 +2244,19 @@ export function HappyThread(props: {
         // assistant-ui has necessarily rendered its message components. Keep
         // the target alive and wait for a later runtime/version or DOM retry;
         // do not issue a second context request during this hand-off window.
+        if (canUseRenderedTarget && readingExtrasRef.current?.resolveRowId?.(targetMessageId) && searchVirtualizedTargetRef.current !== targetMessageId && virtualThreadRef.current) {
+            searchVirtualizedTargetRef.current = targetMessageId
+            jump.phase = 'virtualizing'
+            const isCurrent = () => searchTargetJumpRef.current === jump && jump.phase === 'virtualizing'
+            void virtualThreadRef.current?.ensureRow(targetMessageId, isCurrent).then(() => {
+                if (isCurrent()) {
+                    jump.phase = 'waiting-render'
+                    scheduleSearchTargetRetry(SEARCH_TARGET_QUERY_RETRY_DELAY_MS)
+                }
+            })
+            return
+        }
+        if (jump.phase === 'virtualizing') return
         if (jump.phase === 'waiting-render') {
             if (searchTargetRenderRetryCountRef.current >= MAX_SEARCH_TARGET_RENDER_RETRIES) {
                 jump.phase = 'failed'
@@ -2188,6 +2336,7 @@ export function HappyThread(props: {
 
     useEffect(() => {
         return () => {
+            outlineNavigationRef.current += 1
             historyLoaderRef.current.runId += 1
             clearInitialScrollTimers()
             clearSearchTargetMarker()
@@ -2215,7 +2364,9 @@ export function HappyThread(props: {
         scrollToBottom()
     }, [props.forceScrollToken, scrollToBottom])
 
-    const needsViewportCoverage = useCallback((options?: { includePreloadMargin?: boolean }): boolean => {
+    const needsViewportCoverage = useCallback((value?: number | { includePreloadMargin?: boolean }): boolean => {
+        const margin = typeof value === 'number' ? value : undefined
+        const options = typeof value === 'object' ? value : undefined
         const viewport = viewportRef.current
         const sentinel = topSentinelRef.current
         if (!viewport || !sentinel || viewport.clientHeight <= 0) {
@@ -2225,7 +2376,7 @@ export function HappyThread(props: {
             && atBottomRef.current
             && !searchTargetHistoryLockRef.current
             && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= AUTO_SCROLL_RESUME_THRESHOLD_PX
-        const includePreloadMargin = options?.includePreloadMargin ?? !isPinnedAtTail
+        const includePreloadMargin = options?.includePreloadMargin ?? (margin !== undefined || !isPinnedAtTail)
         if (!includePreloadMargin) {
             return viewport.scrollHeight <= viewport.clientHeight + 1
         }
@@ -2236,28 +2387,34 @@ export function HappyThread(props: {
             clientHeight: viewport.clientHeight,
             viewportTop: viewportRect.top,
             sentinelTop: sentinelRect.top,
-            sentinelBottom: sentinelRect.bottom
+            sentinelBottom: sentinelRect.bottom,
+            preloadMarginPx: margin ?? scrollPrefetchRef.current.loadMargin('older', viewport.clientHeight, Date.now())
         })
     }, [])
     needsViewportCoverageRef.current = needsViewportCoverage
+    const needsNewerCoverage = useCallback((margin?: number) => {
+        const viewport = viewportRef.current
+        return Boolean(viewport && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
+            <= (margin ?? scrollPrefetchRef.current.loadMargin('newer', viewport.clientHeight, Date.now())))
+    }, [])
+    needsNewerCoverageRef.current = needsNewerCoverage
+    const needsHistoryCoverage = useCallback((direction?: 'older' | 'newer', margin?: number) =>
+        direction === 'newer' ? needsNewerCoverage(margin) : needsViewportCoverage(margin), [needsNewerCoverage, needsViewportCoverage])
 
-    const scheduleCoverageAfterSettling = useCallback(() => {
+    const scheduleCoverageAfterSettling = useCallback((direction = historyDirectionRef.current) => {
         clearCoverageCheckTimer()
-        if (historyLoaderRef.current.autoPaused) {
+        if (historyLoaderRef.current.autoPaused || outlineSeekPendingRef.current || tailScrollInProgressRef.current) {
             return
         }
-        const delay = getHistoryCoverageRetryDelay(initialScrollDeadlineRef.current, Date.now())
+        const yieldDelay = noProgressPagesRef.current >= 2 ? Math.min(1000, 100 * noProgressPagesRef.current) : 0
+        const delay = Math.max(yieldDelay, getHistoryCoverageRetryDelay(initialScrollDeadlineRef.current, Date.now()))
         coverageCheckTimerRef.current = window.setTimeout(() => {
             coverageCheckTimerRef.current = null
-            if (
-                !searchTargetHistoryLockRef.current
-                && isReadyForAutomaticCoverage()
-                && needsViewportCoverage()
-            ) {
-                void requestOlderRef.current('coverage')
+            if (!searchTargetHistoryLockRef.current && isReadyForAutomaticCoverage() && direction === historyDirectionRef.current && needsHistoryCoverage(direction)) {
+                void (direction === 'newer' ? requestNewerRef : requestOlderRef).current('coverage')
             }
         }, delay)
-    }, [clearCoverageCheckTimer, isReadyForAutomaticCoverage, needsViewportCoverage])
+    }, [clearCoverageCheckTimer, isReadyForAutomaticCoverage, needsHistoryCoverage])
 
     const startHistoryLoadAttempt = useCallback((runId: number): void => {
         const state = historyLoaderRef.current
@@ -2287,13 +2444,27 @@ export function HappyThread(props: {
                 scheduleCoverageAfterSettling()
             }
         }
+        const retryAttempt = (current: HistoryLoaderState) => {
+            pendingScrollRef.current = null
+            const failureCount = current.failureCount + 1
+            if (failureCount > MAX_COVERAGE_LOAD_RETRIES) {
+                finishStoppedAttempt(current, 'terminal-stop', true)
+                return
+            }
+            historyLoaderRef.current = { ...current, phase: 'backoff', failureCount }
+            failureRetryTimerRef.current = window.setTimeout(() => {
+                failureRetryTimerRef.current = null
+                const retryState = historyLoaderRef.current
+                if (retryState.runId === runId && retryState.phase === 'backoff')
+                    startHistoryLoadAttemptRef.current(runId)
+            }, COVERAGE_FAILURE_RETRY_DELAY_MS * failureCount)
+        }
 
         if (state.source === 'coverage' && !isReadyForAutomaticCoverage()) {
             finishStoppedAttempt(state, 'transient-stop')
             return
         }
-        const includePreloadMargin = state.source === 'user' ? true : undefined
-        if (state.source !== 'consumer' && !needsViewportCoverage({ includePreloadMargin })) {
+        if (state.source !== 'consumer' && !needsHistoryCoverage(state.direction, state.coverageMargin)) {
             finishStoppedAttempt(state, 'transient-stop')
             return
         }
@@ -2301,7 +2472,7 @@ export function HappyThread(props: {
             finishStoppedAttempt(state, 'transient-stop')
             return
         }
-        if (!hasMoreMessagesRef.current) {
+        if (state.direction === 'newer' ? !hasNewerMessagesRef.current || !onLoadNewerRef.current : !hasMoreMessagesRef.current) {
             finishStoppedAttempt(state, 'terminal-stop', true)
             return
         }
@@ -2327,7 +2498,8 @@ export function HappyThread(props: {
             scrollTop: viewport.scrollTop,
             scrollHeight: viewport.scrollHeight,
             targetHistoryVersion: null,
-            preserveTail
+            preserveTail,
+            direction: state.direction
         }
         if (!preserveTail) {
             autoScrollEnabledRef.current = false
@@ -2336,8 +2508,22 @@ export function HappyThread(props: {
 
         void (async () => {
             let outcome: OlderLoadOutcome
+            const startedAt = performance.now()
             try {
-                outcome = await onLoadMoreRef.current((historyVersion) => {
+                // A continuing raw cursor can already be beyond the rendered
+                // edge after pages with no visible messages. Otherwise align
+                // the source window with the retained edge before paging.
+                const direction = state.direction ?? 'older'
+                const isCurrent = () => historyLoaderRef.current.runId === runId && Boolean(pendingLoadPromiseRef.current)
+                const located = !readingExtrasRef.current?.timelineRows?.length || props.canContinueHistoryEdge?.(direction) ||
+                    await virtualThreadRef.current?.prepareHistoryEdge(direction, isCurrent)
+                if (!isCurrent()) return
+                if (located === false) {
+                    retryAttempt(historyLoaderRef.current)
+                    return
+                }
+                const load = state.direction === 'newer' ? onLoadNewerRef.current! : onLoadMoreRef.current
+                outcome = await load((historyVersion) => {
                     const current = historyLoaderRef.current
                     const pending = pendingScrollRef.current
                     if (
@@ -2350,14 +2536,21 @@ export function HappyThread(props: {
                     }
                     if (
                         current.source !== 'consumer'
-                        && !needsViewportCoverage({ includePreloadMargin: current.source === 'user' ? true : undefined })
+                        && !needsHistoryCoverage(current.direction, current.coverageMargin)
                     ) {
                         return false
+                    }
+                    virtualThreadRef.current?.captureHistoryContentAnchor()
+                    const viewport = viewportRef.current
+                    if (viewport) {
+                        pending.scrollTop = viewport.scrollTop
+                        pending.scrollHeight = viewport.scrollHeight
                     }
                     pending.targetHistoryVersion = historyVersion
                     historyLoaderRef.current = { ...current, phase: 'awaiting-render' }
                     return true
                 })
+                if (outcome.kind === 'applied') scrollPrefetchRef.current.recordLoad(performance.now() - startedAt)
             } catch (error) {
                 outcome = {
                     kind: 'failed',
@@ -2385,26 +2578,8 @@ export function HappyThread(props: {
 
             pendingScrollRef.current = null
             if (outcome.kind === 'failed') {
-                const failureCount = current.failureCount + 1
                 console.error('Failed to load older messages:', outcome.error)
-                if (failureCount <= MAX_COVERAGE_LOAD_RETRIES) {
-                    historyLoaderRef.current = {
-                        ...current,
-                        phase: 'backoff',
-                        failureCount
-                    }
-                    const delay = COVERAGE_FAILURE_RETRY_DELAY_MS * failureCount
-                    failureRetryTimerRef.current = window.setTimeout(() => {
-                        failureRetryTimerRef.current = null
-                        const retryState = historyLoaderRef.current
-                        if (retryState.runId !== runId || retryState.phase !== 'backoff') {
-                            return
-                        }
-                        startHistoryLoadAttemptRef.current(runId)
-                    }, delay)
-                    return
-                }
-                finishStoppedAttempt(current, 'terminal-stop', true)
+                retryAttempt(current)
                 return
             }
 
@@ -2421,12 +2596,14 @@ export function HappyThread(props: {
         clearFailureRetryTimer,
         isReadyForAutomaticCoverage,
         needsViewportCoverage,
+        needsHistoryCoverage,
+        props.canContinueHistoryEdge,
         scheduleCoverageAfterSettling,
         settlePendingLoad
     ])
     startHistoryLoadAttemptRef.current = startHistoryLoadAttempt
 
-    const requestOlder = useCallback((source: HistoryLoadSource): Promise<OlderHistoryLoadResult> => {
+    const requestOlder = useCallback((source: HistoryLoadSource, direction: 'older' | 'newer' = 'older'): Promise<OlderHistoryLoadResult> => {
         const viewport = viewportRef.current
         const movedAwayFromBottom = viewport != null
             && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > AUTO_SCROLL_RESUME_THRESHOLD_PX
@@ -2444,6 +2621,13 @@ export function HappyThread(props: {
             disableTailFollowingForUser()
         }
 
+        if (source === 'user') {
+            noProgressPagesRef.current = 0
+            historyDirectionRef.current = direction
+            if (pendingLoadPromiseRef.current && historyLoaderRef.current.direction !== direction) {
+                cancelActiveHistoryLoad()
+            }
+        }
         if (pendingLoadPromiseRef.current) {
             if (source === 'user') {
                 disableTailFollowingForUser()
@@ -2452,19 +2636,25 @@ export function HappyThread(props: {
         }
 
         let state = historyLoaderRef.current
+        if (source !== 'consumer' && (outlineSeekPendingRef.current || tailScrollInProgressRef.current)) {
+            return Promise.resolve('transient-stop')
+        }
         if (source === 'coverage') {
+            if (direction !== historyDirectionRef.current) {
+                return Promise.resolve('transient-stop')
+            }
             if (state.autoPaused) {
                 return Promise.resolve('terminal-stop')
             }
             if (
                 !isReadyForAutomaticCoverage()
                 || (isInitialScrollSettling() && !canBypassInitialSettlingForUncoveredTail())
-                || !needsViewportCoverage()
+                || !needsHistoryCoverage(direction)
             ) {
                 return Promise.resolve('transient-stop')
             }
         } else {
-            if (!hasMoreMessagesRef.current) {
+            if (direction === 'newer' ? !hasNewerMessagesRef.current : !hasMoreMessagesRef.current) {
                 return Promise.resolve('terminal-stop')
             }
             if (source === 'user' && state.autoPaused) {
@@ -2481,7 +2671,7 @@ export function HappyThread(props: {
         ) {
             return Promise.resolve('transient-stop')
         }
-        if (!hasMoreMessagesRef.current) {
+        if (direction === 'newer' ? !hasNewerMessagesRef.current || !onLoadNewerRef.current : !hasMoreMessagesRef.current) {
             return Promise.resolve('terminal-stop')
         }
 
@@ -2499,10 +2689,16 @@ export function HappyThread(props: {
         clearCoverageCheckTimer()
         clearFailureRetryTimer()
         const runId = state.runId + 1
+        if (source !== 'consumer') {
+            historyDirectionRef.current = direction
+        }
+        setHistoryLoading(true)
         historyLoaderRef.current = {
             runId,
             phase: 'loading',
             source,
+            direction,
+            coverageMargin: scrollPrefetchRef.current.loadMargin(direction, viewport.clientHeight, Date.now()),
             failureCount: 0,
             autoPaused: source === 'user' ? false : state.autoPaused
         }
@@ -2516,35 +2712,122 @@ export function HappyThread(props: {
         clearCoverageCheckTimer,
         clearFailureRetryTimer,
         clearInitialScrollTimers,
+        cancelActiveHistoryLoad,
         isInitialScrollSettling,
         canBypassInitialSettlingForUncoveredTail,
         isReadyForAutomaticCoverage,
-        needsViewportCoverage
+        needsHistoryCoverage
     ])
     requestOlderRef.current = requestOlder
+    requestNewerRef.current = source => requestOlder(source, 'newer')
 
     const loadOlderFromConsumer = useCallback((): Promise<OlderHistoryLoadResult> => {
         return requestOlder('consumer')
     }, [requestOlder])
 
-    const loadOlderForOutline = useCallback(async (): Promise<boolean> => {
-        return await loadOlderFromConsumer() === 'loaded'
-    }, [loadOlderFromConsumer])
-
-    const handleOutlineSelect = useCallback(async (item: ConversationOutlineItem) => {
-        const target = await locateOutlineTargetMessage({
-            targetMessageId: item.targetMessageId,
-            findTarget: (anchorId) => document.getElementById(anchorId),
-            hasMoreMessages: () => hasMoreMessagesRef.current,
-            loadOlderPreservingScroll: loadOlderForOutline
-        })
-        if (target) {
-            target.scrollIntoView({ block: 'start', behavior: 'smooth' })
-            autoScrollEnabledRef.current = false
+    const handleOutlineSelect = useCallback(async (item: ConversationOutlineItem, reveal?: (viewport: HTMLElement) => boolean): Promise<boolean> => {
+        const runId = ++outlineNavigationRef.current
+        const sessionId = props.sessionId
+        const isCurrent = () => outlineNavigationRef.current === runId && sessionIdRef.current === sessionId
+        const canonicalTargetId = () => readingExtrasRef.current?.resolveRowId(item.targetMessageId) ?? item.targetMessageId
+        const findTarget = () => {
+            const target = document.getElementById(getConversationMessageAnchorId(canonicalTargetId()))
+            return target && viewportRef.current?.contains(target) ? target : null
         }
-        props.onOutlineItemClick?.(item)
-        props.onOutlineOpenChange(false)
-    }, [loadOlderForOutline, props.onOutlineItemClick, props.onOutlineOpenChange])
+        initialScrollDeadlineRef.current = 0
+        clearInitialScrollTimers()
+        stopHistoryForNavigation()
+        autoScrollEnabledRef.current = false
+        tailScrollInProgressRef.current = false
+        atBottomRef.current = false
+        onViewModeChangeRef.current('history')
+        outlineSeekPendingRef.current = true
+        closingOutlineNavigationRef.current = null
+        setOutlineNavigating(true)
+        setOutlineNavigationError(null)
+        try {
+            if (reveal) {
+                closingOutlineNavigationRef.current = runId
+                props.onOutlineOpenChange(false)
+                const visible = await virtualThreadRef.current?.ensureRow(item.targetMessageId, isCurrent, {
+                    reveal,
+                    locate: current => props.onLocateOutlineItem?.(item, current) ?? Promise.resolve(false),
+                    ready: () => !outlineOpenRef.current,
+                })
+                if (!isCurrent()) return false
+                if (!visible) {
+                    setOutlineNavigationError(t('session.outline.locateFailed'))
+                    return false
+                }
+                setShowScrollToBottom(true)
+                lastScrollTopRef.current = viewportRef.current?.scrollTop ?? 0
+                props.onOutlineItemClick?.(item)
+                return true
+            }
+            const materialized = await virtualThreadRef.current?.ensureRow(item.targetMessageId, isCurrent)
+            if (!materialized && !findTarget()) {
+                if (!props.onLocateOutlineItem || !await props.onLocateOutlineItem(item, isCurrent)) return false
+                // Locator may have introduced a previously unknown logical row.
+                await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+                await virtualThreadRef.current?.ensureRow(item.targetMessageId, isCurrent)
+            }
+            if (!isCurrent()) return false
+            const target = await revealConversationMessage({ targetMessageId: canonicalTargetId(), viewport: () => viewportRef.current, isCurrent })
+            if (!isCurrent()) return false
+            if (!target) { setOutlineNavigationError(t('session.outline.locateFailed')); return false }
+            // Closing a mobile outline restores the composer and changes the
+            // chat height. Confirm visibility again in that final layout.
+            closingOutlineNavigationRef.current = runId
+            props.onOutlineOpenChange(false)
+            const visible = await revealConversationMessage({
+                targetMessageId: canonicalTargetId(),
+                viewport: () => viewportRef.current,
+                isCurrent,
+                ready: () => !outlineOpenRef.current,
+            })
+            if (visible && isCurrent()) {
+                setShowScrollToBottom(true)
+                lastScrollTopRef.current = viewportRef.current?.scrollTop ?? 0
+                props.onOutlineItemClick?.(item)
+                return true
+            } else if (isCurrent()) {
+                setOutlineNavigationError(t('session.outline.locateFailed'))
+                props.onOutlineOpenChange(true)
+            }
+        } catch (error) {
+            if (isCurrent()) setOutlineNavigationError(error instanceof Error ? error.message : String(error))
+        } finally {
+            if (isCurrent()) {
+                outlineSeekPendingRef.current = false
+                closingOutlineNavigationRef.current = null
+                setOutlineNavigating(false)
+                historyLoaderRef.current = { ...historyLoaderRef.current, autoPaused: false }
+                scheduleCoverageAfterSettling()
+            }
+        }
+        return false
+    }, [clearInitialScrollTimers, stopHistoryForNavigation, scheduleCoverageAfterSettling, props.sessionId, props.onLocateOutlineItem, props.onOutlineItemClick, props.onOutlineOpenChange, t])
+
+    const annotationSession = useResponseAnnotationSession()
+    useEffect(() => {
+        annotationSession?.setNavigator(async target => {
+            if (!await handleOutlineSelect(target.item, viewport => alignResponseAnnotation(viewport, target))) return false
+            const viewport = viewportRef.current
+            return viewport ? highlightResponseAnnotation(viewport, target) : false
+        })
+        return () => annotationSession?.setNavigator(undefined)
+    }, [annotationSession, handleOutlineSelect])
+
+    useEffect(() => {
+        if (!props.outlineOpen) {
+            if (closingOutlineNavigationRef.current === outlineNavigationRef.current) return
+            outlineNavigationRef.current += 1
+            if (outlineSeekPendingRef.current) { outlineSeekPendingRef.current = false; stopHistoryForNavigation() }
+            setOutlineNavigating(false)
+            historyLoaderRef.current = { ...historyLoaderRef.current, autoPaused: false }
+            scheduleCoverageAfterSettling()
+        }
+    }, [props.outlineOpen, stopHistoryForNavigation, scheduleCoverageAfterSettling])
 
     useEffect(() => {
         if (searchTargetHistoryLockRef.current) {
@@ -2552,8 +2835,7 @@ export function HappyThread(props: {
             return
         }
         if (
-            !props.hasMoreMessages
-            || props.isSyncingTail
+            props.isSyncingTail
             || props.isLoadingMoreMessages
             || appliedMessagesVersion !== props.messagesVersion
             || (props.rawMessagesCount > 0 && isAwaitingInitialTailCommit())
@@ -2561,16 +2843,18 @@ export function HappyThread(props: {
             clearCoverageCheckTimer()
             return
         }
-        if (!needsViewportCoverage()) {
+        const direction = historyDirectionRef.current
+        if (direction === 'newer' ? !props.hasNewerMessages || !needsNewerCoverage() : !props.hasMoreMessages || !needsViewportCoverage()) {
             return
         }
         if (isInitialScrollSettling() && !canBypassInitialSettlingForUncoveredTail()) {
             scheduleCoverageAfterSettling()
             return
         }
-        void requestOlderRef.current('coverage')
+        scheduleCoverageAfterSettling(direction)
     }, [
         props.hasMoreMessages,
+        props.hasNewerMessages,
         props.isSyncingTail,
         props.isLoadingMoreMessages,
         props.rawMessagesCount,
@@ -2580,6 +2864,7 @@ export function HappyThread(props: {
         isInitialScrollSettling,
         canBypassInitialSettlingForUncoveredTail,
         needsViewportCoverage,
+        needsNewerCoverage,
         scheduleCoverageAfterSettling,
         clearCoverageCheckTimer
     ])
@@ -2591,34 +2876,22 @@ export function HappyThread(props: {
         }
 
         const observer = new ResizeObserver(() => {
-            // Message DOM can grow after messagesVersion commits (assistant-ui
-            // updates its external runtime in an effect, then markdown/tool
-            // content may resize). Keep a smooth tail jump aligned with the
-            // newest content until it reaches the bottom; otherwise the
-            // browser's original smooth-scroll target can become stale.
-            if (tailScrollInProgressRef.current && !hasBlockingScrollRestore()) {
-                scrollToBottomSmooth()
-            } else if (
-                autoScrollEnabledRef.current
-                && atBottomRef.current
-                && !searchTargetHistoryLockRef.current
-                && !hasBlockingScrollRestore()
-            ) {
-                scrollToBottomInstant()
-            }
+            // Dynamic row measurement and end anchoring belong exclusively to
+            // the virtualizer. A second resize compensation races its offsets.
+            // Explicit Latest navigation can span a tail-window refresh. Keep
+            // that pending navigation aimed at the newly discovered last row.
+            if (tailScrollInProgressRef.current && !pendingScrollRef.current) scrollToBottomSmooth()
             // Late content growth can leave the viewport near the top without
             // a scroll event. Submit demand through the same controller; an
             // in-flight load, backoff, or paused run remains exclusive.
-            if (
-                !searchTargetHistoryLockRef.current
-                && !hasBlockingScrollRestore()
-                && isReadyForAutomaticCoverage()
-                && needsViewportCoverage()
-            ) {
-                if (isInitialScrollSettling() && !canBypassInitialSettlingForUncoveredTail()) {
-                    scheduleCoverageAfterSettling()
-                } else {
+            if (!hasBlockingScrollRestore() && !searchTargetHistoryLockRef.current) {
+                if (!readingExtrasRef.current?.timelineRows?.length && autoScrollEnabledRef.current && atBottomRef.current) {
+                    scrollToBottomInstant()
+                }
+                if (isReadyForAutomaticCoverage() && canBypassInitialSettlingForUncoveredTail()) {
                     void requestOlderRef.current('coverage')
+                } else if (!pendingScrollRef.current) {
+                    scheduleCoverageAfterSettling()
                 }
             }
         })
@@ -2659,36 +2932,24 @@ export function HappyThread(props: {
             ) {
                 return
             }
-            const shouldPreserveTail = pending.preserveTail
-                && autoScrollEnabledRef.current
-                && atBottomRef.current
-                && !searchTargetHistoryLockRef.current
-            if (shouldPreserveTail) {
+            // Stable keyed rows retain their measured geometry across payload
+            // eviction; TanStack captures and restores the visible row itself.
+            if (pending.preserveTail && autoScrollEnabledRef.current && atBottomRef.current && !searchTargetHistoryLockRef.current) {
                 scrollToBottomInstant()
-            } else {
-                let restoredByAnchor = false
-                if (pending.anchor) {
-                    const target = document.getElementById(pending.anchor.id)
-                    if (target && viewport.contains(target)) {
-                        const metrics = pending.prependFirstCardMetrics
-                        if (metrics && metrics.height > 0) {
-                            const viewportRect = viewport.getBoundingClientRect()
-                            const targetRect = target.getBoundingClientRect()
-                            if (targetRect.height > metrics.height + 1) {
-                                viewport.scrollTop += targetRect.bottom - viewportRect.top - metrics.bottomOffset
-                                restoredByAnchor = true
-                            }
-                        }
-                        if (!restoredByAnchor) {
-                            restoredByAnchor = restoreScrollAnchor(viewport, pending.anchor)
-                        }
-                    }
-                }
-                if (!restoredByAnchor) {
-                    const delta = viewport.scrollHeight - pending.scrollHeight
-                    viewport.scrollTop = pending.scrollTop + delta
+            } else if (!readingExtrasRef.current?.timelineRows?.length && pending.anchor && pending.direction !== 'newer') {
+                const target = document.getElementById(pending.anchor.id)
+                const rect = target?.getBoundingClientRect()
+                const metrics = pending.prependFirstCardMetrics
+                if (rect && metrics && rect.height > metrics.height + 1) {
+                    viewport.scrollTop += rect.bottom - viewport.getBoundingClientRect().top - metrics.bottomOffset
+                } else {
+                    restoreScrollAnchor(viewport, pending.anchor)
                 }
             }
+            const extent = pending.direction === 'newer'
+                ? (viewport.scrollHeight - viewport.scrollTop) - (pending.scrollHeight - pending.scrollTop)
+                : viewport.scrollTop - pending.scrollTop
+            noProgressPagesRef.current = extent > 1 ? 0 : noProgressPagesRef.current + 1
             const loaderState = historyLoaderRef.current
             if (loaderState.runId !== pending.runId || loaderState.phase !== 'awaiting-render') {
                 pendingScrollRef.current = null
@@ -2702,21 +2963,11 @@ export function HappyThread(props: {
                 phase: 'idle',
                 source: null,
                 failureCount: 0,
-                // A completed page always consumes automatic demand. The next
-                // page requires renewed wheel/touch/keyboard/scrollbar intent;
-                // render, resize, and scroll-restoration events cannot chain it.
-                autoPaused: true
+                autoPaused: false
             }
             settlePendingLoad('loaded')
+            scheduleCoverageAfterSettling()
             return
-        }
-        if (
-            !searchTargetHistoryLockRef.current
-            && atBottomRef.current
-            && autoScrollEnabledRef.current
-            && !hasBlockingScrollRestore()
-        ) {
-            scrollToBottomInstant()
         }
     }, [
         appliedMessagesVersion,
@@ -2724,11 +2975,12 @@ export function HappyThread(props: {
         scrollToBottomInstant,
         hasBlockingScrollRestore,
         settlePendingLoad,
-        clearFailureRetryTimer
+        clearFailureRetryTimer,
+        scheduleCoverageAfterSettling
     ])
 
     const showSkeleton = props.isSyncingTail && props.rawMessagesCount === 0
-    const handleShareTurn = useCallback((
+    const handleShareTurn = useCallback(async (
         messageTarget: HTMLElement | string | null,
         clientY?: number,
         fallbackSnapshot?: ShareTurnSnapshot
@@ -2754,29 +3006,29 @@ export function HappyThread(props: {
             return
         }
 
-        let start: Element | null = target
-        while (start?.previousElementSibling && start.getAttribute('data-hapi-message-role') !== 'user') {
-            start = start.previousElementSibling
-        }
-        if (!start || start.getAttribute('data-hapi-message-role') !== 'user') {
-            start = target
-        }
-
+        const virtualRowId = target.closest<HTMLElement>('[data-hapi-virtual-row]')?.dataset.hapiVirtualRow
+        let release: (() => void) | undefined
+        try { if (virtualRowId) release = await virtualThreadRef.current?.materializeTurn(virtualRowId) } catch { /* Keep the available source and prompt fallback. */ }
+        const logicalRows = runtimeExtras?.timelineRows ?? []
+        const logicalIndex = logicalRows.findIndex(row => row.id === virtualRowId)
+        const turnRange = logicalIndex < 0 ? null : getTurnRowRange(logicalRows, logicalIndex)
+        const turnIds = turnRange ? new Set(logicalRows.slice(turnRange[0], turnRange[1] + 1).map(row => row.id)) : null
+        const messages = Array.from(content.querySelectorAll<HTMLElement>(MESSAGE_ANCHOR_SELECTOR)).filter(message => {
+            const rowId = message.closest<HTMLElement>('[data-hapi-virtual-row]')?.dataset.hapiVirtualRow
+            return !turnIds || Boolean(rowId && turnIds.has(rowId))
+        })
+        let index = messages.indexOf(target)
+        if (index < 0 && virtualRowId) index = messages.findIndex(message => message.closest<HTMLElement>('[data-hapi-virtual-row]')?.dataset.hapiVirtualRow === virtualRowId)
+        let start = Math.max(0, index)
+        while (start > 0 && messages[start]?.dataset.hapiMessageRole !== 'user') start -= 1
         const snapshots: ShareTurnSnapshot[] = []
-        let current: Element | null = start
-        while (current instanceof HTMLElement) {
-            if (current !== start && current.getAttribute('data-hapi-message-role') === 'user') {
-                break
-            }
-            const role = current.getAttribute('data-hapi-message-role')
-            if (role === 'user' || role === 'assistant') {
-                snapshots.push({
-                    html: current.outerHTML,
-                    text: (current.innerText || current.textContent || '').trim()
-                })
-            }
-            current = current.nextElementSibling
+        for (let offset = start; offset < messages.length; offset++) {
+            const current = messages[offset]!
+            if (offset > start && current.dataset.hapiMessageRole === 'user') break
+            const role = current.dataset.hapiMessageRole
+            if (role === 'user' || role === 'assistant') snapshots.push({ html: current.outerHTML, text: (current.innerText || current.textContent || '').trim(), role })
         }
+        release?.()
 
         if (snapshots.length === 0 && target instanceof HTMLElement) {
             snapshots.push({
@@ -2794,7 +3046,7 @@ export function HappyThread(props: {
             snapshots: completeSnapshots,
             sourceContentWidth: sourceContentWidth > 0 ? sourceContentWidth : null,
         })
-    }, [props.session])
+    }, [props.session, runtimeExtras?.timelineRows])
 
     return (
         <HappyChatProvider value={{
@@ -2892,23 +3144,15 @@ export function HappyThread(props: {
                         <span>{t('misc.syncingLatest')}</span>
                     </div>
                 ) : !props.isSyncingTail && (
-                    props.isLoadingMoreMessages || pullToLoadState !== 'idle'
+                    props.isLoadingMoreMessages || historyLoading || outlineNavigating
                 ) ? (
                     <div
                         role="status"
                         aria-live="polite"
                         className={`pointer-events-none absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-[var(--app-border)] bg-[var(--app-bg)]/90 px-2.5 py-1 text-xs text-[var(--app-hint)] shadow-sm backdrop-blur ${hasSearchTarget ? 'top-12' : 'top-3'}`}
                     >
-                        {props.isLoadingMoreMessages ? (
-                            <Spinner size="sm" label={null} className="text-current" />
-                        ) : null}
-                        <span>
-                            {props.isLoadingMoreMessages
-                                ? t('misc.loading')
-                                : pullToLoadState === 'ready'
-                                    ? t('misc.releaseToLoadOlder')
-                                    : t('misc.pullToLoadOlder')}
-                        </span>
+                        <Spinner size="sm" label={null} className="text-current" />
+                        <span>{t('misc.loading')}</span>
                     </div>
                 ) : null}
                 <ThreadPrimitive.Viewport
@@ -2920,8 +3164,10 @@ export function HappyThread(props: {
                 >
                     <div
                         ref={viewportRef}
+                        data-hapi-thread-viewport="true"
                         className="app-scroll-y chat-scroll-y scrollbar-auto-hide min-h-0 flex-1 overflow-x-hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--app-link)]"
                         tabIndex={0}
+                        style={{ overflowAnchor: 'none' }}
                     >
                         <div ref={contentRef} className="chat-scroll-content mx-auto w-full max-w-content min-w-0 p-3">
                             <div ref={topSentinelRef} className="h-px w-full" aria-hidden="true" />
@@ -2942,12 +3188,23 @@ export function HappyThread(props: {
                                     ) : null}
                                 </>
                             )}
-                            <div ref={messagesRef} className="happy-thread-messages flex flex-col gap-3">
-                                <ThreadMessagesById components={THREAD_MESSAGE_COMPONENTS} />
+                            <div ref={messagesRef}>
+                                <VirtualThreadMessages
+                                    ref={virtualThreadRef}
+                                    viewport={viewportRef}
+                                    rows={runtimeExtras?.timelineRows}
+                                    resolveRowId={runtimeExtras?.resolveRowId}
+                                    pinTimelineRows={runtimeExtras?.pinTimelineRows}
+                                    onHydrateHistoryRow={props.onHydrateHistoryRow}
+                                    onHistoryAnchorAdjust={acknowledgeHistoryAnchor}
+                                    followLatest={autoScrollEnabledRef}
+                                    components={THREAD_MESSAGE_COMPONENTS}
+                                />
                             </div>
                         </div>
                     </div>
                 </ThreadPrimitive.Viewport>
+                <SelectedTextQuote scope={contentRef} />
                 <NewMessagesIndicator count={props.unseenCount} onClick={scrollToBottom} />
                 {shouldRenderScrollToBottomButton(showScrollToBottom, props.unseenCount) ? (
                     <ScrollToBottomButton onClick={scrollToBottom} />
@@ -2962,10 +3219,14 @@ export function HappyThread(props: {
                         />
                         <ConversationOutlinePanel
                             items={props.outlineItems}
-                            hasMoreMessages={props.hasMoreMessages}
-                            isLoadingMoreMessages={props.isLoadingMoreMessages}
+                            hasMoreMessages={props.outlineHasEarlier ?? props.hasMoreMessages}
+                            isLoadingMoreMessages={Boolean(props.outlineLoading ?? props.isLoadingMoreMessages) || outlineNavigating}
+                            error={outlineNavigationError || props.outlineError}
+                            capped={props.outlineCapped}
+                            scannedPages={props.outlineScannedPages}
                             onLoadMore={() => {
-                                void loadOlderFromConsumer()
+                                if (props.onLoadEarlierOutline) void props.onLoadEarlierOutline()
+                                else void loadOlderFromConsumer()
                             }}
                             onSelect={handleOutlineSelect}
                             onClose={() => props.onOutlineOpenChange(false)}

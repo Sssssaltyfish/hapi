@@ -1,7 +1,7 @@
 import '@assistant-ui/react-markdown/styles/dot.css'
 
 import type { ComponentPropsWithoutRef, ComponentType, MouseEvent, ReactNode } from 'react'
-import { Children, Fragment, cloneElement, isValidElement, useState, useCallback, useEffect, useMemo, createContext, useContext } from 'react'
+import { useState, useCallback, useEffect, useMemo, createContext, useContext, Children, Fragment, cloneElement, isValidElement } from 'react'
 import {
     MarkdownTextPrimitive,
     unstable_memoizeMarkdownComponents as memoizeMarkdownComponents,
@@ -30,26 +30,23 @@ import { useTranslation } from '@/lib/use-translation'
 import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
 import { decodeFilePathCandidateHref, decodeFilePathHref, remarkFilePathLinks } from '@/lib/remark-file-path-links'
 import { classifyNoSchemeHref, resolveMarkdownRelativePath } from '@/lib/markdown-href-policy'
-import { useQuery } from '@tanstack/react-query'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
 import { useSessionDirectory } from '@/hooks/queries/useSessionDirectory'
 import { resolveImageMimeType } from '@/lib/file-markdown-preview'
+import { parseFileReferenceLocation } from '@/lib/file-reference-location'
+import { parseCodexNativeSessionId } from '@/codex-native/session-key'
 import { remarkSessionPathLinks } from '@/lib/remark-session-path-links'
 import { buildSessionReferencePath, parseSessionPathHref } from '@/lib/sessionReference'
 import { UriConfirmDialog } from '@/components/UriConfirmDialog'
 import { DEFAULT_OPEN_EXTERNAL_LINKS_IN_NEW_TAB, useOpenExternalLinksInNewTab } from '@/hooks/useOpenExternalLinksInNewTab'
+import { remarkResponseAnnotations, responseAnnotationIndex } from '@/lib/remark-response-annotations'
 import { ChatMarkdownImage } from '@/components/assistant-ui/markdown-image'
-import {
-    classifyScheme,
-    denyOnlyTransform,
-    hasScheme,
-    isDeniedScheme,
-    isExternalHttpHref,
-    normalizedScheme,
-} from '@/lib/markdown-uri-policy'
-
+import { classifyScheme, denyOnlyTransform, hasScheme, isDeniedScheme, isExternalHttpHref, normalizedScheme } from '@/lib/markdown-uri-policy'
 export { classifyScheme, denyOnlyTransform, isExternalHttpHref } from '@/lib/markdown-uri-policy'
+import { ResponseAnnotationReference } from '@/components/AssistantChat/ResponseAnnotationReference'
+import { parseNativeThreadHref } from '@hapi/protocol/sessionCitation'
+import { useQuery } from '@tanstack/react-query'
 
 import type { MarkdownTextPrimitiveProps } from '@assistant-ui/react-markdown'
 
@@ -65,7 +62,7 @@ export type MarkdownFileBaseValue = {
 export const MarkdownFileBaseContext = createContext<MarkdownFileBaseValue | null>(null)
 
 // ── Plugin array ────────────────────────────────────────────────────────────
-// Order: remarkGfm → remarkRepairTables → remarkCjkFriendly → remarkLatexBracketMath → remarkNonHttpsAutolink → remarkStripCjkAutolink → remarkMath → remarkDisableIndentedCode → remarkSessionPathLinks → remarkFilePathLinks
+// Order: remarkGfm → remarkRepairTables → remarkLatexBracketMath → remarkResponseAnnotations → remarkNonHttpsAutolink → remarkStripCjkAutolink → remarkMath → remarkDisableIndentedCode → remarkSessionPathLinks → remarkFilePathLinks
 // remarkRepairTables must run immediately after remarkGfm — it reads file.value
 // (raw source) to pad short separator rows before remark-gfm parses the table.
 // remarkCjkFriendly is a parse-time micromark extension
@@ -88,6 +85,7 @@ export const MarkdownFileBaseContext = createContext<MarkdownFileBaseValue | nul
 // shared TAIL so both MARKDOWN_PLUGINS (default) and MARKDOWN_PLUGINS_WITH_BREAKS
 // (user-prompt rendering with hard breaks) inherit the fix.
 const MARKDOWN_PLUGIN_TAIL_HEAD = [
+    remarkResponseAnnotations,
     remarkNonHttpsAutolink,
     remarkStripCjkAutolink,
     [remarkMath, { singleDollarTextMath: false }],
@@ -143,6 +141,7 @@ export const MARKDOWN_PLUGINS_WITH_BREAKS = [
     remarkBreaks,
     ...MARKDOWN_PLUGIN_TAIL,
 ] satisfies NonNullable<MarkdownTextPrimitiveProps['remarkPlugins']>
+
 
 export const MARKDOWN_PLUGINS_STANDALONE_WITH_BREAKS = [
     REMARK_GFM_PLUGIN,
@@ -497,18 +496,14 @@ function Code(props: ComponentPropsWithoutRef<'code'>) {
     )
 }
 
-function FilePathAnchor(props: ComponentPropsWithoutRef<'a'> & {
-    filePath: string
-    sessionId: string
-    fileSearch?: MarkdownFileSearch
-}) {
+export function FilePathAnchor(props: ComponentPropsWithoutRef<'a'> & { filePath: string; sessionId: string; fileSearch?: MarkdownFileSearch }) {
     const { filePath, sessionId, fileSearch = { origin: 'chat' }, ...anchorProps } = props
     const navigate = useNavigate()
     const rel = anchorProps.target === '_blank' ? (anchorProps.rel ?? 'noreferrer') : anchorProps.rel
-    const fileRouteSearch = { path: encodeBase64(filePath), ...fileSearch }
-    const search = new URLSearchParams(
-        Object.entries(fileRouteSearch).filter((entry): entry is [string, string] => entry[1] !== undefined)
-    ).toString()
+    const sourceHref = typeof anchorProps.href === 'string' ? anchorProps.href : filePath
+    const location = parseFileReferenceLocation(decodeFilePathCandidateHref(sourceHref) ?? (sourceHref.startsWith('hapi-file') ? filePath : sourceHref))
+    const fileRouteSearch = { path: encodeBase64(filePath), ...fileSearch, ...(location.line ? { line: location.line } : {}) }
+    const search = new URLSearchParams(Object.entries(fileRouteSearch).filter((entry) => entry[1] !== undefined).map(([key, value]) => [key, String(value)])).toString()
     const href = `/sessions/${encodeURIComponent(sessionId)}/file?${search}`
 
     const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -565,6 +560,39 @@ function SessionPathAnchor(props: ComponentPropsWithoutRef<'a'> & { targetSessio
             className={cn('aui-md-a font-medium text-[var(--app-link)] underline decoration-[color:var(--app-link-muted)] underline-offset-3', props.className)}
         />
     )
+}
+
+function NativeThreadAnchor(props: ComponentPropsWithoutRef<'a'> & { reference: NonNullable<ReturnType<typeof parseNativeThreadHref>> }) {
+    const chat = useOptionalHappyChatContext()
+    const navigate = useNavigate()
+    const { t } = useTranslation()
+    const { reference, ...anchor } = props
+    const endpointId = chat?.metadata?.nativeCodex?.endpointId ?? parseCodexNativeSessionId(chat?.sessionId ?? '')?.endpointId
+    const api = chat?.api
+    const resolved = useQuery({
+        queryKey: ['codex-native', 'thread-reference', api?.getConversationCacheScope().key, endpointId, reference.hostId, reference.threadId],
+        queryFn: () => {
+            if (!api) throw new Error('No conversation connection')
+            const scoped = endpointId ? api.withCodexNativeEndpoint(endpointId) : api
+            return scoped.resolveCodexNativeThreadReference(reference)
+        },
+        enabled: Boolean(api), staleTime: 30_000, retry: false,
+    })
+    if (!resolved.data) return (
+        <span className="aui-md-a-inert text-[var(--app-hint)]" aria-busy={Boolean(api) && resolved.isPending || undefined}
+            title={t(api && resolved.isPending ? 'suggestions.threadLoading' : 'suggestions.threadUnavailable')}>
+            {props.children}
+        </span>
+    )
+    const targetSessionId = resolved.data.sessionId
+    return <a {...anchor} href={buildSessionReferencePath(targetSessionId)} rel={props.target === '_blank' ? (props.rel ?? 'noreferrer') : props.rel}
+        className={cn('aui-md-a font-medium text-[var(--app-link)] underline decoration-[color:var(--app-link-muted)] underline-offset-3', props.className)}
+        onClick={event => {
+            props.onClick?.(event)
+            if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+            event.preventDefault()
+            void navigate({ to: '/sessions/$sessionId', params: { sessionId: targetSessionId }, ...PRESERVE_SESSION_SIDEBAR_SCROLL })
+        }} />
 }
 
 /**
@@ -669,6 +697,60 @@ function renderSplitInteractiveImageLink(
     )
 }
 
+function scrollMarkdownFragment(target: HTMLElement): void {
+    const boundary = target.closest('[data-hapi-thread-viewport], [data-hapi-file-scroll], [role="dialog"]')
+    const document = target.ownerDocument
+    const view = document.defaultView
+    if (!boundary || !view) return
+
+    // Align from the innermost scroller outward and stop at the content
+    // viewport. scrollIntoView would also move the shell around the composer.
+    for (let pane = target.parentElement;
+        pane && pane !== document.scrollingElement && pane !== document.body && pane !== document.documentElement;
+        pane = pane.parentElement) {
+        const overflow = view.getComputedStyle(pane).overflowY
+        if (pane.clientHeight > 0 && pane.scrollHeight > pane.clientHeight
+            && (overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay')) {
+            const rect = target.getBoundingClientRect()
+            const top = pane.getBoundingClientRect().top + pane.clientTop
+            const bottom = top + pane.clientHeight
+            let delta = 0
+            if (rect.top < top && rect.bottom <= bottom) {
+                delta = Math.max(rect.top - top, rect.bottom - bottom)
+            } else if (rect.top >= top && rect.bottom > bottom) {
+                delta = Math.min(rect.top - top, rect.bottom - bottom)
+            }
+            if (delta !== 0) pane.scrollTo({ top: pane.scrollTop + delta, behavior: 'instant' })
+        }
+        if (pane === boundary) break
+    }
+}
+
+function revealMarkdownFragment(link: HTMLAnchorElement, fragment: string): void {
+    const root = link.closest('.aui-md')
+    if (!root || !fragment) return
+
+    let decoded = fragment
+    try {
+        decoded = decodeURIComponent(fragment)
+    } catch {
+        // Generated IDs can contain literal percent signs.
+    }
+
+    const targets = Array.from(root.querySelectorAll('[id], a[name]'))
+    const findTarget = (id: string) => targets.find(element =>
+        (element.id === id || (element.localName === 'a' && element.getAttribute('name') === id))
+        && element.closest('.aui-md') === root
+    )
+    // GFM can use the encoded spelling in the generated ID itself.
+    const target = findTarget(fragment) ?? (decoded !== fragment ? findTarget(decoded) : undefined)
+    if (!(target instanceof HTMLElement)) return
+
+    if (target.tabIndex < 0 && !target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1')
+    target.focus({ preventScroll: true })
+    scrollMarkdownFragment(target)
+}
+
 function A(props: ComponentPropsWithoutRef<'a'>) {
     const chat = useOptionalHappyChatContext()
     // useContext must be called unconditionally before any early return so that
@@ -688,6 +770,14 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
     const targetSessionId = typeof props.href === 'string' ? parseSessionPathHref(props.href) : null
     const fileBase = useContext(MarkdownFileBaseContext)
     const rel = props.target === '_blank' ? (props.rel ?? 'noreferrer') : props.rel
+    const annotationIndex = responseAnnotationIndex(props.href)
+    const nativeThread = typeof props.href === 'string' ? parseNativeThreadHref(props.href) : null
+
+    if (annotationIndex !== null) {
+        return <ResponseAnnotationReference index={annotationIndex}>{props.children}</ResponseAnnotationReference>
+    }
+
+    if (nativeThread) return <NativeThreadAnchor {...props} reference={nativeThread} />
 
     if (filePath) {
         if (!chat) {
@@ -783,6 +873,7 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
     if (windowsPathFromHref || (href && !hasScheme(href))) {
         const decision = classifyNoSchemeHref(windowsPathFromHref ?? href!, {
             workspacePath: chat?.metadata?.path ?? null,
+            nativeFiles: Boolean(chat && (parseCodexNativeSessionId(chat.sessionId) || chat.metadata?.nativeCodex)),
         })
         if (decision.action === 'file') {
             if (!chat) {
@@ -848,6 +939,13 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
 
         if (classification === 'iana') {
             onClick?.(e)
+            const fragmentHref = url.trim()
+            if (!e.defaultPrevented && fragmentHref.startsWith('#')) {
+                // Fragment links belong to this Markdown render, even when
+                // another mounted message has an identical GFM footnote ID.
+                e.preventDefault()
+                revealMarkdownFragment(e.currentTarget, fragmentHref.slice(1))
+            }
             return
         }
 

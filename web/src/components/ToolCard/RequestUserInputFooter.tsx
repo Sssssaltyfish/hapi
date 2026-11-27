@@ -22,10 +22,13 @@ import { usePlatform } from '@/hooks/usePlatform'
 import { Spinner } from '@/components/Spinner'
 import { useTranslation } from '@/lib/use-translation'
 import { AskUserQuestionOptionRow, askUserQuestionNavButtonClassName } from '@/components/ToolCard/askUserQuestionOptionCard'
+import { isNativeAsyncQuestionRequest } from '@/lib/nativeQuestionReply'
+import { DismissQuestionButton, QuestionAnswerInput } from './questionControls'
 
 type QuestionState = {
     selected: string[]
     userNote: string
+    supplementalNote?: string
     noteExpanded: boolean
 }
 
@@ -50,6 +53,7 @@ export function RequestUserInputFooter(props: {
     const [stateByQuestion, setStateByQuestion] = useState<Record<string, QuestionState>>({})
 
     const [loading, setLoading] = useState(false)
+    const [dismissed, setDismissed] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const noteRef = useRef<HTMLTextAreaElement>(null)
     const shouldFocusNoteRef = useRef(false)
@@ -62,11 +66,13 @@ export function RequestUserInputFooter(props: {
             initial[q.id] = {
                 selected: [],
                 userNote,
+                supplementalNote: q.options.length ? userNote : '',
                 noteExpanded: userNote.trim().length > 0
             }
         }
         setStateByQuestion(initial)
         setLoading(false)
+        setDismissed(false)
         setError(null)
         shouldFocusNoteRef.current = false
     }, [props.tool.id])
@@ -77,7 +83,7 @@ export function RequestUserInputFooter(props: {
         noteRef.current.focus()
     })
 
-    if (!permission || permission.status !== 'pending') return null
+    if (!permission || permission.status !== 'pending' || dismissed) return null
     if (!isRequestUserInputToolName(props.tool.name)) return null
 
     const run = async (action: () => Promise<void>, hapticType: 'success' | 'error') => {
@@ -85,6 +91,7 @@ export function RequestUserInputFooter(props: {
         setError(null)
         try {
             await action()
+            setDismissed(true)
             haptic.notification(hapticType)
             props.onDone()
         } catch (e) {
@@ -115,7 +122,7 @@ export function RequestUserInputFooter(props: {
         }
 
         // Format answers for submission
-        const formattedAnswers = formatRequestUserInputAnswers(stateByQuestion, questions)
+        const formattedAnswers = formatRequestUserInputAnswers(stateByQuestion, questions, isNativeAsyncQuestionRequest(permission.id))
 
         if (parsed.url) {
             if (!isRequestUserInputUrlConfirmed(parsed, stateByQuestion)) {
@@ -159,12 +166,8 @@ export function RequestUserInputFooter(props: {
     }
 
     const requestNoteFocus = () => {
-        if (noteRef.current) {
-            shouldFocusNoteRef.current = false
-            noteRef.current.focus()
-        } else {
-            shouldFocusNoteRef.current = true
-        }
+        shouldFocusNoteRef.current = true
+        noteRef.current?.focus()
     }
 
     const selectOption = (question: RequestUserInputQuestion, option: RequestUserInputOption) => {
@@ -207,7 +210,8 @@ export function RequestUserInputFooter(props: {
                 ...prev,
                 [question.id]: {
                     ...current,
-                    userNote: value
+                    [question.options.length === 0 || requestUserInputOptions(question).some(option => option.isOther && current.selected.includes(option.label))
+                        ? 'userNote' : 'supplementalNote']: value
                 }
             }
         })
@@ -215,8 +219,10 @@ export function RequestUserInputFooter(props: {
 
     const currentState = currentQuestion ? stateByQuestion[currentQuestion.id] : null
     const isPureTextQuestion = currentQuestion && currentQuestion.options.length === 0
+    const customSelected = currentQuestion && requestUserInputOptions(currentQuestion).some(option => option.isOther && currentState?.selected.includes(option.label))
+    const currentNote = isPureTextQuestion || customSelected ? currentState?.userNote ?? '' : currentState?.supplementalNote ?? ''
     const hasSelection = (currentState?.selected.length ?? 0) > 0
-    const hasNoteContent = (currentState?.userNote.trim().length ?? 0) > 0
+    const hasNoteContent = currentNote.trim().length > 0
     const isNoteExpanded = Boolean(currentState?.noteExpanded) || hasNoteContent
     const showAddNote = !isPureTextQuestion && hasSelection && !isNoteExpanded
 
@@ -236,10 +242,16 @@ export function RequestUserInputFooter(props: {
                         </span>
                     </div>
                 </div>
+                <DismissQuestionButton disabled={props.disabled || loading} onClick={async () => {
+                    if (loading || props.disabled) return
+                    setLoading(true)
+                    await run(() => props.api.denyPermission(props.sessionId, permission.id, { decision: 'abort' }), 'success')
+                    setLoading(false)
+                }} />
             </div>
 
             {error ? (
-                <div className="mt-2 text-xs text-red-600">
+                <div className="mt-2 text-xs text-red-600" role="alert">
                     {error}
                 </div>
             ) : null}
@@ -254,7 +266,9 @@ export function RequestUserInputFooter(props: {
 
                     {isPureTextQuestion ? (
                         // Pure text question - show only textarea
-                        <textarea
+                        <QuestionAnswerInput
+                            key={currentQuestion.id}
+                            aria-label={currentQuestion.placeholder ?? t('tool.requestUserInput.textPlaceholder')}
                             value={currentState?.userNote ?? ''}
                             onChange={(e) => updateUserNote(currentQuestion, e.target.value)}
                             disabled={props.disabled || loading}
@@ -273,8 +287,8 @@ export function RequestUserInputFooter(props: {
                                             mode={currentQuestion.multiple ? 'multi' : 'single'}
                                             checked={isSelected}
                                             disabled={props.disabled || loading}
-                                            title={opt.isOther ? t('tool.requestUserInput.otherLabel') : opt.label}
-                                            description={opt.isOther ? t('tool.requestUserInput.otherDescription') : opt.description}
+                                            title={opt.isOther ? t('tool.otherDescription') : opt.label}
+                                            description={opt.description}
                                             markdown
                                             onClick={() => selectOption(currentQuestion, opt)}
                                         />
@@ -287,10 +301,11 @@ export function RequestUserInputFooter(props: {
                                     <div className="text-xs text-[var(--app-hint)] mb-1">
                                         {t('tool.requestUserInput.noteLabel')}
                                     </div>
-                                    <textarea
+                                    <QuestionAnswerInput
+                                        key={`${currentQuestion.id}:${customSelected ? 'custom' : 'note'}`}
                                         ref={noteRef}
                                         aria-label={t('tool.requestUserInput.noteLabel')}
-                                        value={currentState?.userNote ?? ''}
+                                        value={currentNote}
                                         onChange={(e) => updateUserNote(currentQuestion, e.target.value)}
                                         disabled={props.disabled || loading}
                                         placeholder={t('tool.requestUserInput.notePlaceholder')}

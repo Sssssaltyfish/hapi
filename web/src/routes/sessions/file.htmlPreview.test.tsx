@@ -19,6 +19,7 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('@/lib/app-context', () => ({
     useAppContext: () => ({
         api: {
+            getSession: async () => ({ session: { id: 'session-1', metadata: { path: '/repo', host: 'local' } } }),
             getGitDiffFile: async () => ({ success: true, stdout: '' }),
             readSessionFile: readSessionFileMock,
             listSessionDirectory: async (_sessionId: string, path?: string) => (

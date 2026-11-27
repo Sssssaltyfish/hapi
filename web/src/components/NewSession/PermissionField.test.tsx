@@ -50,7 +50,7 @@ describe('PermissionField', () => {
         renderField({ agent: 'agy', nativeValue: 'request-review', onNativeChange: onChange })
         expect(screen.queryByRole('switch')).toBeNull()
         expect(screen.getAllByRole('option').map(option => (option as HTMLOptionElement).value))
-            .toEqual(['request-review', 'acceptEdits', 'plan', 'always-proceed'])
+            .toEqual(['request-review', 'auto', 'acceptEdits', 'plan', 'always-proceed'])
         fireEvent.change(screen.getByRole('combobox'), { target: { value: 'plan' } })
         expect(onChange).toHaveBeenCalledWith('plan')
     })
@@ -81,6 +81,15 @@ describe('PermissionField', () => {
             expect(screen.queryByRole('checkbox')).toBeNull()
             unmount()
         }
+    })
+
+    it('offers AGY auto review alongside the configured default and always-proceed', () => {
+        const onChange = vi.fn()
+        renderField({ agent: 'agy', nativeValue: 'request-review', onNativeChange: onChange })
+        expect(screen.getByRole('combobox')).toHaveDisplayValue('AGY Default')
+        expect(screen.getByRole('option', { name: 'Always Proceed' })).toBeInTheDocument()
+        fireEvent.change(screen.getByRole('combobox'), { target: { value: 'auto' } })
+        expect(onChange).toHaveBeenCalledWith('auto')
     })
 
     it('reports Pi permission as managed instead of offering a silent YOLO toggle', () => {
