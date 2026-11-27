@@ -50,7 +50,8 @@ export function AgentFlavorIcon({ flavor, className }: { flavor?: string | null;
     if (normalized === 'codex-native') {
         return <span aria-hidden="true" title={CODEX_NATIVE_LABEL} className={`relative inline-flex items-center justify-center leading-none ${sizeClass}`}>
             <CodexColor size="100%" />
-            <span className="absolute -bottom-0.5 -right-1 rounded-sm bg-[var(--app-bg)] px-0.5 text-[7px] font-bold leading-none text-[var(--app-fg)]">N</span>
+            {/* Session rows reserve the bottom-right corner for presence. */}
+            <span className="absolute -top-0.5 -right-1 rounded-sm bg-[var(--app-bg)] px-0.5 text-[7px] font-bold leading-none text-[var(--app-fg)]">N</span>
         </span>
     }
     if (normalized === 'copilot') {
