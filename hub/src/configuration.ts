@@ -38,6 +38,7 @@ import { getOrCreateCliApiToken } from './config/cliApiToken'
 import { applyProviderCredentialsFromSettings } from './config/providerCredentials'
 import { getSettingsFile, updateSettings } from './config/settings'
 import { loadServerSettings, type ServerSettings, type ServerSettingsResult } from './config/serverSettings'
+import type { MediaConfig } from './config/media'
 
 export type ConfigSource = 'env' | 'file' | 'default'
 
@@ -118,6 +119,7 @@ class Configuration {
      * unless pinned by HAPI_GITHUB_PR_AWARENESS. tiann/hapi#1162.
      */
     public githubPrAwareness: boolean
+    public readonly media: MediaConfig
 
     // Push delivery (FCM + iOS/APNs) — nullable strings interpreted by
     // fcm/fcmConfig.ts and push-ios/iosPushConfig.ts.
@@ -157,6 +159,7 @@ class Configuration {
         this.publicUrl = serverSettings.publicUrl
         this.corsOrigins = serverSettings.corsOrigins
         this.githubPrAwareness = serverSettings.githubPrAwareness
+        this.media = serverSettings.media
         this.androidPushMode = serverSettings.androidPushMode
         this.fcmServiceAccountPath = serverSettings.fcmServiceAccountPath
         this.iosPushMode = serverSettings.iosPushMode

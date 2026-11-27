@@ -99,6 +99,22 @@ Save applies the title and lock together; Cancel discards both changes. Unlockin
 allows future agent title updates without immediately changing the current title.
 The Hub persists and enforces the lock across clients, restarts, and resume.
 
+### Inline media
+
+Assistant Markdown and generated media use inline image, audio, and video
+players. Remote URLs use the browser's media loader. Local and generated media
+use temporary tickets scoped to the session, source, and file version. Reopening
+the same version reuses its URL and the browser's private HTTP cache. Audio and
+video support HTTP byte ranges. Runner files are read in bounded chunks and stop
+reading when playback requests are canceled.
+
+Codex Native currently exposes only whole-file `fs/readFile`. Its first media
+request imports the file into a temporary disk cache. Later seeks read byte
+ranges from that snapshot. The cache has a hard total size limit that includes
+active and expired snapshots still held open by readers. The Hub also limits
+concurrent imports, waiting imports, and cached files. See the
+[Hub media cache settings](../docs/guide/installation.md#media-cache-settings).
+
 ### Side questions
 
 `/btw` opens a compact side-question panel; `/btw <question>` starts the question
