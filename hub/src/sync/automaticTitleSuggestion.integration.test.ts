@@ -38,6 +38,68 @@ afterEach(() => {
 })
 
 describe('automatic first-turn title generation', () => {
+    it('generates from the first consumed input before any response, once across ACK and ready', async () => {
+        const prompts: string[] = []
+        globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+            prompts.push(JSON.parse(String(init?.body)).messages[1].content)
+            return Response.json({ choices: [{ message: { content: 'Original input summary' } }] })
+        }) as unknown as typeof fetch
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, { of: () => ({ to: () => ({ emit() {} }) }) } as never,
+            new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const session = engine.getOrCreateSession('consume-before-response', { path: '/project', host: 'test' }, null, 'tenant')
+            store.messages.addMessage(session.id, { role: 'user', meta: { sentFrom: 'hapi-system' }, content: { type: 'text', text: 'Internal job wake' } })
+            const cancelled = store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'Cancelled request' } }, 'cancelled')
+            engine.handleRealtimeEvent({ type: 'message-received', sessionId: session.id, message: cancelled })
+            store.messages.cancelQueuedMessage(session.id, cancelled.id)
+            engine.handleRealtimeEvent({ type: 'messages-consumed', sessionId: session.id, localIds: ['cancelled'], invokedAt: Date.now() })
+            const first = store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'Explain original deployment' } }, 'first')
+            engine.handleRealtimeEvent({ type: 'message-received', sessionId: session.id, message: first })
+            await new Promise(resolve => setTimeout(resolve, 0))
+            expect(prompts).toHaveLength(0)
+            expect(engine.getSession(session.id)?.metadata?.promptTitle).toBeUndefined()
+            store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'Unaccepted future request' } }, 'queued')
+            const invokedAt = Date.now()
+            store.messages.markMessagesInvoked(session.id, ['first'], invokedAt)
+            engine.handleRealtimeEvent({ type: 'messages-consumed', sessionId: session.id, localIds: ['first'], invokedAt })
+            for (let i = 0; i < 20 && !engine.getSession(session.id)?.metadata?.summary; i++) await new Promise(resolve => setTimeout(resolve, 0))
+            expect(prompts).toHaveLength(1)
+            expect(prompts[0]).toContain('Explain original deployment')
+            expect(prompts[0]).not.toContain('Unaccepted future request')
+            expect(prompts[0]).not.toContain('Cancelled request')
+            expect(prompts[0]).not.toContain('Internal job wake')
+            expect(engine.getSession(session.id)?.metadata?.summary?.text).toBe('Original input summary')
+            engine.handleRealtimeEvent({ type: 'messages-consumed', sessionId: session.id, localIds: ['first'], invokedAt })
+            const ready = store.messages.addMessage(session.id, { role: 'agent', content: { type: 'event', data: { type: 'ready' } } })
+            engine.handleRealtimeEvent({ type: 'message-received', sessionId: session.id, message: ready })
+            await new Promise(resolve => setTimeout(resolve, 0))
+            expect(prompts).toHaveLength(1)
+            expect(store.sessions.getSession(session.id)?.metadata).toMatchObject({ summary: { text: 'Original input summary' } })
+        } finally { engine.stop(); store.close() }
+    })
+
+    it('does not title a restored conversation from a later consumed input', async () => {
+        let calls = 0
+        globalThis.fetch = (async () => { calls++; return Response.json({ choices: [{ message: { content: 'Unexpected title' } }] }) }) as unknown as typeof fetch
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, { of: () => ({ to: () => ({ emit() {} }) }) } as never,
+            new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const session = engine.getOrCreateSession('old-untitled', { path: '/project', host: 'test' }, null, 'tenant')
+            store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'Original request' } })
+            store.messages.addMessage(session.id, { role: 'assistant', content: { type: 'text', text: 'Original response' } })
+            store.messages.addMessage(session.id, { role: 'agent', content: { type: 'event', data: { type: 'ready' } } })
+            store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'Hello again' } }, 'later')
+            const invokedAt = Date.now()
+            store.messages.markMessagesInvoked(session.id, ['later'], invokedAt)
+            engine.handleRealtimeEvent({ type: 'messages-consumed', sessionId: session.id, localIds: ['later'], invokedAt })
+            await new Promise(resolve => setTimeout(resolve, 0))
+            expect(calls).toBe(0)
+            expect(store.sessions.getSession(session.id)?.metadata).not.toHaveProperty('titleSuggestionAutoAttemptedAt')
+        } finally { engine.stop(); store.close() }
+    })
+
     it.each([true, false])('retains a partially answered first turn across restart (thinking heartbeat: %s)', async (thinkingHeartbeat) => {
         let calls = 0
         globalThis.fetch = (async () => {
