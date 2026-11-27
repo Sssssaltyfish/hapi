@@ -38,7 +38,7 @@ function ChatSurfaceColorControl(props: {
                     const preference = toPresetChatSurfaceColorPreference(option.value)
                     const selected = props.preference === preference
                     return (
-                        <button key={option.value} type="button" role="radio" aria-checked={selected} onClick={() => props.onPresetChange(option.value)} className={`flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-2 text-sm ${selected ? 'border-[var(--app-link)] bg-[var(--app-subtle-bg)] text-[var(--app-link)]' : 'border-[var(--app-border)] text-[var(--app-fg)]'}`}>
+                        <button key={option.value} type="button" role="radio" aria-checked={selected} onClick={() => props.onPresetChange(option.value)} className={`flex min-w-0 items-center gap-2 rounded-md px-2.5 py-2 text-sm ${selected ? 'bg-[var(--app-subtle-bg)] font-semibold text-[var(--app-link)]' : 'text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)]'}`}>
                             <span className="h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: getChatSurfaceColorPickerValue(preference) }} />
                             <span className="truncate">{t(option.labelKey)}</span>
                         </button>

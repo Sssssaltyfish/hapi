@@ -108,13 +108,13 @@ export function VoicePersonaControls(props: {
         <div>
             {/* Identity */}
             <button type="button" onClick={() => setIdentityOpen((v) => !v)}
-                className="flex w-full items-center justify-between border-t border-[var(--app-divider)] px-3 py-3 text-left transition-colors hover:bg-[var(--app-subtle-bg)]"
+                className="flex w-full items-center justify-between px-3 py-3 text-left transition-colors hover:bg-[var(--app-subtle-bg)]"
                 aria-expanded={identityOpen}>
                 <span className="text-sm font-medium text-[var(--app-fg)]">{props.t('settings.voice.identity.title')}</span>
                 <ChevronDownIcon className={`shrink-0 transition-transform ${identityOpen ? 'rotate-180' : ''}`} />
             </button>
             {identityOpen && (
-                <div className="space-y-2 border-t border-[var(--app-divider)] bg-[var(--app-subtle-bg)]/40 px-3 py-2">
+                <div className="space-y-2 bg-[var(--app-subtle-bg)]/40 px-3 py-2">
                     <p className="text-xs text-[var(--app-hint)]">{props.t('settings.voice.identity.hint')}</p>
                     <textarea value={identityEditor}
                         onChange={(e) => setIdentity(e.target.value === DEFAULT_VOICE_IDENTITY ? '' : e.target.value)}
@@ -134,13 +134,13 @@ export function VoicePersonaControls(props: {
 
             {/* Character & speaking style */}
             <button type="button" onClick={() => setCharacterOpen((v) => !v)}
-                className="flex w-full items-center justify-between border-t border-[var(--app-divider)] px-3 py-3 text-left transition-colors hover:bg-[var(--app-subtle-bg)]"
+                className="flex w-full items-center justify-between px-3 py-3 text-left transition-colors hover:bg-[var(--app-subtle-bg)]"
                 aria-expanded={characterOpen}>
                 <span className="text-sm font-medium text-[var(--app-fg)]">{props.t('settings.voice.character.promptTitle')}</span>
                 <ChevronDownIcon className={`shrink-0 transition-transform ${characterOpen ? 'rotate-180' : ''}`} />
             </button>
             {characterOpen && (
-                <div className="space-y-2 border-t border-[var(--app-divider)] bg-[var(--app-subtle-bg)]/40 px-3 py-2">
+                <div className="space-y-2 bg-[var(--app-subtle-bg)]/40 px-3 py-2">
                     <p className="text-xs text-[var(--app-hint)]">{props.t('settings.voice.character.promptHint')}</p>
                     <textarea value={characterEditor}
                         onChange={(e) => setCharacter(e.target.value === DEFAULT_VOICE_CHARACTER ? '' : e.target.value)}
@@ -167,7 +167,7 @@ export function VoicePersonaControls(props: {
 
             {/* Speaking style preset */}
             <button type="button" onClick={() => setDeliveryOpen((v) => !v)}
-                className="flex w-full items-center justify-between border-t border-[var(--app-divider)] px-3 py-3 text-left transition-colors hover:bg-[var(--app-subtle-bg)]"
+                className="flex w-full items-center justify-between px-3 py-3 text-left transition-colors hover:bg-[var(--app-subtle-bg)]"
                 aria-expanded={deliveryOpen}>
                 <span className="flex items-center gap-2 text-sm font-medium text-[var(--app-fg)]">
                     {props.t('settings.voice.character.title')}
@@ -180,7 +180,7 @@ export function VoicePersonaControls(props: {
                 <ChevronDownIcon className={`shrink-0 transition-transform ${deliveryOpen ? 'rotate-180' : ''}`} />
             </button>
             {deliveryOpen && (
-                <div className="space-y-2 border-t border-[var(--app-divider)] bg-[var(--app-subtle-bg)]/40 px-3 py-3">
+                <div className="space-y-2 bg-[var(--app-subtle-bg)]/40 px-3 py-3">
                     <p className="text-xs text-[var(--app-hint)]">
                         {props.t('settings.voice.character.presetSlidersHint')}
                     </p>
@@ -228,13 +228,13 @@ export function VoiceSoundsControls(props: {
         <div>
             {/* Tone & pace */}
             <button type="button" onClick={() => setTuningOpen((v) => !v)}
-                className="flex w-full items-center justify-between border-t border-[var(--app-divider)] px-3 py-3 text-left transition-colors hover:bg-[var(--app-subtle-bg)]"
+                className="flex w-full items-center justify-between px-3 py-3 text-left transition-colors hover:bg-[var(--app-subtle-bg)]"
                 aria-expanded={tuningOpen}>
                 <span className="text-sm font-medium text-[var(--app-fg)]">{props.t('settings.voice.tuning.title')}</span>
                 <ChevronDownIcon className={`shrink-0 transition-transform ${tuningOpen ? 'rotate-180' : ''}`} />
             </button>
             {tuningOpen && (
-                <div className="border-t border-[var(--app-divider)] bg-[var(--app-subtle-bg)]/40 pb-2">
+                <div className="bg-[var(--app-subtle-bg)]/40 pb-2">
                     {showBackendHint && (
                         <p className="px-3 py-3 text-xs text-[var(--app-hint)]">{props.t('settings.voice.tuning.selectBackend')}</p>
                     )}
@@ -330,7 +330,7 @@ export function VoiceDiagnosticsControls(props: {
             </p>
 
             <button type="button" onClick={() => setFixturesOpen((v) => !v)}
-                className="flex w-full items-center justify-between border-t border-[var(--app-divider)] px-3 py-3 text-left transition-colors hover:bg-[var(--app-subtle-bg)]"
+                className="flex w-full items-center justify-between px-3 py-3 text-left transition-colors hover:bg-[var(--app-subtle-bg)]"
                 aria-expanded={fixturesOpen}>
                 <span className="text-sm font-medium text-[var(--app-fg)]">{props.t('settings.voice.fixtures.title')}</span>
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
@@ -340,7 +340,7 @@ export function VoiceDiagnosticsControls(props: {
                 </svg>
             </button>
             {fixturesOpen && (
-                <div className="space-y-2 border-t border-[var(--app-divider)] bg-[var(--app-subtle-bg)]/40 px-3 py-2">
+                <div className="space-y-2 bg-[var(--app-subtle-bg)]/40 px-3 py-2">
                     <p className="text-xs text-[var(--app-hint)]">{props.t('settings.voice.fixtures.hint')}</p>
                     <pre className="max-h-48 overflow-auto rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] p-2 font-mono text-[10px] leading-relaxed text-[var(--app-hint)] whitespace-pre-wrap">
                         {fixturesPreview}

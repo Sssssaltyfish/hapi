@@ -42,7 +42,7 @@ export function SettingsNav(props: { activeId?: string; mobile?: boolean }) {
     const visibleCategories = settingsCategories.filter((category) => !OWNER_ONLY_CATEGORIES.has(category.id) || getNamespaceFromToken(token) === 'default')
 
     return (
-        <nav aria-label={t('settings.title')} className={props.mobile ? 'divide-y divide-[var(--app-divider)]' : 'space-y-1 p-3'}>
+        <nav aria-label={t('settings.title')} className={props.mobile ? undefined : 'space-y-1 p-3'}>
             {visibleCategories.map((category) => {
                 const active = props.activeId === category.id
                 return (
