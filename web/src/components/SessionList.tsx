@@ -100,6 +100,7 @@ function SessionListHeaderOverflow(props: { children: ReactNode }) {
 import { cn } from '@/lib/utils'
 import { useTranslation } from '@/lib/use-translation'
 import { DEFAULT_SESSION_PREVIEW_LIMIT, useSessionPreviewLimit } from '@/hooks/useSessionPreviewLimit'
+import { useSessionListTitleLines } from '@/hooks/useSessionListTitleLines'
 import { useSessionListStatusMode } from '@/hooks/useSessionListStatusMode'
 import { DEFAULT_SESSION_LIST_VIEW, useSessionListView, type SessionListView } from '@/hooks/useSessionListView'
 import { SessionListViewMenu } from '@/components/SessionListViewMenu'
@@ -1424,6 +1425,7 @@ function CollapsiblePanel(props: { open: boolean; children: ReactNode }) {
 }
 
 type SessionItemProps = {
+    wrapTitle?: boolean
     onRequestDelete: (session: SessionSummary) => void
     session: SessionSummary
     onSelect: (sessionId: string, targetMessageId?: string, targetMessageQuery?: string, pendingRequestId?: string) => void
@@ -1760,7 +1762,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 >
                     <SessionRowSummary
                         session={s}
-                        wrapTitle
+                        wrapTitle={props.wrapTitle}
                         showPath={showPath}
                         showDetailedStatus={showDetailedStatus}
                         selected={selected}
@@ -2054,6 +2056,7 @@ export function SessionList(props: {
         [listClockTick, githubPrAwarenessEnabled]
     )
     const { sessionPreviewLimit } = useSessionPreviewLimit()
+    const { sessionListTitleLines } = useSessionListTitleLines()
     const { sessionListStatusMode } = useSessionListStatusMode()
     const { view: listView, setView: setListView } = useSessionListView()
     const listComparator = useMemo(() => createSessionComparator(listView), [listView])
@@ -2804,6 +2807,7 @@ export function SessionList(props: {
                                     </div>
                                     {sessions.map((s) => (
                                         <SessionItem
+                                            wrapTitle={sessionListTitleLines === 'double'}
                                             onRequestDelete={setDeleteTarget}
                                             key={s.id}
                                             session={s}
@@ -2889,6 +2893,7 @@ export function SessionList(props: {
 
     const renderGroupSessionItem = (s: SessionSummary) => (
         <SessionItem
+            wrapTitle={sessionListTitleLines === 'double'}
             onRequestDelete={setDeleteTarget}
             session={s}
             onSelect={props.onSelect}
@@ -3771,6 +3776,7 @@ export function SessionList(props: {
                                 <div className="flex flex-col gap-0.5 ml-3 pl-1 py-1">
                                     {globalPinnedSessions.map((s) => (
                                         <SessionItem
+                                            wrapTitle={sessionListTitleLines === 'double'}
                                             onRequestDelete={setDeleteTarget}
                                             key={s.id}
                                             session={s}
