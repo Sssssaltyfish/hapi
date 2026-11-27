@@ -342,7 +342,7 @@ describe('responsive settings pages', () => {
         renderPage(<SettingsHubPage />)
         expect(screen.getByText('General')).toBeInTheDocument()
         expect(screen.getAllByText('Display').length).toBeGreaterThan(0)
-        expect(screen.getByText('Voice, language, and behavior')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Voice' })).toBeInTheDocument()
         expect(screen.getByText(`v${__APP_VERSION__}`)).toBeInTheDocument()
     })
 
@@ -355,7 +355,7 @@ describe('responsive settings pages', () => {
     it('hides Hub storage from tenant namespaces', () => {
         context.token = `x.${btoa(JSON.stringify({ ns: 'tenant' }))}.x`
         renderPage(<SettingsHubPage />)
-        expect(screen.queryByText('Hub database usage')).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Storage' })).not.toBeInTheDocument()
     })
 
     it('changes the application language inline', async () => {
@@ -400,6 +400,7 @@ describe('responsive settings pages', () => {
     it('renders compact display controls without dropdown popovers', () => {
         renderPage(<SettingsDisplayPage />)
         expect(screen.getByRole('radio', { name: 'OLED Black' })).toBeInTheDocument()
+        fireEvent.click(screen.getByText('Color theme'))
         fireEvent.click(screen.getByRole('radio', { name: 'Nord' }))
         expect(setColorTheme).toHaveBeenCalledWith('nord')
         expect(screen.getByRole('radio', { name: '120%' })).toBeInTheDocument()

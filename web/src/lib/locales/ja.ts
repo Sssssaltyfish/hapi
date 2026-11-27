@@ -1149,7 +1149,7 @@ export default {
   'settings.display.activeSessionsOnly': 'アクティブなセッションのみ',
   'settings.display.activeSessionsOnly.desc': '開いているセッションと、長時間ジョブが実行中のセッションを除き、非アクティブなセッションを非表示にします。',
   'settings.display.pinInProgressSessions': '進行中のセッションをピン留め',
-  'settings.display.pinInProgressSessions.desc': 'プロジェクトフォルダの上にある「進行中」セクションの先頭に、どの範囲のセッションを浮かべるかを選びます。デフォルトは長時間ジョブ（セッションジョブメーターを持つ、バッチ処理などの長時間作業）です。グローバルのピン留めはその上に残ります。接続中だがアイドル状態のセッション（hub ソケットは接続済みで、エージェントが作業中でも入力待ちでもないもの）は、どのモードでもプロジェクトフォルダに残ります。これは進行中の作業ではありません。オフにすると、すべてディレクトリグループ内に表示されます。',
+  'settings.display.pinInProgressSessions.desc': '対象のセッションをプロジェクトフォルダの上に表示します。待機中のセッションは元のフォルダに残ります。',
   'settings.display.pinInProgressMode.off': 'オフ',
   'settings.display.pinInProgressMode.jobs': '長時間ジョブ',
   'settings.display.pinInProgressMode.all': '作業中と保留中',

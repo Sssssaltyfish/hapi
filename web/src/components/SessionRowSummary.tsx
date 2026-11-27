@@ -106,6 +106,8 @@ export function SessionRowSummary(props: {
     session: SessionSummary
     showPath?: boolean
     showDetailedStatus?: boolean
+    /** Expanded titles are reserved for the home list; compact previews stay single-line. */
+    wrapTitle?: boolean
     selected?: boolean
     /**
      * When false, attention has no nested HoverTooltip.
@@ -291,7 +293,7 @@ export function SessionRowSummary(props: {
                     <div className="flex min-w-0 items-center gap-2">
                         {showSessionListAgentLabel && s.metadata?.flavor ? <span className="shrink-0 rounded bg-[var(--app-secondary-bg)] px-1 py-0.5 text-[9px] leading-none text-[var(--app-hint)]">{getAgentIdentityLabel(getSessionAgentFlavor(s.metadata))}</span> : null}
                         <div
-                            className={`min-w-0 flex-1 truncate text-sm text-[var(--app-fg)] ${emphasizeUnread ? 'font-semibold' : 'font-normal'} ${!s.active ? 'opacity-50' : ''}`}
+                            className={`min-w-0 flex-1 ${props.wrapTitle ? 'line-clamp-2 break-words' : 'truncate'} text-sm text-[var(--app-fg)] ${emphasizeUnread ? 'font-semibold' : 'font-normal'} ${!s.active ? 'opacity-50' : ''}`}
                             title={sessionName}
                         >
                             {sessionName}

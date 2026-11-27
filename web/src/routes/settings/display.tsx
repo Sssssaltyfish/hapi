@@ -15,7 +15,7 @@ import { useThemeColors, type ThemeColorKeyId } from '@/hooks/useThemeColors'
 import { useSessionHeaderMetadata, type SessionHeaderMetadataKey } from '@/hooks/useSessionHeaderMetadata'
 import { useAppBadgePreference } from '@/hooks/useAppBadgePreference'
 import { useOpenExternalLinksInNewTab } from '@/hooks/useOpenExternalLinksInNewTab'
-import { SettingsChoiceGroup, SettingsFieldLabel, SettingsPageContent, SettingsRow, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
+import { CheckIcon, SettingsChoiceGroup, SettingsDisclosure, SettingsPageContent, SettingsRow, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
 import { AppIconSettings } from '@/components/settings/AppIconSettings'
 import { CustomThemeSettings } from '@/components/settings/CustomThemeSettings'
 
@@ -30,40 +30,32 @@ function PlusIcon() {
 function ColorThemePicker() {
     const { t } = useTranslation()
     const { colorTheme, setColorTheme } = useColorTheme()
+    const options = getColorThemeOptions()
+    const selected = options.find(option => option.value === colorTheme)
 
     return (
-        <div className="px-3 py-3">
-            <SettingsFieldLabel>{t('settings.display.colorTheme')}</SettingsFieldLabel>
-            <div role="radiogroup" aria-label={t('settings.display.colorTheme')} className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {getColorThemeOptions().map((option) => (
-                    <ColorThemeOption
-                        key={option.value}
-                        theme={option.value}
-                        label={t(option.labelKey)}
-                        selected={colorTheme === option.value}
-                        onSelect={setColorTheme}
-                    />
+        <SettingsDisclosure label={t('settings.display.colorTheme')} value={<><ThemeSwatch theme={colorTheme} />{selected && t(selected.labelKey)}</>}>
+            <div role="radiogroup" aria-label={t('settings.display.colorTheme')} className="grid grid-cols-2 gap-1 px-3 pb-3 sm:grid-cols-3">
+                {options.map(option => (
+                    <label key={option.value} className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-sm hover:bg-[var(--app-subtle-bg)] has-checked:bg-[var(--app-subtle-bg)] has-checked:font-semibold has-focus-visible:outline-2 has-focus-visible:outline-[var(--app-link)]">
+                        <input type="radio" name="color-theme" value={option.value} checked={colorTheme === option.value} onChange={() => setColorTheme(option.value)} className="sr-only" />
+                        <ThemeSwatch theme={option.value} />
+                        <span className="min-w-0 flex-1 break-words">{t(option.labelKey)}</span>
+                        {colorTheme === option.value && <CheckIcon className="h-3.5 w-3.5 shrink-0 text-[var(--app-link)]" />}
+                    </label>
                 ))}
             </div>
-        </div>
+        </SettingsDisclosure>
     )
 }
 
-function ColorThemeOption(props: { theme: ColorThemePreset; label: string; selected: boolean; onSelect: (theme: ColorThemePreset) => void }) {
+function ThemeSwatch(props: { theme: ColorThemePreset }) {
     const preview = getColorThemePreview(props.theme)
     return (
-        <label
-            className={`flex min-w-0 items-center gap-2 rounded-lg border px-2 py-2 text-left text-sm transition-colors ${props.selected
-                ? 'border-[var(--app-link)] bg-[var(--app-subtle-bg)] text-[var(--app-link)]'
-                : 'border-[var(--app-border)] text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)]'}`}
-        >
-            <input type="radio" name="color-theme" value={props.theme} checked={props.selected} onChange={() => props.onSelect(props.theme)} className="sr-only" />
-            <span className="relative h-7 w-7 shrink-0 overflow-hidden rounded-md border border-[var(--app-border)]" style={{ backgroundColor: preview.light }} aria-hidden="true">
-                <span className="absolute inset-y-0 right-0 w-1/2" style={{ backgroundColor: preview.dark }} />
-                <span className="absolute inset-x-1 bottom-1 h-1 rounded-full" style={{ backgroundColor: preview.accent }} />
-            </span>
-            <span className="min-w-0 whitespace-normal break-words font-medium">{props.label}</span>
-        </label>
+        <span className="relative h-5 w-5 shrink-0 overflow-hidden rounded border border-[var(--app-border)]" style={{ backgroundColor: preview.light }} aria-hidden="true">
+            <span className="absolute inset-y-0 right-0 w-1/2" style={{ backgroundColor: preview.dark }} />
+            <span className="absolute inset-x-0.5 bottom-0.5 h-0.5 rounded-full" style={{ backgroundColor: preview.accent }} />
+        </span>
     )
 }
 
@@ -111,14 +103,8 @@ function ThemeColorControls() {
     const { t } = useTranslation()
     const { keys, getPickerValue, isCustomized, hasAnyCustom, setColor, resetColor, resetAll } = useThemeColors()
     return (
-        <details open={hasAnyCustom} className="group">
-            <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-3 text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)]">
-                <span>
-                    <span className="block text-sm font-medium">{t('settings.display.themeColors.title')}</span>
-                    <span className="mt-0.5 block text-xs text-[var(--app-hint)]">{t('settings.display.themeColors.description')}</span>
-                </span>
-                <span className="ml-3 text-sm text-[var(--app-hint)]">{hasAnyCustom ? t('settings.voice.advanced.customizedBadge') : t('settings.display.themeColors.expand')}</span>
-            </summary>
+        <SettingsDisclosure open={hasAnyCustom} label={t('settings.display.themeColors.title')} description={t('settings.display.themeColors.description')}
+            value={hasAnyCustom && t('settings.voice.advanced.customizedBadge')}>
             <div className="border-t border-[var(--app-divider)] px-3 py-3">
                 {hasAnyCustom ? <div className="mb-3 text-right"><button type="button" onClick={resetAll} className="text-sm text-[var(--app-link)] hover:underline">{t('settings.display.themeColors.resetAll')}</button></div> : null}
                 <div className="grid gap-3 sm:grid-cols-2">
@@ -133,7 +119,7 @@ function ThemeColorControls() {
                     ))}
                 </div>
             </div>
-        </details>
+        </SettingsDisclosure>
     )
 }
 
