@@ -6,6 +6,7 @@ type AppContextValue = {
     token: string
     baseUrl: string
     titleSuggestionAvailable?: boolean
+    onSharedPasskeyLogout?: () => Promise<void>
 }
 
 const AppContext = createContext<AppContextValue | null>(null)

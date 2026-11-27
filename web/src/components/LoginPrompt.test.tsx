@@ -26,6 +26,45 @@ describe('LoginPrompt', () => {
         Object.defineProperty(window, 'localStorage', { value: localStorageMock, configurable: true })
     })
 
+    it('uses the configured shared passkey authority in the hub login prompt', async () => {
+        const session = { token: 'shared-token', expiresAt: Date.now() + 60_000, user: { id: 1 } }
+        const fetcher = vi.fn()
+            .mockResolvedValueOnce(Response.json({ requestId: 'request', options: { challenge: 'challenge' } }))
+            .mockResolvedValueOnce(Response.json(session))
+        const assertion = { id: 'credential' }
+        vi.stubGlobal('fetch', fetcher)
+        vi.doMock('@simplewebauthn/browser', async (load) => ({
+            ...await load<typeof import('@simplewebauthn/browser')>(),
+            browserSupportsWebAuthn: () => true,
+            startAuthentication: async () => assertion,
+        }))
+        vi.resetModules()
+        try {
+            const { LoginPrompt: Prompt } = await import('./LoginPrompt')
+            const { I18nProvider: Provider } = await import('@/lib/i18n-context')
+            const onSharedPasskeyLogin = vi.fn()
+            render(<Provider><Prompt
+                baseUrl="https://private.example"
+                serverUrl="https://private.example"
+                setServerUrl={vi.fn()}
+                clearServerUrl={vi.fn()}
+                onSharedPasskeyLogin={onSharedPasskeyLogin}
+            /></Provider>)
+            expect(screen.queryByPlaceholderText('Access token')).toBeNull()
+            expect(screen.getByRole('button', { name: /Hub/ })).toBeInTheDocument()
+            fireEvent.click(screen.getByRole('button', { name: '使用 Passkey 登录' }))
+            await vi.waitFor(() => expect(onSharedPasskeyLogin).toHaveBeenCalledWith(session))
+            expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+                'https://private.example/api/passkey/login/options',
+                'https://private.example/api/passkey/login/verify',
+            ])
+            expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({ requestId: 'request', response: assertion })
+        } finally {
+            vi.unstubAllGlobals()
+            vi.doUnmock('@simplewebauthn/browser')
+        }
+    })
+
     it('does not clear first hub URL edit when hub URL required', async () => {
         renderWithProviders(
             <LoginPrompt

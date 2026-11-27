@@ -15,6 +15,9 @@ import { decodeVoiceSystemPromptParam } from '../voiceSystemPromptParam'
 import type { SyncEngine } from '../sync/syncEngine'
 import { createAuthMiddleware, type WebAppEnv } from './middleware/auth'
 import { createAuthRoutes } from './routes/auth'
+import { createPasskeyRoutes } from './routes/passkeys'
+import { passkeyConfig, verifyWebToken } from '../passkeys/config'
+import { externalAuthConfig } from '../passkeys/external'
 import { createBindRoutes } from './routes/bind'
 import {
     createPasskeyLoginRoutes,
@@ -54,7 +57,6 @@ import type { Server as BunServer, ServerWebSocket } from 'bun'
 import { applyDefaultWsCompression } from './wsCompression'
 import { acceptsGzip } from './sseCompression'
 import type { Server as SocketEngine } from '@socket.io/bun-engine'
-import { jwtVerify } from 'jose'
 import type { WebSocketData } from '@socket.io/bun-engine'
 import { loadEmbeddedAssetMap, type EmbeddedWebAsset } from './embeddedAssets'
 import { isBunCompiled } from '../utils/bunCompiled'
@@ -398,7 +400,7 @@ export function createWebApp(options: {
     app.route('/cli', createCliRoutes(options.getSyncEngine, nativeRegistry))
 
     app.route('/api', createAuthRoutes(options.jwtSecret, options.store))
-    app.route('/api', createBindRoutes(options.jwtSecret, options.store))
+    app.route('/api', createPasskeyRoutes(options.jwtSecret))
     const passkeyDeps = {
         jwtSecret: options.jwtSecret,
         store: options.store,
@@ -407,7 +409,13 @@ export function createWebApp(options: {
         challenges: new PasskeyChallengeStore(),
         native: nativePasskeyConfigFromEnv()
     }
-    app.route('/api', createPasskeyLoginRoutes(passkeyDeps))
+    const sharedPasskeyEnabled = Boolean(externalAuthConfig() || passkeyConfig())
+    if (sharedPasskeyEnabled) {
+        app.post('/api/bind', c => c.json({ error: 'Passkey login required' }, 403))
+    } else {
+        app.route('/api', createBindRoutes(options.jwtSecret, options.store))
+        app.route('/api', createPasskeyLoginRoutes(passkeyDeps))
+    }
 
     // Browser install and favicon requests cannot attach an API bearer token.
     app.route('/api', createPublicAppIconRoutes(appIconStore))
@@ -425,7 +433,7 @@ export function createWebApp(options: {
     })
     app.use('/api/*', createAuthMiddleware(options.jwtSecret))
     app.route('/api', createFeaturesRoutes())
-    app.route('/api', createPasskeyManagementRoutes(passkeyDeps))
+    if (!sharedPasskeyEnabled) app.route('/api', createPasskeyManagementRoutes(passkeyDeps))
     app.route('/api', media.authenticatedRoutes)
     app.use('/api/sessions/*', nativeSessionMiddleware(nativeRegistry, options.getSyncEngine))
     app.route('/api', createEventsRoutes(options.getSseManager, options.getSyncEngine, options.getVisibilityTracker, nativeRegistry))
@@ -705,7 +713,7 @@ export async function startWebServer(options: {
                     return new Response('Missing authorization token', { status: 401 })
                 }
                 try {
-                    await jwtVerify(token, options.jwtSecret, { algorithms: ['HS256'] })
+                    await verifyWebToken(token, options.jwtSecret)
                 } catch {
                     return new Response('Invalid token', { status: 401 })
                 }
