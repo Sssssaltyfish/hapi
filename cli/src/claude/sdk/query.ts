@@ -4,6 +4,7 @@
  */
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { existsSync } from 'node:fs'
 import { Stream } from './stream'
@@ -11,11 +12,13 @@ import {
     type QueryOptions,
     type QueryPrompt,
     type SDKMessage,
+    type SDKUserMessage,
     type ControlResponseHandler,
     type SDKControlRequest,
     type ControlRequest,
     type SetPermissionModeRequest,
     type ApplyFlagSettingsRequest,
+    type InitializeRequest,
     type SDKControlResponse,
     type CanCallToolCallback,
     type CanUseToolControlRequest,
@@ -155,6 +158,9 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
                 this.inputStream.done()
             }
             this.cleanupControllers()
+            for (const [requestId, handler] of this.pendingControlResponses) {
+                handler({ subtype: 'error', request_id: requestId, error: 'Claude process closed before responding.' })
+            }
             rl.close()
         }
     }
@@ -179,6 +185,12 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
         await this.request({
             subtype: 'interrupt'
         }, this.childStdin)
+    }
+
+    async initialize(signal: AbortSignal): Promise<unknown> {
+        if (!this.childStdin) throw new Error('Initialize requires --input-format stream-json')
+        const request: InitializeRequest = { subtype: 'initialize' }
+        return (await this.request(request, this.childStdin, signal)).response
     }
 
     /**
@@ -258,8 +270,8 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
     /**
      * Send control request to Claude process
      */
-    private request(request: ControlRequest, childStdin: Writable): Promise<SDKControlResponse['response']> {
-        const requestId = Math.random().toString(36).substring(2, 15)
+    private request<T extends ControlRequest>(request: T, childStdin: Writable, signal?: AbortSignal): Promise<SDKControlResponse['response']> {
+        const requestId = randomUUID()
         const sdkRequest: SDKControlRequest = {
             request_id: requestId,
             type: 'control_request',
@@ -267,8 +279,21 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
         }
 
         return new Promise((resolve, reject) => {
-            this.pendingControlResponses.set(requestId, (response) => {
+            const cleanup = () => {
                 this.pendingControlResponses.delete(requestId)
+                signal?.removeEventListener('abort', cancel)
+            }
+            const cancel = () => {
+                cleanup()
+                if (childStdin.writable && !childStdin.destroyed && !childStdin.writableEnded) {
+                    childStdin.write(JSON.stringify({ type: 'control_cancel_request', request_id: requestId }) + '\n', () => {})
+                }
+                reject(signal?.reason)
+            }
+            if (signal?.aborted) { reject(signal.reason); return }
+            signal?.addEventListener('abort', cancel, { once: true })
+            this.pendingControlResponses.set(requestId, (response) => {
+                cleanup()
                 if (response.subtype === 'success') {
                     resolve(response)
                 } else {
@@ -276,7 +301,11 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
                 }
             })
 
-            childStdin.write(JSON.stringify(sdkRequest) + '\n')
+            childStdin.write(JSON.stringify(sdkRequest) + '\n', error => {
+                if (!error) return
+                cleanup()
+                reject(error)
+            })
         })
     }
 
@@ -530,7 +559,7 @@ export function query(config: {
     // to avoid temporal dependency on `query` variable
     const query = new Query(childStdin, child.stdout, processExitPromise, canCallTool)
 
-    if (typeof prompt !== 'string') {
+    if (prompt !== null && typeof prompt !== 'string') {
         void streamToStdin(prompt, child.stdin, config.options?.abort).catch(async (error) => {
             const err = error instanceof Error ? error : new Error(String(error))
             if (!query.registerPromptFailure(err)) {

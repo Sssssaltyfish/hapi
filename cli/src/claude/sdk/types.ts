@@ -122,6 +122,7 @@ export interface SDKControlResponse extends SDKMessage {
         request_id: string
         subtype: 'success' | 'error'
         error?: string
+        response?: unknown
     }
 }
 
@@ -152,6 +153,10 @@ export interface SetPermissionModeRequest extends ControlRequest {
 export interface ApplyFlagSettingsRequest extends ControlRequest {
     subtype: 'apply_flag_settings'
     settings: Record<string, unknown>
+}
+
+export interface InitializeRequest extends ControlRequest {
+    subtype: 'initialize'
 }
 
 export interface CanUseToolRequest extends ControlRequest {
@@ -250,7 +255,8 @@ export interface QueryOptions {
 /**
  * Query prompt types
  */
-export type QueryPrompt = string | AsyncIterable<SDKMessage>
+/** Null opens stream-json stdin for control requests without sending a prompt. */
+export type QueryPrompt = string | AsyncIterable<SDKMessage> | null
 
 /**
  * Control response handlers
