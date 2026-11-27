@@ -62,9 +62,7 @@ export function SettingsSection(props: { title?: string; action?: ReactNode; des
                 </div>
             ) : null}
             {props.description ? <p className="mb-2 px-3 text-sm text-[var(--app-hint)]">{props.description}</p> : null}
-            <div className="divide-y divide-[var(--app-divider)]">
-                {props.children}
-            </div>
+            {props.children}
         </section>
     )
 }
@@ -119,7 +117,7 @@ export function SettingsChoiceGroup<T extends string | number>(props: {
     return (
         <div className="px-3 py-3">
             <SettingsFieldLabel hidden={props.hideLabel} description={props.description}>{props.label}</SettingsFieldLabel>
-            <div role="radiogroup" aria-label={props.label} className={`grid ${columns} gap-0.5 rounded-lg bg-[var(--app-subtle-bg)] p-1`}>
+            <div role="radiogroup" aria-label={props.label} className={`grid ${columns} gap-1`}>
                 {props.options.map((option) => {
                     const selected = props.value === option.value
                     return (
@@ -130,10 +128,10 @@ export function SettingsChoiceGroup<T extends string | number>(props: {
                             aria-checked={selected}
                             onClick={() => props.onChange(option.value)}
                             className={`min-w-0 rounded-md ${props.columns === 6 ? 'px-0 text-xs sm:text-sm' : 'px-2 text-sm'} py-2 text-center transition-colors focus-visible:outline-[var(--app-link)] ${selected
-                                ? 'bg-[var(--app-bg)] text-[var(--app-link)] shadow-sm'
-                                : 'text-[var(--app-fg)] hover:bg-[var(--app-bg)]/60'}`}
+                                ? 'bg-[var(--app-subtle-bg)] font-semibold text-[var(--app-link)]'
+                                : 'text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)]/60'}`}
                         >
-                            <span className="block whitespace-normal break-words font-medium leading-snug">{option.label}</span>
+                            <span className="block whitespace-normal break-words leading-snug">{option.label}</span>
                             {option.description ? <span className="mt-0.5 block whitespace-normal break-words text-xs leading-snug text-[var(--app-hint)]">{option.description}</span> : null}
                         </button>
                     )

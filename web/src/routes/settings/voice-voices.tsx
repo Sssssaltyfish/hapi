@@ -16,7 +16,7 @@ export default function SettingsVoiceVoicesPage() {
     return (
         <SettingsPageContent description={t('settings.voice.voices.description')}>
             <SettingsSection>
-                <div role="radiogroup" aria-label={t('settings.voice.voice')} className="divide-y divide-[var(--app-divider)]">
+                <div role="radiogroup" aria-label={t('settings.voice.voice')}>
                     <button type="button" role="radio" aria-checked={voice.voiceId === null} onClick={() => voice.setVoice(null)} className={`flex min-h-12 w-full items-center justify-between px-3 py-3 text-left ${voice.voiceId === null ? 'bg-[var(--app-subtle-bg)] text-[var(--app-link)]' : 'text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)]'}`}>
                         {t('settings.voice.voiceDefault')}
                         {voice.voiceId === null ? <CheckIcon className="h-4 w-4" /> : null}

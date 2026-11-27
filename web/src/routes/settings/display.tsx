@@ -106,11 +106,11 @@ function ThemeColorControls() {
     return (
         <SettingsDisclosure open={hasAnyCustom} label={t('settings.display.themeColors.title')} description={t('settings.display.themeColors.description')}
             value={hasAnyCustom && t('settings.voice.advanced.customizedBadge')}>
-            <div className="border-t border-[var(--app-divider)] px-3 py-3">
+            <div className="px-3 pb-3">
                 {hasAnyCustom ? <div className="mb-3 text-right"><button type="button" onClick={resetAll} className="text-sm text-[var(--app-link)] hover:underline">{t('settings.display.themeColors.resetAll')}</button></div> : null}
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid gap-x-4 sm:grid-cols-2">
                     {keys.map((key) => (
-                        <div key={key.id} className="flex items-center justify-between gap-2 rounded-lg border border-[var(--app-border)] px-2.5 py-2">
+                        <div key={key.id} className="flex min-h-11 items-center justify-between gap-2">
                             <span className="min-w-0 truncate text-sm text-[var(--app-fg)]">{t(key.labelKey)}</span>
                             <span className="flex shrink-0 items-center gap-2">
                                 {isCustomized(key.id) ? <button type="button" onClick={(event) => { event.preventDefault(); resetColor(key.id as ThemeColorKeyId) }} className="text-xs text-[var(--app-hint)] hover:text-[var(--app-link)]">{t('settings.display.themeColors.reset')}</button> : null}

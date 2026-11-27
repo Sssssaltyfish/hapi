@@ -133,7 +133,7 @@ export default function SettingsChatPage() {
                     {t('settings.chat.longPaste.threshold')}
                     <input type="number" min={1} step={1} value={pasteThresholdDraft}
                         onChange={event => setPasteThresholdDraft(event.target.value)} onBlur={commitPasteThreshold}
-                        className="w-28 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5" />
+                        className="w-28 rounded-md bg-[var(--app-subtle-bg)] px-2 py-1.5 focus-visible:outline-2 focus-visible:outline-[var(--app-link)]" />
                 </label>}
             </SettingsSection>
             <SettingsSection title={t('settings.chat.tools')}>
