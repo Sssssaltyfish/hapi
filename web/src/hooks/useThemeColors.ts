@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { applyColorTheme, composerHintColors, getColorThemePickerValue, getColorThemeStorageKey, getStoredColorTheme, themeButtonTextColor, type ColorScheme } from './useColorTheme'
+import { editActiveThemePalette, getActiveThemePalette } from './themeLibrary'
 
 /**
  * Per-appearance "key color" customization.
@@ -203,6 +204,8 @@ export function getThemeScheme(): ThemeScheme {
 }
 
 export function getStoredThemeColors(): StoredThemeColors {
+    const active = getActiveThemePalette()
+    if (active) return active.colors
     const raw = safeGetItem(STORAGE_KEY)
     if (!raw) return {}
 
@@ -363,6 +366,10 @@ export function useThemeColors(): {
         if (!normalized) return
 
         const activeScheme = getThemeScheme()
+        if (editActiveThemePalette(palette => ({
+            ...palette,
+            colors: { ...palette.colors, [activeScheme]: { ...palette.colors[activeScheme], [id]: normalized } },
+        }))) return
         const all = getStoredThemeColors()
         all[activeScheme] = { ...(all[activeScheme] ?? {}), [id]: normalized }
         writeStoredThemeColors(all)
@@ -382,6 +389,7 @@ export function useThemeColors(): {
             else all[activeScheme] = group
             return all
         }
+        if (editActiveThemePalette(palette => ({ ...palette, colors: withoutColor(palette.colors) }))) return
         const all = withoutColor(getStoredThemeColors())
         writeStoredThemeColors(all)
         applyThemeColors()
@@ -397,6 +405,7 @@ export function useThemeColors(): {
             delete all[activeScheme]
             return all
         }
+        if (editActiveThemePalette(palette => ({ ...palette, colors: withoutScheme(palette.colors) }))) return
         const all = withoutScheme(getStoredThemeColors())
         writeStoredThemeColors(all)
         applyThemeColors()
