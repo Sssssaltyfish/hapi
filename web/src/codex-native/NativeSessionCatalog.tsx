@@ -21,6 +21,22 @@ export function NativeSessionCatalog({ api }: { api: ApiClient; onSelect?: (id: 
         const changed = (endpointId: string, event: NativeEvent) => {
             if (controller.signal.aborted) return
             const { method } = event, params = event.params ?? {}
+            if (method === 'hapi/activity' && typeof params.threadId === 'string' && typeof params.at === 'number' && Number.isFinite(params.at)) {
+                const at = params.at
+                client.setQueryData<SessionsResponse>(queryKeys.sessions, previous => {
+                    if (!previous) return previous
+                    let changed = false
+                    const sessions = previous.sessions.map(session => {
+                        if (session.metadata?.nativeCodex?.endpointId !== endpointId
+                            || session.metadata.nativeCodex.threadId !== params.threadId
+                            || (session.lastActivityAt ?? 0) >= at) return session
+                        changed = true
+                        return { ...session, lastActivityAt: at }
+                    })
+                    return changed ? { ...previous, sessions } : previous
+                })
+                return
+            }
             if (method === 'hapi/catalogReady') attempts.set(endpointId, 0)
             if (!['hapi/catalogReady', 'hapi/catalogReconciled', 'hapi/visibility/updated', 'project/changed', 'thread/project/updated', 'thread/started', 'thread/name/updated', 'thread/status/changed', 'thread/archived', 'thread/unarchived', 'thread/deleted'].includes(method)) return
             const thread = params.thread as Record<string, unknown> | undefined

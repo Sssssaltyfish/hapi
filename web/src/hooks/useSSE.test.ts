@@ -470,6 +470,9 @@ describe('useSSE user-activity ordering', () => {
             patch('new', { updatedAt: 100_000 + i, thinking: false, active: false })
             expect(read().map(s => s.id)).toEqual(['new', 'old'])
         }
+        patch('old', { lastActivityAt: 50_000 })
+        patch('old', { lastActivityAt: 40_000 })
+        expect(read().find(session => session.id === 'old')?.lastActivityAt).toBe(50_000)
         patch('old', { lastUserMessageAt: 200_000 })
         expect(read().map(s => s.id)).toEqual(['old', 'new'])
         patch('old', { lastUserMessageAt: 4_000 })
@@ -493,16 +496,17 @@ describe('useSSE user-activity ordering', () => {
 
     it('preserves the user timestamp through a stale full-session event', () => {
         const { queryClient, unmount } = renderUseSSE()
-        queryClient.setQueryData(queryKeys.sessions, { sessions: [makeSummary({ id: 'session-1', lastUserMessageAt: 9_000 })] })
+        queryClient.setQueryData(queryKeys.sessions, { sessions: [makeSummary({ id: 'session-1', lastUserMessageAt: 9_000, lastActivityAt: 10_000 })] })
         act(() => FakeEventSource.instances[0]?.simulateMessage({
             type: 'session-updated', sessionId: 'session-1',
             data: {
                 ...makeSummary(), id: 'session-1', namespace: 'default', seq: 1,
-                createdAt: 1, agentState: null, thinkingAt: 0, lastUserMessageAt: 1_000
+                createdAt: 1, agentState: null, thinkingAt: 0, lastUserMessageAt: 1_000, lastActivityAt: 2_000
             }
         }))
         const data = queryClient.getQueryData<{ sessions: SessionSummary[] }>(queryKeys.sessions)
         expect(data?.sessions[0]?.lastUserMessageAt).toBe(9_000)
+        expect(data?.sessions[0]?.lastActivityAt).toBe(10_000)
         unmount()
     })
 })

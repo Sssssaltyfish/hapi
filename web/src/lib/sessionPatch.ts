@@ -77,6 +77,7 @@ export function applySessionDetailPatch(session: Session, patch: SessionPatch): 
     if (patch.lastUserMessageAt !== undefined) {
         assign('lastUserMessageAt', Math.max(nextSession.lastUserMessageAt ?? 0, patch.lastUserMessageAt))
     }
+    if (patch.lastActivityAt !== undefined) assign('lastActivityAt', Math.max(nextSession.lastActivityAt ?? 0, patch.lastActivityAt))
     if (patch.model !== undefined) assign('model', patch.model)
     if (patch.modelReasoningEffort !== undefined) assign('modelReasoningEffort', patch.modelReasoningEffort)
     if (patch.effort !== undefined) assign('effort', patch.effort)

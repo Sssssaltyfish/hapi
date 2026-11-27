@@ -106,6 +106,8 @@ export type SessionSummary = {
     createdAt?: number
     /** Original timestamp of the latest user message; absent before any input. */
     lastUserMessageAt?: number
+    /** Latest user input or assistant/reasoning/tool content, excluding presence. */
+    lastActivityAt?: number
     pinned?: boolean
     globalPinned?: boolean
     metadata: SessionSummaryMetadata | null
@@ -313,6 +315,7 @@ export function toSessionSummary(
         readState: session.readState,
         createdAt: session.createdAt,
         lastUserMessageAt: session.lastUserMessageAt,
+        lastActivityAt: session.lastActivityAt,
         pinned: session.pinned ?? false,
         globalPinned: session.globalPinned ?? false,
         metadata: toSessionSummaryMetadata(session.metadata),

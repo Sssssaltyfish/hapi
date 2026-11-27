@@ -11,7 +11,7 @@ afterEach(cleanup)
 
 function row(id: string, at: number): SessionSummary {
     return {
-        id, createdAt: 1, lastUserMessageAt: at, updatedAt: at,
+        id, createdAt: 1, lastUserMessageAt: at, lastActivityAt: at, updatedAt: at,
         active: false, thinking: false, activeAt: 0, metadata: null,
         metadataVersion: 0, agentStateVersion: 0, todosUpdatedAt: 0,
         todoProgress: null, pendingRequestsCount: 0, pendingRequestKinds: [], pendingRequests: [],
@@ -39,4 +39,5 @@ it('does not let a delayed REST snapshot undo newer user input from SSE', async 
     const data = client.getQueryData<SessionsResponse>(queryKeys.sessions)!
     expect(data.sessions.map(s => s.id)).toEqual(['a', 'b'])
     expect(data.sessions[0]!.lastUserMessageAt).toBe(300)
+    expect(data.sessions[0]!.lastActivityAt).toBe(300)
 })

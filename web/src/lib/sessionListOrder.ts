@@ -1,7 +1,7 @@
 import type { SessionSummary } from '@/types/api'
 import type { SessionListSort, SessionListView } from '@/hooks/useSessionListView'
 
-type OrderFields = Pick<SessionSummary, 'id' | 'active' | 'createdAt' | 'lastUserMessageAt'>
+type OrderFields = Pick<SessionSummary, 'createdAt' | 'lastUserMessageAt' | 'lastActivityAt'>
 
 // Sessions that stop together (a hub restart or upgrade) disconnect seconds
 // apart; within one minute they keep the chosen sort instead of keepalive order.
@@ -24,12 +24,13 @@ function stoppedAtBucket(session: Pick<SessionSummary, 'activeAt' | 'updatedAt'>
 /**
  * - last-message: the user's latest prompt, falling back to creation (the
  *   long-standing default, which agent output never reorders).
+ * - last-activity: conversation activity from the runner or native daemon.
  * - created: newest sessions first.
  */
 export function getSessionSortKey(session: OrderFields, sort: SessionListSort): number {
-    return sort === 'created'
-        ? session.createdAt ?? 0
-        : session.lastUserMessageAt ?? session.createdAt ?? 0
+    if (sort === 'created') return session.createdAt ?? 0
+    if (sort === 'last-activity' && session.lastActivityAt != null) return session.lastActivityAt
+    return session.lastUserMessageAt ?? session.createdAt ?? 0
 }
 
 export type SessionComparator = (a: SessionSummary, b: SessionSummary) => number
@@ -41,7 +42,7 @@ export function createSessionComparator(view: Pick<SessionListView, 'sort' | 'ac
             // Stopped and archived sessions: the one stopped most recently comes
             // first. Stopping is not a user message, so the chosen sort alone
             // would leave it mid-block.
-            if (!a.active) {
+            if (!a.active && view.sort !== 'last-activity') {
                 const stopped = stoppedAtBucket(b) - stoppedAtBucket(a)
                 if (stopped !== 0) return stopped
             }

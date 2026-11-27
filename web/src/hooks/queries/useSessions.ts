@@ -33,6 +33,7 @@ export function useSessions(api: ApiClient | null, options: UseSessionsOptions =
                     const prior = cached.get(session.id)
                     return { ...session,
                         lastUserMessageAt: Math.max(prior?.lastUserMessageAt ?? 0, session.lastUserMessageAt ?? 0) || undefined,
+                        lastActivityAt: Math.max(prior?.lastActivityAt ?? 0, session.lastActivityAt ?? 0) || undefined,
                         contentRevision: Math.max(prior?.contentRevision ?? 0, session.contentRevision ?? 0),
                         readState: mergeReadState(prior?.readState, session.readState)
                     }

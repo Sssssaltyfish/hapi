@@ -136,6 +136,7 @@ export function isRenderIrrelevantPatch(current: SessionSummary, next: SessionSu
         && current.thinking === next.thinking
         && current.updatedAt === next.updatedAt
         && current.lastUserMessageAt === next.lastUserMessageAt
+        && current.lastActivityAt === next.lastActivityAt
         && current.backgroundTaskCount === next.backgroundTaskCount
         && current.derivedToolWork === next.derivedToolWork
         && current.attachedJob?.key === next.attachedJob?.key
@@ -499,6 +500,9 @@ export function useSSE(options: {
                     lastUserMessageAt: session.lastUserMessageAt === undefined
                         ? existing?.lastUserMessageAt
                         : Math.max(existing?.lastUserMessageAt ?? 0, session.lastUserMessageAt),
+                    lastActivityAt: session.lastActivityAt === undefined
+                        ? existing?.lastActivityAt
+                        : Math.max(existing?.lastActivityAt ?? 0, session.lastActivityAt),
                     futureScheduledMessageCount: existing?.futureScheduledMessageCount ?? 0,
                     nextScheduledAt: existing?.nextScheduledAt ?? null
                 }
@@ -546,6 +550,9 @@ export function useSSE(options: {
                     lastUserMessageAt: patch.lastUserMessageAt !== undefined
                         ? Math.max(current.lastUserMessageAt ?? 0, patch.lastUserMessageAt)
                         : current.lastUserMessageAt,
+                    lastActivityAt: patch.lastActivityAt !== undefined
+                        ? Math.max(current.lastActivityAt ?? 0, patch.lastActivityAt)
+                        : current.lastActivityAt,
                     backgroundTaskCount: Object.prototype.hasOwnProperty.call(patch, 'backgroundTaskCount')
                         ? patch.backgroundTaskCount ?? 0
                         : current.backgroundTaskCount,

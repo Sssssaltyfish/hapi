@@ -74,6 +74,7 @@ export function nativeSession(endpoint: NativeEndpointConfig, thread: NativeReco
         seq: 0,
         createdAt: timestamp(thread.createdAt, legacy?.createdAt ?? updatedAt),
         updatedAt,
+        lastActivityAt: Math.max(updatedAt, typeof thread.lastActivityAt === 'number' ? thread.lastActivityAt : legacy?.lastActivityAt ?? 0),
         active: available,
         activeAt: updatedAt,
         thinking: available && active,
@@ -524,6 +525,13 @@ export class NativeRegistry {
         }
         const id = text(params.threadId) ?? text(record(params.thread).id)
         if (!id) return
+        if (event.method === 'hapi/activity') {
+            if (typeof params.at !== 'number' || !Number.isFinite(params.at)) return
+            const state = await this.visibility.read(namespace, endpointId)
+            if (!state.threads[id] || Number(state.threads[id].lastActivityAt ?? 0) >= params.at) return
+            await this.observeThread(namespace, endpointId, { id, lastActivityAt: params.at }, false)
+            return
+        }
         if (event.method === 'thread/archived' || event.method === 'thread/deleted') {
             if (!(await this.visibility.read(namespace, endpointId)).threads[id]) return
             await this.changeState(namespace, endpointId, state => {
