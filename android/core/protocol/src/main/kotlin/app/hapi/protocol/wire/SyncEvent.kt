@@ -3,6 +3,7 @@ package app.hapi.protocol.wire
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -113,6 +114,13 @@ sealed interface SyncEvent {
     ) : SyncEvent
 
     @Serializable
+    data class MessagesDispatching(
+        override val namespace: String? = null,
+        val sessionId: String,
+        val localIds: List<String>,
+    ) : SyncEvent
+
+    @Serializable
     data class MessagesRequeued(
         override val namespace: String? = null,
         val sessionId: String,
@@ -197,7 +205,11 @@ object SyncEvents {
             "machine-updated" -> return parseMachineUpdated(obj)
             "toast" -> SyncEvent.Toast.serializer()
             "messages-consumed" -> SyncEvent.MessagesConsumed.serializer()
-            "messages-indeterminate" -> SyncEvent.MessagesIndeterminate.serializer()
+            "messages-indeterminate" -> if (obj["dispatching"] == JsonPrimitive(true)) {
+                SyncEvent.MessagesDispatching.serializer()
+            } else {
+                SyncEvent.MessagesIndeterminate.serializer()
+            }
             "messages-requeued" -> SyncEvent.MessagesRequeued.serializer()
             "message-cancelled" -> SyncEvent.MessageCancelled.serializer()
             "heartbeat" -> SyncEvent.Heartbeat.serializer()

@@ -24,9 +24,9 @@ data class NewSessionForm(
     val effort: String = "auto",
     /** Codex reasoning effort; `'default'` = omit. */
     val modelReasoningEffort: String = "default",
-    /** Native permission mode for grok + codex-family flavors. */
+    /** Provider-native permission mode for the selected agent. */
     val permissionMode: String = "default",
-    /** HAPI YOLO preference for the remaining flavors (claude/agy/cursor/pi). */
+    /** HAPI YOLO preference for providers with a toggle. */
     val yolo: Boolean = false,
     /** `'simple' | 'worktree'`. */
     val sessionType: String = SESSION_TYPE_SIMPLE,
@@ -63,7 +63,7 @@ object NewSessionLogic {
      * `web/src/lib/codexFamilyPermissionAgents.ts`).
      */
     fun usesNativePermissionSelect(flavor: String?): Boolean =
-        flavor == "claude" || flavor == "grok" || usesCodexFamilyPermissionModes(flavor)
+        flavor == "agy" || flavor == "claude" || flavor == "grok" || usesCodexFamilyPermissionModes(flavor)
 
     /**
      * Flavors whose create-form permission choice lives in the single
@@ -127,7 +127,7 @@ object NewSessionLogic {
         val permissionMode = if (usesSharedPermissionModeState(agent)) {
             stored?.permissionMode
                 ?.takeIf { mode -> PermissionModes.forFlavor(agent).any { it.wireId == mode } }
-                ?: "default"
+                ?: PermissionModes.forFlavor(agent).firstOrNull()?.wireId
         } else {
             null
         }
@@ -355,7 +355,11 @@ object NewSessionLogic {
         val allowedModes = PermissionModes.forFlavor(base.agent).map { it.wireId }
         val sessionType = if (base.sessionType == SESSION_TYPE_WORKTREE) SESSION_TYPE_WORKTREE else SESSION_TYPE_SIMPLE
         return base.copy(
-            permissionMode = if (base.permissionMode in allowedModes) base.permissionMode else "default",
+            permissionMode = when {
+                base.permissionMode in allowedModes -> base.permissionMode
+                base.agent == "agy" && base.permissionMode == "default" && base.yolo -> "always-proceed"
+                else -> allowedModes.firstOrNull() ?: "default"
+            },
             serviceTier = if (base.serviceTier == "fast") "fast" else "standard",
             collaborationMode = if (base.collaborationMode == "plan") "plan" else "default",
             copilotAgentMode = app.hapi.protocol.catalog.CopilotAgentMode.normalize(base.copilotAgentMode).wireId,

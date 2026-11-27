@@ -384,7 +384,7 @@ class NewSessionViewModel(
                 model = "auto",
                 effort = "auto",
                 modelReasoningEffort = "default",
-                permissionMode = "default",
+                permissionMode = PermissionModes.forFlavor(agent).firstOrNull()?.wireId ?: "default",
                 serviceTier = "standard",
                 collaborationMode = "default",
                 copilotAgentMode = "interactive",

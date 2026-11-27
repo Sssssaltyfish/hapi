@@ -6,6 +6,17 @@ import XCTest
 
 @MainActor
 final class SessionConfigTests: XCTestCase {
+    func testSessionCanDisableItsProviderPermissionPicker() async throws {
+        let harness = try await SessionConfigTestHarness(flavor: "codex")
+        harness.store.updateDetailLocal("config") {
+            $0.metadata?.capabilities = SessionCapabilities(permissionModes: [])
+        }
+        XCTAssertTrue(harness.model.config.permissionModes.isEmpty)
+        harness.model.selectPermission(.yolo)
+        let posts = await harness.http.posts
+        XCTAssertTrue(posts.isEmpty)
+    }
+
     func testCollaborationMenuUsesLiveStateWithoutDependingOnTheModelCatalog() async throws {
         let harness = try await SessionConfigTestHarness(flavor: "codex")
         let model = harness.model

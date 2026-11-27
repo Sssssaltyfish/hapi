@@ -405,9 +405,14 @@ public func buildSessionConfigState(
         active: active,
         controlledByUser: controlledByUser,
         permissionMode: detail?.permissionMode,
-        permissionModes: permissionModeOptions(forFlavor: flavor),
+        permissionModes: permissionModeOptions(forFlavor: flavor).filter { option in
+            let capabilities = detail?.metadata?.capabilities
+            return (capabilities?.concurrentClients != true || option.mode != .safeYolo)
+                && capabilities?.permissionModes?.contains(option.mode.rawValue) != false
+        },
         collaborationMode: detail?.collaborationMode,
-        canChangeCollaborationMode: detail != nil && flavor == "codex" && active && !controlledByUser,
+        canChangeCollaborationMode: detail != nil && detail?.id.hasPrefix("codex-native:") != true
+            && flavor == "codex" && active && !controlledByUser,
         model: model,
         modelOptions: modelOptions,
         modelOptionsLoading: modelOptionsLoading,

@@ -66,15 +66,18 @@ public struct SessionCapabilities: Codable, Equatable, Sendable {
     public var concurrentClients: Bool?
     public var terminal: Bool?
     public var conversationHistory: ConversationHistoryCapabilities?
+    public var permissionModes: [String]?
 
     public init(
         terminal: Bool? = nil,
         concurrentClients: Bool? = nil,
-        conversationHistory: ConversationHistoryCapabilities? = nil
+        conversationHistory: ConversationHistoryCapabilities? = nil,
+        permissionModes: [String]? = nil
     ) {
         self.concurrentClients = concurrentClients
         self.terminal = terminal
         self.conversationHistory = conversationHistory
+        self.permissionModes = permissionModes
     }
 }
 

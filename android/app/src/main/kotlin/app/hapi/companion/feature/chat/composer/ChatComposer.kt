@@ -127,6 +127,7 @@ fun ChatComposer(
      * `scheduledAt` at the send instant.
      */
     pendingSchedule: PendingSchedule? = null,
+    schedulingAvailable: Boolean = true,
     onScheduleSelected: (PendingSchedule) -> Unit = {},
     onClearSchedule: () -> Unit = {},
     /** null ⇒ dictation unavailable (no controller wired) — mic button hidden. */
@@ -349,7 +350,7 @@ fun ChatComposer(
                             // clearing is the capsule's ×, never a silent tap.
                             // Disabled while sending or with attachments on the
                             // tray (web `controlsDisabled || hasAttachments`).
-                            ComposerToolButton(
+                            if (schedulingAvailable) ComposerToolButton(
                                 iconRes = R.drawable.ic_sym_schedule,
                                 contentDescription = stringResource(R.string.chat_schedule_send),
                                 onClick = { schedulePickerOpen = !schedulePickerOpen },

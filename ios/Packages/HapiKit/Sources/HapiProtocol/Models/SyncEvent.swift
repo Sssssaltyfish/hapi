@@ -140,6 +140,7 @@ public enum SyncEvent: Equatable, Sendable {
     /// Queued user messages were consumed: stamp `invokedAt` on the rows.
     case messagesConsumed(namespace: String?, sessionId: String, localIds: [String], invokedAt: Int)
     case messagesIndeterminate(namespace: String?, sessionId: String, localIds: [String])
+    case messagesDispatching(namespace: String?, sessionId: String, localIds: [String])
     case messagesRequeued(namespace: String?, sessionId: String, localIds: [String])
     case messageCancelled(namespace: String?, sessionId: String, messageId: String, localId: String?)
     /// Feeds the staleness watchdog only. Carries no SSE `id`.
@@ -160,6 +161,7 @@ extension SyncEvent: Decodable {
         case message
         case reason
         case localIds
+        case dispatching
         case invokedAt
         case messageId
         case localId
@@ -244,11 +246,11 @@ extension SyncEvent: Decodable {
                 invokedAt: try container.decode(Int.self, forKey: .invokedAt)
             )
         case "messages-indeterminate":
-            self = .messagesIndeterminate(
-                namespace: namespace,
-                sessionId: try container.decode(String.self, forKey: .sessionId),
-                localIds: try container.decode([String].self, forKey: .localIds)
-            )
+            let sessionId = try container.decode(String.self, forKey: .sessionId)
+            let localIds = try container.decode([String].self, forKey: .localIds)
+            self = try container.decodeIfPresent(Bool.self, forKey: .dispatching) == true
+                ? .messagesDispatching(namespace: namespace, sessionId: sessionId, localIds: localIds)
+                : .messagesIndeterminate(namespace: namespace, sessionId: sessionId, localIds: localIds)
         case "messages-requeued":
             self = .messagesRequeued(
                 namespace: namespace,

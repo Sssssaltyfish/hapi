@@ -139,25 +139,27 @@ struct ChatView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button {
-                        filesOpen = true
-                    } label: {
-                        Label("Session files", systemImage: "folder")
-                    }
-                    Button {
-                        model.interactor.setComposerDestination(.scratchlist)
-                    } label: {
-                        let count = model.interactor.scratchlistCount
-                        if count > 0 {
-                            Label(
-                                String(format: String(localized: "Scratchlist (%lld)"), Int64(count)),
-                                systemImage: "note.text"
-                            )
-                        } else {
-                            Label("Scratchlist", systemImage: "note.text")
+                    if !model.interactor.usesDesktopDaemon {
+                        Button {
+                            filesOpen = true
+                        } label: {
+                            Label("Session files", systemImage: "folder")
                         }
+                        Button {
+                            model.interactor.setComposerDestination(.scratchlist)
+                        } label: {
+                            let count = model.interactor.scratchlistCount
+                            if count > 0 {
+                                Label(
+                                    String(format: String(localized: "Scratchlist (%lld)"), Int64(count)),
+                                    systemImage: "note.text"
+                                )
+                            } else {
+                                Label("Scratchlist", systemImage: "note.text")
+                            }
+                        }
+                        Divider()
                     }
-                    Divider()
                     if model.interactor.canForkCurrentConversation {
                         Button {
                             forkConfirmOpen = true
@@ -173,20 +175,22 @@ struct ChatView: View {
                             Label("Rewind or Fork…", systemImage: "clock.arrow.circlepath")
                         }
                     }
-                    Button {
-                        model.exportConversation()
-                    } label: {
-                        Label("Export Conversation…", systemImage: "square.and.arrow.up")
+                    if !model.interactor.usesDesktopDaemon {
+                        Button {
+                            model.exportConversation()
+                        } label: {
+                            Label("Export Conversation…", systemImage: "square.and.arrow.up")
+                        }
+                        .disabled(model.isExporting)
+                        Divider()
                     }
-                    .disabled(model.isExporting)
-                    Divider()
                     Button {
                         renameText = model.header.title
                         renameOpen = true
                     } label: {
                         Label("Rename…", systemImage: "pencil")
                     }
-                    if model.showsTranslateInputToggle {
+                    if !model.interactor.usesDesktopDaemon && model.showsTranslateInputToggle {
                         // Web `SessionActionMenu` translate item: the label
                         // names the action the tap performs.
                         let enabled = model.interactor.translateInputEnabled
@@ -202,7 +206,7 @@ struct ChatView: View {
                     }
                     // Web `SessionActionMenu`: reopen/delete only for a known
                     // inactive session; a removal closes this chat.
-                    if model.sessionIsActive == false {
+                    if !model.interactor.usesDesktopDaemon && model.sessionIsActive == false {
                         Button {
                             model.interactor.reopenSession()
                         } label: {
@@ -225,12 +229,12 @@ struct ChatView: View {
         .navigationBarTitleDisplayMode(.inline)
         .focusedSceneValue(\.chatCommands, ChatCommandActions(
             openSessionSettings: { configOpen = true },
-            openFiles: { filesOpen = true },
+            openFiles: model.interactor.usesDesktopDaemon ? nil : { filesOpen = true },
             rename: {
                 renameText = model.header.title
                 renameOpen = true
             },
-            export: model.isExporting ? nil : { model.exportConversation() },
+            export: model.isExporting || model.interactor.usesDesktopDaemon ? nil : { model.exportConversation() },
             stop: model.interactor.composer.canSteer ? { model.interactor.abortSession() } : nil
         ))
         .navigationDestination(isPresented: $filesOpen) {

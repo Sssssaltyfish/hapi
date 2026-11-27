@@ -307,6 +307,7 @@ internal fun ChatScreen(
                     val scratchlistCount by viewModel.scratchlistCount.collectAsState()
                     val inputTranslationAvailable by viewModel.inputTranslationAvailable.collectAsState()
                     SessionOverflowMenu(
+                        usesDesktopDaemon = viewModel.usesDesktopDaemon,
                         active = state.header.active,
                         onOpenFiles = onOpenFiles,
                         scratchlistCount = scratchlistCount,
@@ -315,7 +316,7 @@ internal fun ChatScreen(
                         translateInputEnabled = state.header.translateInput,
                         // Web parity: offered when the hub has a provider, or to
                         // switch off a session that was left translating.
-                        onToggleTranslateInput = if (inputTranslationAvailable || state.header.translateInput) {
+                        onToggleTranslateInput = if (!viewModel.usesDesktopDaemon && (inputTranslationAvailable || state.header.translateInput)) {
                             viewModel::toggleTranslateInput
                         } else {
                             null
@@ -367,6 +368,7 @@ internal fun ChatScreen(
                         mentionSuggestions = mentionSuggestions,
                         onMentionSelected = viewModel::selectMentionSuggestion,
                         pendingSchedule = pendingSchedule,
+                        schedulingAvailable = !viewModel.usesDesktopDaemon,
                         onScheduleSelected = viewModel::setPendingSchedule,
                         onClearSchedule = { viewModel.setPendingSchedule(null) },
                         dictation = if (dictationAvailable) dictationState else null,
@@ -481,6 +483,7 @@ internal fun ChatScreen(
  */
 @Composable
 private fun SessionOverflowMenu(
+    usesDesktopDaemon: Boolean,
     active: Boolean,
     onRename: () -> Unit,
     onReopen: () -> Unit,
@@ -501,7 +504,7 @@ private fun SessionOverflowMenu(
         Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.chat_session_actions))
     }
     DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-        DropdownMenuItem(
+        if (!usesDesktopDaemon) DropdownMenuItem(
             text = { Text(stringResource(R.string.chat_open_files)) },
             leadingIcon = { Icon(FolderGlyph, contentDescription = null) },
             onClick = {
@@ -562,7 +565,7 @@ private fun SessionOverflowMenu(
                 },
             )
         }
-        if (!active) {
+        if (!active && !usesDesktopDaemon) {
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.sessions_action_reopen)) },
                 onClick = {
@@ -571,7 +574,7 @@ private fun SessionOverflowMenu(
                 },
             )
         }
-        DropdownMenuItem(
+        if (!usesDesktopDaemon) DropdownMenuItem(
             text = { Text(stringResource(R.string.sessions_action_delete), color = MaterialTheme.colorScheme.error) },
             onClick = {
                 open = false
