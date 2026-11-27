@@ -691,6 +691,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
     ref
 ) {
     const rootRef = useRef<HTMLDivElement>(null)
+    const caretOnFocus = useRef<ComposerSelection | null>(null)
     // null until first sync/emit so mount-time `value` always paints into the DOM.
     const lastEmittedRef = useRef<string | null>(null)
     const composingRef = useRef(false)
@@ -814,9 +815,11 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         // Placing a Selection inside contenteditable focuses it in Blink/WebKit —
         // skip when the editor is not already focused (draft restore / queue edit).
         const hadFocus = root.contains(document.activeElement)
+        caretOnFocus.current = !hadFocus && !selection && mirror.length ? sel : null
         if (hadFocus || selection) {
             setMirrorSelection(root, sel)
         }
+        if (!selection && next) root.scrollTop = root.scrollHeight
         onMirrorChange({ text: mirror, selection: sel })
     }, [clearMentionTooltip, onMirrorChange, renderEditorSegments])
 
@@ -1192,7 +1195,21 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
                 data-testid="rich-composer-input"
                 className={`${className ?? ''}${disabled ? ' cursor-not-allowed opacity-50' : ''}`}
                 onInput={handleInput}
-                onFocus={onFocus}
+                onPointerDown={() => { caretOnFocus.current = null }}
+                onFocus={event => {
+                    const root = event.currentTarget, caret = caretOnFocus.current
+                    caretOnFocus.current = null
+                    if (caret) {
+                        // Let the browser finish its default focus selection.
+                        // An explicit pointer placement cancels this restore.
+                        queueMicrotask(() => {
+                            if (document.activeElement !== root) return
+                            setMirrorSelection(root, caret)
+                            root.scrollTop = root.scrollHeight
+                        })
+                    }
+                    onFocus?.(event)
+                }}
                 onKeyDown={handleKeyDown}
                 onPointerOver={handlePointerOver}
                 onPointerLeave={handlePointerLeave}

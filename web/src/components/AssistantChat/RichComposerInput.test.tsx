@@ -109,6 +109,26 @@ function LineBreakDeletionHarness() {
 }
 
 describe('RichComposerInput session mention pill', () => {
+    it('defers a restored draft caret until keyboard focus and respects explicit pointer placement', async () => {
+        const onValueChange = vi.fn(), onMirrorChange = vi.fn()
+        const { rerender } = render(<RichComposerInput value="" onValueChange={onValueChange} onMirrorChange={onMirrorChange} />)
+        const editor = screen.getByTestId('rich-composer-input')
+        rerender(<RichComposerInput value="Restored draft" onValueChange={onValueChange} onMirrorChange={onMirrorChange} />)
+        expect(document.activeElement).not.toBe(editor)
+        editor.focus()
+        await Promise.resolve()
+        expect(document.activeElement).toBe(editor)
+        expect(selectionOffset(editor)).toBe('Restored draft'.length)
+        editor.blur()
+        rerender(<RichComposerInput value="Another restored draft" onValueChange={onValueChange} onMirrorChange={onMirrorChange} />)
+        fireEvent.pointerDown(editor)
+        editor.focus()
+        placeCaret(editor.firstChild as Text, 3)
+        await Promise.resolve()
+        expect(selectionOffset(editor)).toBe(3)
+        expect(onValueChange).not.toHaveBeenCalled()
+    })
+
     it('renders the mention pill with working text ellipsis clipping', () => {
         render(<MentionHarness />)
 
