@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
@@ -1864,7 +1864,7 @@ describe('AgyAcpRemoteLauncher steer state matrix', () => {
         client.emitMessagesConsumed.mock.calls.some(([ids, opts]) =>
             (ids as string[])[0] === localId && (opts as { steered?: boolean } | undefined)?.steered === true);
 
-    async function heldTurn(backend: FakeAgyBackend, prompt = 'run the tests') {
+    async function heldTurn(backend: FakeAgyBackend, prompt = 'run the tests', brainDir?: string) {
         const { session, queue, client } = makeSession();
         let release!: () => void;
         backend.promptScripts.push(async (onUpdate) => {
@@ -1872,10 +1872,43 @@ describe('AgyAcpRemoteLauncher steer state matrix', () => {
             await new Promise<void>((resolve) => { release = resolve; });
         });
         queue.push(prompt, REVIEW, 'first');
-        const { run, created } = launch(session, [backend]);
+        const { run, created } = launch(session, [backend], { brainDir });
         await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
         return { session, queue, client, run, created, release: () => release() };
     }
+
+    it('consumes each steer on its own native user input while the turn is still open', async () => {
+        const brainDir = mkdtempSync(join(tmpdir(), 'agy-receipts-'));
+        const logs = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
+        mkdirSync(logs, { recursive: true });
+        const appendInput = (index: number) => appendFileSync(join(logs, 'transcript.jsonl'), JSON.stringify({
+            step_index: index, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE',
+            content: '<USER_REQUEST>\nsame\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nclock\n</ADDITIONAL_METADATA>'
+        }) + '\n');
+        appendInput(1); // Previous turn.
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend, 'same', brainDir);
+        try {
+            for (const id of ['a', 'b']) {
+                queue.push('same', REVIEW, id);
+                await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: id });
+            }
+            appendInput(2); // Main prompt and first steer flush after both dispatches.
+            appendInput(3);
+            await vi.waitFor(() => expect(consumedSteer(client, 'a')).toBe(true), { timeout: 3000 });
+            backend.echo!('same'); // Late echoes of the main prompt and first steer.
+            backend.echo!('same');
+            expect(consumedSteer(client, 'b')).toBe(false);
+            appendInput(4);
+            await vi.waitFor(() => expect(consumedSteer(client, 'b')).toBe(true), { timeout: 3000 });
+        } finally {
+            release();
+            for (const steer of backend.steerCompletions) steer.resolve('end_turn');
+            queue.close();
+            await run;
+            rmSync(brainDir, { recursive: true, force: true });
+        }
+    });
 
     it('refuses to steer a control command and keeps it queued', async () => {
         const backend = new FakeAgyBackend();
