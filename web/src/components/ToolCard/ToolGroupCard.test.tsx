@@ -125,6 +125,24 @@ describe('ToolGroupCard', () => {
         expect(view.container.innerHTML).toContain('bg-[var(--app-tool-group-bg)]')
     })
 
+    it('folds a browser completion with its tools and keeps the next reply outside', async () => {
+        const text = { kind: 'agent-text' as const, id: 'browser', createdAt: 2, localId: null,
+            text: '::browser-complete{title="Checked available browser connections"}' }
+        const reply = { ...text, id: 'reply', text: 'The page is up.' }
+        const [group, next] = buildVisibleChatBlocks([makeToolBlock('open', 'WebFetch'), text, reply], {
+            hasMoreMessages: false, groupingMode: 'grouped', groupReasoning: false,
+        })
+        expect(next).toBe(reply)
+        if (!isToolGroupBlock(group)) throw new Error('expected a mixed tool group')
+        renderCard(group)
+        const header = screen.getByRole('button', { expanded: false })
+        expect(header).toHaveTextContent('Browser · 1')
+        expect(screen.queryByText('Checked available browser connections')).toBeNull()
+        fireEvent.click(header)
+        const title = await screen.findByText('Checked available browser connections')
+        expect(title.closest('[data-hapi-scroll-anchor]')).toHaveAttribute('data-hapi-scroll-anchor', 'agent-text:browser')
+    })
+
     it('previews current Native reasoning and remembers an expanded reasoning card across group collapse', async () => {
         const group = makeGroup({ steps: [
             { beforeToolIndex: 0, block: {

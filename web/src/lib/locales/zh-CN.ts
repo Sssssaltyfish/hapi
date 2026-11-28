@@ -1192,6 +1192,7 @@ export default {
   'toolGroup.mobileToolCount': '操作 {n}',
   'toolGroup.toolCount': '{n} 次操作',
   'toolGroup.agentActivity': '子代理活动',
+  'toolGroup.browserUpdates': '浏览器动态 {n}',
   'toolGroup.workProcess': '工作过程',
   'native.reasoning': '推理',
   'toolGroup.agentUpdate': '1 条子代理动态',

@@ -1194,6 +1194,7 @@ export default {
   'toolGroup.mobileToolCount': 'Actions {n}',
   'toolGroup.toolCount': '{n} actions',
   'toolGroup.agentActivity': 'Agent activity',
+  'toolGroup.browserUpdates': 'Browser · {n}',
   'toolGroup.workProcess': 'Work process',
   'native.reasoning': 'Reasoning',
   'toolGroup.agentUpdate': '1 agent update',
