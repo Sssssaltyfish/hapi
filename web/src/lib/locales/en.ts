@@ -1853,7 +1853,7 @@ export default {
   'common.refresh': 'Refresh',
   'settings.models.filters': 'Model filters',
   'settings.models.filters.all': 'All models',
-  'settings.models.filters.hint': 'Match model IDs or names. Use * for a wildcard and commas between rules. Rules for this agent apply across devices.',
+  'settings.models.filters.hint': 'Match model IDs or names, ignoring case. For example, pro, *-lite shows models that contain pro or end in -lite. This agent’s rules apply across devices.',
   'misc.reasoningEffort': 'Reasoning Effort',
   'misc.effort': 'Effort',
   'misc.fastMode': 'Fast Mode',

@@ -1640,7 +1640,7 @@ export default {
   'common.refresh': 'Обновить',
   'settings.models.filters': 'Фильтры моделей',
   'settings.models.filters.all': 'Все модели',
-  'settings.models.filters.hint': 'По ID или имени модели. Используйте * как подстановочный знак, а запятую для разделения правил. Правила этого агента действуют на всех устройствах.',
+  'settings.models.filters.hint': 'По ID или имени модели, без учёта регистра. Например, pro, *-lite находит модели, где есть pro или окончание -lite. Правила этого агента действуют на всех устройствах.',
   'misc.reasoningEffort': 'Уровень рассуждений',
   'misc.fastMode': 'Быстрый режим',
   'misc.fastModeStandard': 'Стандартный',
