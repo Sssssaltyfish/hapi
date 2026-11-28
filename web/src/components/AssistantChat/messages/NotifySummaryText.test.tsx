@@ -61,6 +61,15 @@ describe('NotifySummaryText', () => {
         mockUseSessionSummaryInChat.mockReturnValue(true)
     })
 
+    it('shows a Desktop browser completion at its source and keeps quoted examples literal', () => {
+        const marker = '::browser-complete{title="Checked available browser connections"}'
+        const view = renderText(marker, 'complete', 'browser-step')
+        expect(screen.getByText('Checked available browser connections').closest('[data-hapi-source-message-id]'))
+            .toHaveAttribute('data-hapi-source-message-id', 'browser-step')
+        rerenderText(view, `\`${marker}\``, 'complete')
+        expect(screen.getByTestId('raw-markdown')).toBeInTheDocument()
+    })
+
     it('renders the prose and compact summary footer instead of raw JSON', () => {
         renderText('Did the work.\n\nAGENT_NOTIFY_SUMMARY {"summary":"Done","status":"done","action":"Review it"}')
 
