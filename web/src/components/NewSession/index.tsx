@@ -2600,7 +2600,7 @@ export function NewSession(props: NewSessionProps) {
                     {t('newSession.noAvailableAgents')}
                 </div>
             ) : null)}
-            {isNative ? <NativeImportTree api={props.api} endpoints={nativeTarget.configured} /> : null}
+            {isNative ? <NativeImportTree api={props.api} endpoints={nativeTarget.configured} initialEndpointId={nativeTarget.selected?.id} /> : null}
             {!isNative && agent === 'codex' ? (
                 <CodexImportActions
                     selectedSession={selectedCodexImportSession}

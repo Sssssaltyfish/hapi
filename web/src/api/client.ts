@@ -575,6 +575,11 @@ export class ApiClient {
         return this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/background/threads?${query}`, { signal })
     }
 
+    listCodexNativeImportThreads(endpointId: string, cursor?: string, signal?: AbortSignal): Promise<NativePage<NativeRecord>> {
+        const query = new URLSearchParams({ limit: '50', ...(cursor ? { cursor } : {}) })
+        return this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/import/threads?${query}`, { signal })
+    }
+
     moveCodexNativeThread(endpointId: string, threadId: string, projectId: string | null): Promise<{ thread: NativeRecord }> {
         return this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/threads/${encodeURIComponent(threadId)}/project`, { method: 'POST', body: JSON.stringify({ projectId }) })
     }

@@ -1,6 +1,7 @@
-import type { SessionSummary } from '@hapi/protocol'
-import type { DaemonProject, NativeProjectPageOptions } from './projects'
-import type { NativeRecord } from './transport'
+import { daemonProjectThreadsPage, type DaemonProject, type NativeProjectPageOptions } from './projects'
+import { directoryGroupId, directoryProjectId } from './visibility'
+import type { NativeService } from './service'
+import { text, type NativeRecord } from './transport'
 
 type Page<T> = { data: T[]; nextCursor: string | null }
 type ReadPage<T> = (options: NativeProjectPageOptions) => Promise<Page<T>>
@@ -25,54 +26,42 @@ function decodeCursor(cursor: string | undefined, key: string): ImportCursor {
     throw new NativeImportCursorError('Invalid native import page')
 }
 
-/** At most one daemon page, with cached members counted against the same response limit. */
-async function importPage<T>(cached: T[], options: NativeProjectPageOptions, key: string, identity: (item: T) => string, read?: ReadPage<T>): Promise<Page<T>> {
-    const state = decodeCursor(options.cursor, key)
-    const known = new Set(cached.map(identity))
-    let data: T[] = []
+/** List Desktop-only groups followed by daemon projects within the same page limit. */
+export async function nativeImportProjectsPage(desktopGroups: ImportProject[], options: NativeProjectPageOptions, read: ReadPage<DaemonProject>): Promise<Page<ImportProject>> {
+    const key = 'projects', state = decodeCursor(options.cursor, key)
+    let data: ImportProject[] = []
     if (state.phase === 'cached') {
-        const remaining = cached.filter(item => !state.after || identity(item) > state.after)
-            .sort((a, b) => identity(a) < identity(b) ? -1 : identity(a) > identity(b) ? 1 : 0)
+        const remaining = desktopGroups.filter(item => !state.after || item.id > state.after)
+            .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
         data = remaining.slice(0, options.limit)
-        if (remaining.length > data.length) return { data, nextCursor: encodeCursor({ key, phase: 'cached', after: identity(data.at(-1)!) }) }
-        if (read && data.length === options.limit) return { data, nextCursor: encodeCursor({ key, phase: 'daemon' }) }
-    } else if (!read) throw new NativeImportCursorError('Invalid native import page')
-    if (!read) return { data, nextCursor: null }
+        if (remaining.length > data.length) return { data, nextCursor: encodeCursor({ key, phase: 'cached', after: data.at(-1)!.id }) }
+        if (data.length === options.limit) return { data, nextCursor: encodeCursor({ key, phase: 'daemon' }) }
+    }
     const page = await read({ cursor: state.cursor, limit: options.limit - data.length })
     return {
-        data: [...data, ...page.data.filter(item => !known.has(identity(item)))],
+        data: [...data, ...page.data],
         nextCursor: page.nextCursor ? encodeCursor({ key, phase: 'daemon', cursor: page.nextCursor }) : null,
     }
 }
 
-export function nativeImportProjectsPage(sessions: SessionSummary[], options: NativeProjectPageOptions, read: ReadPage<DaemonProject>) {
-    const identity = (project: ImportProject) => `${project.desktopProjectId ? 'desktop' : 'daemon'}:${project.id}`
-    const known = new Map<string, ImportProject>()
-    for (const session of sessions) {
-        const native = session.metadata?.nativeCodex
-        const id = native?.projectId ?? native?.desktopProjectId
-        if (!id) continue
-        const project = { id, name: native?.projectName ?? id, roots: native?.projectPath ? [{ path: native.projectPath }] : [], ...(!native?.projectId ? { desktopProjectId: id } : {}) }
-        known.set(identity(project), project)
-    }
-    return importPage([...known.values()], options, 'projects', identity, read)
-}
+export type NativeImportGroup = { projectId: string | null; desktopProjectId?: string }
 
-export function nativeImportMembersPage(sessions: SessionSummary[], projectId: string | null, desktopProjectId: string | undefined, options: NativeProjectPageOptions, read?: ReadPage<NativeRecord>) {
-    const known = new Set<string>()
-    const members = sessions.flatMap(session => {
-        const native = session.metadata?.nativeCodex
-        if (!native) return []
-        known.add(native.threadId)
-        const belongs = desktopProjectId ? native.desktopProjectId === desktopProjectId
-            : projectId ? native.projectId === projectId : !native.projectId && !native.desktopProjectId
-        return belongs ? [{ id: native.threadId, name: session.metadata?.name, cwd: session.metadata?.path,
-            projectId: native.projectId ?? null, desktopProjectId: native.desktopProjectId,
-            createdAt: session.createdAt, updatedAt: session.updatedAt }] : []
-    })
-    const key = desktopProjectId ? `desktop:${desktopProjectId}` : projectId ? `project:${projectId}` : 'projectless'
-    return importPage<NativeRecord>(members, options, key, item => String(item.id), read ? async options => {
-        const page = await read(options)
-        return { ...page, data: page.data.filter(thread => !known.has(String(thread.id))) }
-    } : undefined)
+/** Keep the daemon's activity order and cursor. Desktop resolves membership only within the requested page. */
+export async function nativeImportMembersPage(service: NativeService, group: NativeImportGroup | undefined, options: NativeProjectPageOptions, known: Record<string, NativeRecord>, hasDesktop: boolean) {
+    const key = !group ? 'recent' : group.desktopProjectId ? `desktop:${group.desktopProjectId}` : group.projectId ? `project:${group.projectId}` : 'projectless'
+    const { cursor } = decodeCursor(options.cursor, key)
+    // Desktop can place an unassigned thread into a canonical project via a worktree.
+    const hasInferredMembers = group?.projectId && (hasDesktop || Object.values(known).some(t => !text(t.projectId) && directoryProjectId(t) === group.projectId))
+    const page = await daemonProjectThreadsPage(service, hasInferredMembers ? undefined : group?.projectId, { limit: options.limit, cursor })
+    const rows = group && hasDesktop ? await service.withDesktopWorkspaces(page.data.map(thread =>
+        known[String(thread.id)]?.desktopProjectCleared && !text(thread.projectId) ? { ...thread, desktopProjectCleared: true } : thread)) : page.data
+    const data = group ? rows.filter(thread => {
+        const previous = known[String(thread.id)]
+        // If Desktop is temporarily unavailable, keep its last inferred assignment for live directory entries.
+        const membership = !Object.hasOwn(thread, 'desktopProject') && !text(thread.projectId) && previous && !text(previous.projectId)
+            ? { ...previous, ...thread } : thread
+        return group.desktopProjectId ? !directoryProjectId(membership) && directoryGroupId(membership) === group.desktopProjectId
+            : (directoryGroupId(membership) ?? null) === group.projectId
+    }) : rows
+    return { data, nextCursor: page.nextCursor ? encodeCursor({ key, phase: 'daemon', cursor: page.nextCursor }) : null }
 }

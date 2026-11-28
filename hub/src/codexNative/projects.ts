@@ -58,9 +58,9 @@ export async function daemonProjectsPage(service: NativeService, options: Native
 }
 
 /** projectId:null is the protocol's unassigned filter; omitting it means all projects. */
-export async function daemonProjectThreadsPage(service: NativeService, projectId: string | null, options: NativeProjectPageOptions) {
+export async function daemonProjectThreadsPage(service: NativeService, projectId: string | null | undefined, options: NativeProjectPageOptions) {
     const page = record(await service.call('thread/list', {
-        projectId,
+        ...(projectId !== undefined ? { projectId } : {}),
         limit: options.limit,
         ...(options.cursor ? { cursor: options.cursor } : {}),
         archived: false,
@@ -77,10 +77,10 @@ export async function daemonProjectThreadsPage(service: NativeService, projectId
 }
 
 const backgroundCursorPrefix = 'hapi-bg-v1:'
-type BackgroundPage = { phase: 'native' | 'legacy'; cursor: string | null }
+type BackgroundPage = { phase: 'all' | 'native' | 'legacy'; cursor: string | null }
 export class NativeBackgroundCursorError extends Error {}
 function backgroundPage(cursor?: string): BackgroundPage {
-    if (!cursor) return { phase: 'native', cursor: null }
+    if (!cursor) return { phase: 'all', cursor: null }
     // Older clients may still hold a raw cursor for the original source family.
     if (!cursor.startsWith(backgroundCursorPrefix)) {
         if (cursor.length > 8192) throw new NativeBackgroundCursorError('Invalid native background cursor')
@@ -88,9 +88,9 @@ function backgroundPage(cursor?: string): BackgroundPage {
     }
     try {
         const value = record(JSON.parse(Buffer.from(cursor.slice(backgroundCursorPrefix.length), 'base64url').toString('utf8')))
-        if ((value.phase !== 'native' && value.phase !== 'legacy') ||
+        if (!['all', 'native', 'legacy'].includes(String(value.phase)) ||
             (value.cursor !== null && (typeof value.cursor !== 'string' || !value.cursor.length || value.cursor.length > 8192))) throw Error('Invalid cursor')
-        return { phase: value.phase, cursor: value.cursor as string | null }
+        return { phase: value.phase as BackgroundPage['phase'], cursor: value.cursor as string | null }
     } catch { throw new NativeBackgroundCursorError('Invalid native background cursor') }
 }
 function backgroundCursor(page: BackgroundPage): string {
@@ -102,7 +102,8 @@ export async function daemonBackgroundThreadsPage(service: NativeService, option
     const current = backgroundPage(options.cursor)
     const page = record(await service.call('thread/list', {
         limit: options.limit, ...(current.cursor ? { cursor: current.cursor } : {}), archived: false,
-        sourceKinds: current.phase === 'native' ? NATIVE_BACKGROUND_SOURCE_KINDS : ['cli', 'vscode'], modelProviders: [], useStateDbOnly: true,
+        sourceKinds: current.phase === 'all' ? [...new Set([...NATIVE_BACKGROUND_SOURCE_KINDS, ...NATIVE_ORDINARY_SOURCE_KINDS])]
+            : current.phase === 'native' ? NATIVE_BACKGROUND_SOURCE_KINDS : ['cli', 'vscode'], modelProviders: [], useStateDbOnly: true,
         sortKey: 'updated_at', sortDirection: 'desc',
     }))
     const next = nextProjectCursor(page, current.cursor ?? undefined)

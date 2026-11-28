@@ -57,12 +57,15 @@ export function NativeSessionCatalog({ api }: { api: ApiClient; onSelect?: (id: 
                 if (catalog) void client.invalidateQueries({ queryKey: nativeCatalogKey(api, endpointId), predicate: query => {
                     if (['hapi/catalogReady', 'hapi/catalogReconciled', 'hapi/visibility/updated', 'project/changed'].includes(method)) return true
                     if (query.queryKey[3] === 'visibility') return Boolean(known)
+                    if (query.queryKey[3] === 'import-projects') return method === 'thread/started'
                     if (query.queryKey[3] !== 'members') return false
                     if (method === 'thread/project/updated' || method === 'thread/unarchived') return true
                     if (method === 'thread/started') {
                         if (thread && isNativeBackgroundThread(thread)) return query.queryKey[4] === 'background'
-                        return projectId === undefined || query.queryKey[4] === (projectId || 'projectless')
+                        // A projectless start can acquire a Desktop group through its cwd/worktree.
+                        return query.queryKey[4] === 'recent' || (!projectId && query.queryKey[4] !== 'background') || query.queryKey[4] === projectId
                     }
+                    if (method === 'thread/name/updated' && query.queryKey[4] !== 'background') return true
                     const data = query.state.data as { pages?: Array<{ data?: Array<{ id?: string }> }> } | undefined
                     return Boolean(threadId && data?.pages?.some(page => page.data?.some(thread => thread.id === threadId)))
                 } })

@@ -56,34 +56,19 @@ test('host background directory is lazy, cursor-paged, source-filtered and indep
         ids.push(...page.data.map(thread => String(thread.id))); cursor = page.nextCursor
     } while (cursor)
     expect(ids).toEqual(['exec', 'subagent', 'automatic-app', 'ephemeral'])
-    expect(calls).toHaveLength(4)
+    expect(calls).toHaveLength(3)
     expect(calls.every(call => call.method === 'thread/list' && !Object.hasOwn(call.params, 'projectId'))).toBe(true)
-    expect(calls[0].params.sourceKinds).not.toContain('cli')
-    expect(calls[0].params.sourceKinds).toContain('exec')
-    expect(calls[3].params.sourceKinds).toEqual(['cli', 'vscode'])
+    expect(calls[0].params).toMatchObject({ sortKey: 'updated_at', sortDirection: 'desc' })
 })
-test('legacy positive provenance is selectable in a second lazy source phase without importing ordinary chats', async () => {
+test('includes legacy and native background sources in the same activity order', async () => {
     const { app, calls } = fixture([
         { id: 'legacy-exec', source: 'cli', originator: 'codex_exec', projectId: 'p' },
         { id: 'legacy-child', source: 'vscode', parentThreadId: 'root', projectId: 'p' },
     ])
-    const first = await (await app.request('/api/codex-native/endpoints/host/background/threads?limit=100')).json() as { data: NativeRecord[]; nextCursor: string }
-    expect(first.data.map(thread => thread.id)).toEqual(['exec', 'subagent', 'automatic-app', 'ephemeral'])
+    const page = await (await app.request('/api/codex-native/endpoints/host/background/threads?limit=100')).json() as { data: NativeRecord[]; nextCursor: string | null }
+    expect(page.data.map(thread => thread.id)).toEqual(['exec', 'subagent', 'automatic-app', 'ephemeral', 'legacy-exec', 'legacy-child'])
+    expect(page.nextCursor).toBeNull()
     expect(calls).toHaveLength(1)
-    expect(first.nextCursor).toStartWith('hapi-bg-v1:')
-    const ordinary = await (await app.request('/api/codex-native/endpoints/host/projects/p/threads?limit=100')).json() as { data: NativeRecord[] }
-    expect(ordinary.data.map(thread => thread.id)).toEqual(['human-cli', 'human-app'])
-    let cursor: string | null = first.nextCursor, pages = 0
-    const legacy: string[] = []
-    do {
-        const response = await app.request(`/api/codex-native/endpoints/host/background/threads?limit=1&cursor=${encodeURIComponent(cursor)}`)
-        const page = await response.json() as { data: NativeRecord[]; nextCursor: string | null }
-        legacy.push(...page.data.map(thread => String(thread.id))); cursor = page.nextCursor
-        expect(calls).toHaveLength(2 + ++pages)
-        expect(calls.at(-1)?.params.sourceKinds).toEqual(['cli', 'vscode'])
-    } while (cursor)
-    expect(pages).toBe(3)
-    expect(legacy).toEqual(['legacy-exec', 'legacy-child'])
 })
 test('invalid composite background cursors are rejected before a native request', async () => {
     const { app, calls } = fixture()

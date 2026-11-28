@@ -11,7 +11,8 @@ describe('NativeImportTree', () => {
     it('loads only explicitly opened endpoint/workspace pages and leaves background rows collapsed', async () => {
         const api = {
             getConversationCacheScope: () => ({ key: 'test-user' }),
-            getCodexNativeVisibility: vi.fn().mockResolvedValue({ initialized: true, threadIds: [], hiddenThreadIds: [], projects: [] }),
+            getCodexNativeVisibility: vi.fn().mockResolvedValue({ initialized: true, threadIds: ['added'], hiddenThreadIds: [], projects: [] }),
+            listCodexNativeImportThreads: vi.fn().mockResolvedValue({ data: [{ id: 'fresh' }, { id: 'added' }], nextCursor: null }),
             listCodexNativeImportProjects: vi.fn().mockResolvedValue({ data: [{ id: 'project', name: 'Workspace', roots: [] }], nextCursor: null }),
             listCodexNativeProjectThreads: vi.fn().mockResolvedValue({ data: [{ id: 'regular', name: 'Ordinary', source: 'vscode' }], nextCursor: null }),
             listCodexNativeBackgroundThreads: vi.fn().mockResolvedValue({ data: [{ id: 'exec', name: 'Background', source: 'exec' }], nextCursor: null }),
@@ -21,7 +22,9 @@ describe('NativeImportTree', () => {
         expect(api.listCodexNativeImportProjects).not.toHaveBeenCalled()
         fireEvent.click(screen.getByTestId('native-import-toggle'))
         expect(api.listCodexNativeImportProjects).not.toHaveBeenCalled()
-        fireEvent.click(screen.getByTestId('native-import-endpoint-windows'))
+        await screen.findByTestId('native-import-thread-fresh')
+        expect(screen.queryByTestId('native-import-thread-added')).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'native.import.workspaces' }))
         await screen.findByTestId('native-import-project-windows-project')
         expect(api.listCodexNativeProjectThreads).not.toHaveBeenCalled()
         fireEvent.click(screen.getByTestId('native-import-project-windows-project'))
@@ -41,6 +44,7 @@ describe('NativeImportTree', () => {
     it('opens Desktop-only groups through their read-only identity and keeps daemon actions separate', async () => {
         const api = {
             getConversationCacheScope: () => ({ key: 'desktop-user' }),
+            listCodexNativeImportThreads: vi.fn().mockResolvedValue({ data: [], nextCursor: null }),
             getCodexNativeVisibility: vi.fn().mockResolvedValue({ initialized: true, threadIds: [], hiddenThreadIds: ['hidden'], projects: [] }),
             listCodexNativeImportProjects: vi.fn().mockResolvedValue({ data: [{ id: 'legacy', desktopProjectId: 'legacy', name: 'Desktop workspace', roots: [] }], nextCursor: null }),
             listCodexNativeProjectThreads: vi.fn().mockResolvedValue({ data: [{ id: 'hidden', name: 'Hidden conversation' }], nextCursor: null }),
@@ -48,7 +52,7 @@ describe('NativeImportTree', () => {
         const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
         render(<QueryClientProvider client={client}><NativeImportTree api={api as unknown as ApiClient} endpoints={[{ id: 'windows', label: 'Windows', address: '', source: 'settings' }]} /></QueryClientProvider>)
         fireEvent.click(screen.getByTestId('native-import-toggle'))
-        fireEvent.click(screen.getByTestId('native-import-endpoint-windows'))
+        fireEvent.click(screen.getByRole('button', { name: 'native.import.workspaces' }))
         fireEvent.click(await screen.findByTestId('native-import-desktop-project-windows-legacy'))
         await screen.findByTestId('native-import-thread-hidden')
         expect(api.listCodexNativeProjectThreads.mock.calls[0]?.slice(0, 3)).toEqual(['windows', null, undefined])
