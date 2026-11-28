@@ -1088,7 +1088,7 @@ export default {
   'settings.general.peerSpawn.agent': 'デフォルトの Agent',
   'settings.models.filters': 'モデルの絞り込み',
   'settings.models.filters.all': 'すべてのモデル',
-  'settings.models.filters.hint': 'モデル ID または名前に一致するものを表示します。* はワイルドカードとして使えます。複数のルールはカンマで区切ります。このエージェントのルールはすべてのデバイスで共通です。',
+  'settings.models.filters.hint': 'モデル ID または名前を大文字・小文字を区別せずに照合します。たとえば pro, *-lite は pro を含むモデルか、末尾が -lite のモデルに一致します。このエージェントのルールはすべてのデバイスで共通です。',
   'settings.general.peerSpawn.agent.desc': '呼び出し元が agent を省略した場合に、新規セッションとピア起動で使用するデフォルトのフレーバー。',
   'settings.general.peerSpawn.permissionMode': 'デフォルトの権限モード',
   'settings.general.peerSpawn.permissionMode.desc': '新規セッションとピア起動のデフォルトの権限モード（yolo は各フレーバーの自動承認相当にマップされます）。',

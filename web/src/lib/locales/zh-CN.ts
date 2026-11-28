@@ -1852,7 +1852,7 @@ export default {
   'common.refresh': '刷新',
   'settings.models.filters': '模型筛选',
   'settings.models.filters.all': '全部模型',
-  'settings.models.filters.hint': '匹配模型 ID 或名称，支持 *，多条规则用逗号分隔。当前 agent 的规则在所有设备上共用。',
+  'settings.models.filters.hint': '按模型 ID 或名称匹配，忽略大小写。例如，pro, *-lite 匹配含 pro 或以 -lite 结尾的模型。当前 agent 的规则在所有设备上共用。',
   'newSession.agyModel.fetchingModels': '正在获取可用模型…',
   'misc.reasoningEffort': '推理强度',
   'misc.fastMode': '快速模式',
