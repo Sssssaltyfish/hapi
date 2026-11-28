@@ -31,7 +31,7 @@ export function ModelFilterSettings(props: {
                 </SelectControl>
                 <div className="flex items-center gap-2">
                     <input aria-label={t('settings.models.filters')} value={draft} onChange={event => setDraft(event.target.value)}
-                        placeholder="gemini-*" autoCapitalize="none" spellCheck={false}
+                        placeholder={t('settings.models.filters.all')} autoCapitalize="none" spellCheck={false}
                         className="min-w-0 flex-1 rounded-lg bg-[var(--app-secondary-bg)] px-3 py-2 text-sm" />
                     <button type="submit" disabled={props.isSaving || draft === saved}
                         className="shrink-0 rounded-lg px-3 py-2 text-sm text-[var(--app-link)] hover:bg-[var(--app-secondary-bg)] disabled:opacity-40">
