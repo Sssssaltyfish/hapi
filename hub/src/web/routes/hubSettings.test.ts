@@ -190,8 +190,18 @@ describe('GET/PUT /api/hub-settings', () => {
             expect(response.status).toBe(200)
         }
         const response = await app.request('/api/hub-settings')
-        const data = await response.json() as { modelFilters: Record<string, string[]> }
-        expect(data.modelFilters).toEqual({ agy: [], claude: ['sonnet*'] })
+        expect(await response.json()).toMatchObject({
+            modelFilters: { agy: [], claude: ['sonnet*'] },
+            modelFilterRegexes: { agy: '', claude: '^sonnet' },
+        })
+        const putRules = (modelFilterRegexes: Record<string, string>) => app.request('/api/hub-settings', {
+            method: 'PUT', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ modelFilterRegexes }),
+        })
+        expect((await putRules({ agy: 'pro|-lite$' })).status).toBe(200)
+        expect((await putRules({ agy: '', claude: '(?=sonnet)' })).status).toBe(400)
+        const after = await app.request('/api/hub-settings')
+        expect(await after.json()).toMatchObject({ modelFilterRegexes: { agy: 'pro|-lite$', claude: '^sonnet' } })
     })
 
     it('rejects invalid body', async () => {

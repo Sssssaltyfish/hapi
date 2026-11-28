@@ -1,6 +1,8 @@
 import { Hono } from 'hono'
 import { UpdateHubSettingsRequestSchema, type HubSettingsResponse } from '@hapi/protocol'
 import { mergePeerSpawnDefaults } from '@hapi/protocol/peerSpawnDefaults'
+import { parseModelFilter } from '@hapi/protocol/modelFilters'
+import { modelFilterSource } from '../../config/modelFilters'
 import {
     getSettingsFile,
     readSettingsOrThrowCached,
@@ -15,13 +17,16 @@ import type { WebAppEnv } from '../middleware/auth'
 const OWNER_ONLY_ERROR = 'Hub settings are only available to the hub owner'
 
 function toHubSettings(settings: Settings): HubSettingsResponse {
+    const entries = Object.entries(settings.modelFilters ?? {})
+    const legacy = entries.filter((entry): entry is [string, string[]] => Array.isArray(entry[1]))
     return {
         sessionSummaryContract: settings.sessionSummaryContract === true,
         sessionSummaryInChat: settings.sessionSummaryInChat === true,
         autoBridgeTransientModelErrors: settings.autoBridgeTransientModelErrors === true,
         translateInputByDefault: settings.translateInputByDefault === true,
         peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults),
-        ...(settings.modelFilters ? { modelFilters: settings.modelFilters } : {})
+        ...(legacy.length ? { modelFilters: Object.fromEntries(legacy) } : {}),
+        ...(entries.length ? { modelFilterRegexes: Object.fromEntries(entries.map(([key, value]) => [key, modelFilterSource(value)])) } : {})
     }
 }
 
@@ -47,6 +52,12 @@ export function createHubSettingsRoutes(
         const parsed = UpdateHubSettingsRequestSchema.safeParse(json)
         if (!parsed.success) {
             return c.json({ error: 'Invalid body' }, 400)
+        }
+        const filters = { ...parsed.data.modelFilters, ...parsed.data.modelFilterRegexes }
+        for (const [provider, rule] of Object.entries(filters)) {
+            if (rule === undefined) continue
+            const { error } = parseModelFilter(modelFilterSource(rule))
+            if (error) return c.json({ error: `Invalid model filter for ${provider}: ${error}` }, 400)
         }
         const providedFieldCount = [
             parsed.data.sessionSummaryContract,
@@ -103,8 +114,11 @@ export function createHubSettingsRoutes(
                     parsed.data.peerSpawnDefaults
                 )
             }
-            if (parsed.data.modelFilters !== undefined) {
-                settings.modelFilters = { ...current.modelFilters, ...parsed.data.modelFilters }
+            if (Object.keys(filters).length) {
+                settings.modelFilters = { ...current.modelFilters }
+                for (const [provider, rule] of Object.entries(filters)) {
+                    if (rule !== undefined) settings.modelFilters[provider] = rule
+                }
             }
             return {
                 settings,

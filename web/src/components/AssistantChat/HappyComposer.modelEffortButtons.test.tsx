@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ReactNode, TextareaHTMLAttributes } from 'react'
 import { useRef, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { parseModelFilter } from '@hapi/protocol/modelFilters'
 import { I18nProvider } from '@/lib/i18n-context'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import type { ComposerSendIntent } from '@/lib/messageDelivery'
@@ -155,7 +156,7 @@ describe('HappyComposer generic model/effort value buttons', () => {
     it('applies model filters to both the picker and keyboard cycling', () => {
         const onModelChange = vi.fn()
         renderComposer('agy', {
-            model: 'gemini-4-hydrogen-xhigh', modelFilter: ['gemini-*'], onModelChange,
+            model: 'gemini-4-hydrogen-xhigh', modelFilter: parseModelFilter('^gemini-').matcher, onModelChange,
             availableModelOptions: [
                 { value: 'gemini-4-hydrogen-xhigh', label: 'Hydrogen' },
                 { value: 'claude-sonnet-5-5', label: 'Sonnet' },

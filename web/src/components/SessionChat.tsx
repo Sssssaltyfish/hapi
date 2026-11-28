@@ -129,7 +129,7 @@ import { useCursorModels } from '@/hooks/queries/useCursorModels'
 import { useCursorModelsForMachine } from '@/hooks/queries/useCursorModelsForMachine'
 import { useAgyModels } from '@/hooks/queries/useAgyModels'
 import { useClaudeModels } from '@/hooks/queries/useClaudeModels'
-import { useModelFilters } from '@/hooks/queries/useModelFilters'
+import { useSessionModelFilter } from '@/hooks/queries/useModelFilters'
 import {
     mergeCursorCliModelSkus,
     resolveCursorBaseFromWire
@@ -1487,7 +1487,7 @@ function SessionChatInner(props: SessionChatProps) {
         sessionCliModelSkus,
         props.session.model
     ])
-    const modelFilters = useModelFilters(props.api)
+    const modelFilter = useSessionModelFilter(props.api, native ? 'codex-native' : agentFlavor ?? 'claude')
     const agyModelsState = useAgyModels({
         api: props.api,
         machineId: sessionMachineId,
@@ -2820,7 +2820,7 @@ function SessionChatInner(props: SessionChatProps) {
                             pending: inputTranslation.pending,
                             onToggle: handleToggleInputTranslation
                         } : undefined}
-                        modelFilter={modelFilters[native ? 'codex-native' : agentFlavor ?? 'claude']}
+                        modelFilter={modelFilter}
                         modelCatalog={agentFlavor === 'agy' ? {
                             onOpen: agyModelsState.refreshIfStale,
                             onRefresh: agyModelsState.refetch,

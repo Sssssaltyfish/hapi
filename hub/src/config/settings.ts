@@ -69,7 +69,7 @@ export interface Settings {
      */
     sessionSummaryInChat?: boolean
     /** Model picker visibility only; does not change provider catalogs or sessions. */
-    modelFilters?: Record<string, string[]>
+    modelFilters?: Record<string, string | string[]> // Older clients stored lists of wildcard patterns.
     /**
      * When true, Cursor CLI sessions auto-enqueue a one-shot bridge after a
      * transient model error. Default off. Survives hub/CLI restarts.

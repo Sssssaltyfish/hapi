@@ -1,6 +1,7 @@
 import { useTranslation } from '@/lib/use-translation'
 import type { OpencodeModelSummary } from '@/types/api'
 import { SelectControl } from '@/components/ui/select-control'
+import type { ModelFilterMatcher } from '@hapi/protocol/modelFilters'
 import { matchesModelFilter } from '@/lib/modelFilters'
 
 export type OpencodeModelSelectorProps = {
@@ -13,7 +14,7 @@ export type OpencodeModelSelectorProps = {
     selectedModel: string | null | undefined
     onModelChange: (modelId: string | null) => void
     onRetry?: () => void
-    modelFilter?: readonly string[]
+    modelFilter?: ModelFilterMatcher
 }
 
 export function OpencodeModelSelector(props: OpencodeModelSelectorProps) {

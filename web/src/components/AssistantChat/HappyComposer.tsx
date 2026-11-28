@@ -49,6 +49,7 @@ import { persistInactiveComposerAttachments, setComposerDraftSnapshot, updateCom
 import { useComposerEnterBehavior } from '@/hooks/useComposerEnterBehavior'
 import { FloatingOverlay } from '@/components/ChatInput/FloatingOverlay'
 import { ModelCatalogRefresh } from '@/components/ModelCatalogRefresh'
+import type { ModelFilterMatcher } from '@hapi/protocol/modelFilters'
 import { filterModelOptions, matchesModelFilter } from '@/lib/modelFilters'
 import { Autocomplete } from '@/components/ChatInput/Autocomplete'
 import { StatusBar, type StatusBarInputTranslation } from '@/components/AssistantChat/StatusBar'
@@ -344,7 +345,7 @@ export function HappyComposer(props: {
     /** Session machine, for the plan-quota readout in the status bar. */
     machineId?: string | null
     availableModelOptions?: Array<{ value: string | null; label: string; group?: string }>
-    modelFilter?: readonly string[]
+    modelFilter?: ModelFilterMatcher
     modelCatalog?: {
         onOpen: () => void
         onRefresh: () => void
@@ -1620,7 +1621,7 @@ export function HappyComposer(props: {
             if (agentFlavor === 'pi') return
             if (e.key === 'm' && (e.metaKey || e.ctrlKey) && onModelChange && supportsModelChange(agentFlavor)) {
                 e.preventDefault()
-                if (modelFilter?.length) {
+                if (modelFilter) {
                     const index = modelOptions.findIndex(option => option.value === model)
                     const next = modelOptions[(index + 1) % modelOptions.length]
                     if (next) onModelChange(next.value)

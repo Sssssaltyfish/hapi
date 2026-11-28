@@ -3,6 +3,7 @@ import { useTranslation } from '@/lib/use-translation'
 import type { AgyModelSummary } from '@/types/api'
 import { SelectControl } from '@/components/ui/select-control'
 import { ModelCatalogRefresh } from '@/components/ModelCatalogRefresh'
+import type { ModelFilterMatcher } from '@hapi/protocol/modelFilters'
 import { filterModelOptions } from '@/lib/modelFilters'
 
 export type AgyModelSelectorProps = {
@@ -20,7 +21,7 @@ export type AgyModelSelectorProps = {
     onModelChange: (modelId: string | null) => void
     onRetry?: () => void
     onOpen?: () => void
-    modelFilter?: readonly string[]
+    modelFilter?: ModelFilterMatcher
 }
 
 /** The catalog can change under an open form, so a model the user already picked

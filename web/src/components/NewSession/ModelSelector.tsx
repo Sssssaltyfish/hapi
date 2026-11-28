@@ -2,6 +2,7 @@ import type { AgentType } from './types'
 import { MODEL_OPTIONS } from './types'
 import { useTranslation } from '@/lib/use-translation'
 import { SelectControl } from '@/components/ui/select-control'
+import type { ModelFilterMatcher } from '@hapi/protocol/modelFilters'
 import { filterModelOptions } from '@/lib/modelFilters'
 
 export function ModelSelector(props: {
@@ -9,7 +10,7 @@ export function ModelSelector(props: {
     model: string
     label?: string
     options?: Array<{ value: string; label: string; group?: string }>
-    modelFilter?: readonly string[]
+    modelFilter?: ModelFilterMatcher
     isDisabled: boolean
     isLoading?: boolean
     error?: string | null
