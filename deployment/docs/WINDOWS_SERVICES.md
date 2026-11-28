@@ -63,6 +63,17 @@ Native 的切换会暂时断开 Desktop，执行入口必须独立于它。只�
 
 `check` 输出各组件当前能验证的结果；`info` 用于在本机定位安装、任务和日志；`watch` 适合在另一个窗口退出、重开 Desktop 时观察。按 Ctrl+C 退出监测。脚本或工单收集可用 `--json`。分享 `info` 前请留意其中的本机路径和服务名称。源码位于包内 `service-doctor/`。
 
+### WSL 中的服务反复同时掉线
+
+在目标发行版里运行 `systemctl show init.scope -p SubState -p Result -p OOMPolicy`，用 `journalctl -k -g 'Out of memory: Killed process'` 核对内核终止的进程。如果 `init.scope` 在某个工作负载耗尽内存后出现 `Result=oom-kill`、`SubState=stop-sigterm` 和 `OOMPolicy=stop`，systemd 正在连同该组的 WSL 中继一起停止。需要让中继继续运行的机器可以用 `sudo systemctl edit init.scope` 添加以下配置：
+
+```ini
+[Scope]
+OOMPolicy=continue
+```
+
+下次发行版启动后应看到 `SubState=running` 和 `OOMPolicy=continue`。另查 Windows runtime 的 `wsl-services.log`。若保活任务显示 Running 却反复记录 `WSL_E_DISTRO_NOT_FOUND`，先对照 `wsl.exe --list --quiet` 和私有配置中的发行版名，再确认实际有长期运行的 `wsl.exe ... --exec /bin/cat` 子进程。
+
 ## 可选 ARSO
 
 需要正常重启后自动恢复用户服务时，可以使用 Windows ARSO。它自动准备临时登录凭据，成功登录后删除，并由 Winlogon 锁定会话。未加入域的机器在用户正常重启或关机再开机后可适用，前提是此前没有注销；不能据此保证突然断电后的恢复。域或 Entra 管理设备的条件不同，本包 helper 会拒绝直接套用。详见 [Microsoft ARSO 文档](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-)。

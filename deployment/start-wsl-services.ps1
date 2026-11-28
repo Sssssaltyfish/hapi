@@ -11,8 +11,11 @@ try {
     if (!$instance) { return }
     try { $writer = Open-TaskLog (Join-Path $PSScriptRoot 'wsl-services.log') } catch { Write-Warning $_.Exception.Message }
     $settings = Get-WslServiceSettings (Read-ServiceSettings $PSScriptRoot)
-    $arguments = '--distribution {0} --user {1} --cd / --exec /bin/cat' -f
-        (ConvertTo-ServiceArgument $settings.distribution), (ConvertTo-ServiceArgument $settings.linuxUser)
+    # wsl.exe includes redundant quotes in the distro/user lookup on some versions.
+    $names = foreach ($name in @($settings.distribution, $settings.linuxUser)) {
+        if ($name -match '\s') { ConvertTo-ServiceArgument $name } else { $name }
+    }
+    $arguments = '--distribution {0} --user {1} --cd / --exec /bin/cat' -f $names[0], $names[1]
     $delay = 5
     while (Test-TaskLauncherRunning $launcher) {
         $attempt = [Diagnostics.Stopwatch]::StartNew()
