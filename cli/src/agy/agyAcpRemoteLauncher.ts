@@ -50,6 +50,7 @@ import { createAgyAcpBackend } from './utils/agyAcpBackend';
 import { resolveAgySkillPrompt } from './utils/agySkillPrompt';
 import { applyAgySessionTitleFallback, normalizeAgySessionTitle } from './agySessionTitle';
 import { readAgyConversationTitle } from './agyNativeTitle';
+import { AgySteerReceipts } from './agySteerReceipts';
 import {
     QUESTION_TOOL_NAME,
     agyQuestionContent,
@@ -232,6 +233,7 @@ type AgyTurn = {
     // agy echoes the prompt first, and that echo may contain a steer's text.
     promptEcho: { text: string; echo: string; done: boolean };
     unechoedSteers: Array<{ text: string; echo: string; accept: () => void }>;
+    steerReceipts?: AgySteerReceipts;
     // Steers agy answered without an echo; settled when the turn ends.
     answeredSteers: Array<{ accept: () => void; hold: () => void }>;
     abandonSteers: Array<() => void>;
@@ -1185,6 +1187,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 const preSyncStepIndex = this.lastTranscriptStepIndex;
                 this.syncTranscriptCursor();
                 turnStartStepIndex = this.lastTranscriptStepIndex;
+                turn.steerReceipts = new AgySteerReceipts(this.brainDir, acpSessionId, turnStartStepIndex, providerPrompt);
                 commandWindowAfterStepIndex = turnStartStepIndex;
                 const baseAfterStep = Math.min(
                     opts.replayAfterStepIndex ?? preSyncStepIndex,
@@ -1275,6 +1278,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.syncTranscriptCursor();
             }
             this.questionLabels.clear();
+            turn.steerReceipts?.refresh();
+            turn.steerReceipts?.close();
             // After a Stop or a lost agy process, agy may have dropped a steer
             // it had not echoed yet.
             const endedCleanly = !turn.aborted && !this.backendLost;
@@ -1484,10 +1489,14 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         let resolved = false;
         let steerCounted = false;
         let forgetEcho = () => {};
+        let stopReceipt: ((rejected?: boolean) => void) | undefined;
         const markIndeterminate = () => {
+            if (resolved) return;
+            turn.steerReceipts?.refresh();
             if (resolved) return;
             resolved = true;
             forgetEcho();
+            stopReceipt?.();
             if (session.queue.markReservationIndeterminate(taken)) {
                 session.client.emitSteerIndeterminate([localId]);
             }
@@ -1496,6 +1505,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (resolved) return;
             resolved = true;
             forgetEcho();
+            stopReceipt?.(true);
             if (steerCounted) {
                 steerCounted = false;
                 turn.steersTaken -= 1;
@@ -1526,6 +1536,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
 
         let steer: ReturnType<AcpSdkBackend['beginSoftSteerPrompt']>;
+        const beforeSteer = readLatestAgyTranscriptStepIndex(this.brainDir, acpSessionId);
         try {
             steer = backend.beginSoftSteerPrompt(
                 acpSessionId,
@@ -1565,19 +1576,27 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const accept = () => {
             if (resolved) return;
             resolved = true;
-            forgetEcho();
             session.queue.commitReservation(taken);
+            stopReceipt?.();
             this.messageBuffer.addMessage(taken.item.message, 'user');
             session.client.emitMessagesConsumed([localId], { steered: true });
         };
-        forgetEcho = () => {
-            turn.unechoedSteers = turn.unechoedSteers.filter((entry) => entry.accept !== accept);
+        const acceptEcho = () => {
+            // A transcript receipt may arrive first. Its subsequent ACP echo
+            // belongs to this request even if a second steer has the same text.
+            forgetEcho();
+            accept();
         };
-        turn.unechoedSteers.push({ text: normalizeEcho(taken.item.message), echo: '', accept });
+        forgetEcho = () => {
+            turn.unechoedSteers = turn.unechoedSteers.filter((entry) => entry.accept !== acceptEcho);
+        };
+        turn.unechoedSteers.push({ text: normalizeEcho(taken.item.message), echo: '', accept: acceptEcho });
         turn.abandonSteers.push(markIndeterminate);
+        stopReceipt = turn.steerReceipts?.track(taken.item.message, beforeSteer, accept);
 
         try {
             await steer.dispatched;
+            turn.steerReceipts?.refresh();
         } catch (error) {
             if (isAcpIndeterminateError(error)) {
                 markIndeterminate();

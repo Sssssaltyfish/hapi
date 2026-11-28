@@ -262,12 +262,13 @@ export function readLatestAgyTranscriptStepIndex(brainDir: string, sessionId: st
 export function readAgyTranscriptStepsAfter(
     brainDir: string,
     sessionId: string,
-    afterStepIndex: number
+    afterStepIndex: number,
+    include?: (step: AgyTranscriptStep) => boolean
 ): AgyTranscriptStep[] {
     const paths = agyTranscriptPaths(brainDir, sessionId);
     if (!paths) return [];
     const compactSteps = readCompleteJsonlSteps(paths.compactPath)
-        .filter((step) => step.step_index > afterStepIndex);
+        .filter((step) => step.step_index > afterStepIndex && (!include || include(step)));
     if (compactSteps.length === 0) return [];
 
     const needsFull = compactSteps.some(
