@@ -20,6 +20,7 @@ import { FileIcon } from '@/components/FileIcon'
 import { useTranslation } from '@/lib/use-translation'
 import { inlineMediaLabelKey, isInlineAudioMimeType, isInlineImageMimeType, isInlineVideoMimeType } from '@/lib/generatedInlineMedia'
 import { InlineMediaPlayer } from './InlineMediaPlayer'
+import { BrowserCompletion, getBrowserCompletionTitle } from './BrowserCompletion'
 import { mediaSourceCacheKey, useMediaSource } from '@/hooks/useMediaSource'
 
 function isToolCallBlock(value: unknown): value is ToolCallBlock {
@@ -216,9 +217,10 @@ function HappyNestedBlockList(props: {
                 }
 
                 if (block.kind === 'agent-text') {
+                    const browserTitle = getBrowserCompletionTitle(block.text)
                     return (
                         <div key={`agent:${block.id}`} className="px-1">
-                            <MarkdownRenderer content={block.text} />
+                            {browserTitle ? <BrowserCompletion title={browserTitle} /> : <MarkdownRenderer content={block.text} />}
                         </div>
                     )
                 }
