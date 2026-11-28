@@ -90,7 +90,8 @@ export const HubSettingsResponseSchema = z.object({
     /** Translate user prompts to English in sessions without an explicit per-session choice. */
     translateInputByDefault: z.boolean(),
     peerSpawnDefaults: ResolvedPeerSpawnDefaultsSchema,
-    modelFilters: z.record(z.string(), z.array(z.string())).optional()
+    modelFilters: z.record(z.string(), z.array(z.string())).optional(),
+    modelFilterRegexes: z.record(z.string(), z.string()).optional()
 })
 
 export type HubSettingsResponse = z.infer<typeof HubSettingsResponseSchema>
@@ -102,6 +103,7 @@ export const UpdateHubSettingsRequestSchema = z
         autoBridgeTransientModelErrors: z.boolean().optional(),
         translateInputByDefault: z.boolean().optional(),
         modelFilters: z.record(z.string(), z.array(z.string())).optional(),
+        modelFilterRegexes: z.partialRecord(AgentFlavorSchema.or(z.literal('codex-native')), z.string()).optional(),
         peerSpawnDefaults: PeerSpawnDefaultsSchema.optional()
     })
     .refine(
@@ -111,6 +113,7 @@ export const UpdateHubSettingsRequestSchema = z
             || data.autoBridgeTransientModelErrors !== undefined
             || data.translateInputByDefault !== undefined
             || data.modelFilters !== undefined
+            || data.modelFilterRegexes !== undefined
             || data.peerSpawnDefaults !== undefined,
         { message: 'At least one hub setting field is required' }
     )

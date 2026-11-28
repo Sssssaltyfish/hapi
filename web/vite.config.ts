@@ -79,6 +79,7 @@ function getVendorChunkName(id: string): string | undefined {
     if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(id)) return 'vendor-react'
     if (id.includes('/node_modules/katex/')) return 'vendor-math'
     if (id.includes('/node_modules/zod/')) return 'vendor-schema'
+    if (id.includes('/node_modules/re2js/')) return 'vendor-re2'
     if (id.includes('/node_modules/@tanstack/')) return 'vendor-router'
     if (/\/node_modules\/(?:@shikijs\/|shiki\/|oniguruma-to-es\/|regex(?:-[^/]+)?\/)/.test(id)) {
         return 'vendor-syntax'

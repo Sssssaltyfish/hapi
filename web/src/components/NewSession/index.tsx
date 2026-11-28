@@ -104,6 +104,7 @@ import { NativeCodexTarget, useNativeCreationTarget } from './NativeCodexTarget'
 import { NativeWorkspaceSection, useNativeWorkspace } from './NativeWorkspaceSection'
 import { NativeImportTree } from '@/codex-native/NativeImportTree'
 import { creationChoiceFlavor, type CreationTarget } from './creationChoices'
+import { useCompiledModelFilter } from '@/hooks/queries/useModelFilters'
 
 
 
@@ -174,7 +175,7 @@ export function NewSession(props: NewSessionProps) {
         return props.initialMachineId ? creationChoiceFlavor(preferred) : preferred
     })
     const agent = creationChoiceFlavor(creationChoice)
-    const modelFilter = hubSettingsQuery.data?.modelFilters?.[creationChoice]
+    const modelFilter = useCompiledModelFilter(hubSettingsQuery.data?.modelFilterRegexes?.[creationChoice])
     const isNative = creationChoice === 'codex-native'
     const nativeTarget = useNativeCreationTarget(props.api, isNative, props.initialNativeEndpointId)
     const nativeWorkspace = useNativeWorkspace(props.api, nativeTarget.endpointId, isNative,

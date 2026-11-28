@@ -28,6 +28,7 @@
         "./codexGoalControl": "./src/codexGoalControl.ts",
         "./nativeSettings.server": "./src/nativeSettings.server.ts",
         "./modes": "./src/modes.ts",
+        "./modelFilters": "./src/modelFilters.ts",
         "./peerSpawnDefaults": "./src/peerSpawnDefaults.ts",
         "./rpcMethods": "./src/rpcMethods.ts",
         "./runnerCapabilities": "./src/runnerCapabilities.ts",
@@ -56,6 +57,7 @@
         "mdast-util-to-string": "^4.0.0",
         "micromark-extension-gfm": "^3.0.0",
         "proper-lockfile": "^4.1.2",
+        "re2js": "2.10.0",
         "zod": "^4.2.1"
     },
     "devDependencies": {
