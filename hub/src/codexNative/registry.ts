@@ -3,6 +3,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isCodexDesktopOwned, toSessionSummary, type Session, type SessionSummary } from '@hapi/protocol'
 import { NativeService, nativeConfig, type NativeConfig } from './service'
 import { companionRequests } from './companionRequests'
+import { nativeImportMembersPage, type NativeImportGroup } from './importDirectory'
+import type { NativeProjectPageOptions } from './projects'
 import { record, text, type NativeRecord } from './transport'
 import { NativeMachineSettings, nativeDisplayAddress, nativeMachineError, type NewNativeEndpoint } from './machineSettings'
 import { isNativeBackgroundThread, NATIVE_ORDINARY_SOURCE_KINDS, type NativeVisibilityAction, type NativeVisibilityResponse } from '@hapi/protocol/codexNativeVisibility'
@@ -367,12 +369,25 @@ export class NativeRegistry {
         const error = this.migrationErrors.get(JSON.stringify([endpoint.config.namespace, endpoint.config.id]))
         return visibleThreadIds(state).map(id => toSessionSummary(nativeSession(endpoint.config, state.threads[id], !error, error)))
     }
-    async cachedDirectorySessions(namespace: string, endpointId: string): Promise<SessionSummary[]> {
+    async importMembers(namespace: string, endpointId: string, group: NativeImportGroup | undefined, options: NativeProjectPageOptions) {
         const endpoint = this.get(namespace, endpointId)
         if (!endpoint) throw new Error('Native endpoint unavailable')
         const state = await this.visibility.read(namespace, endpointId)
-        return Object.values(state.threads).filter(thread => !isNativeBackgroundThread(thread))
-            .map(thread => toSessionSummary(nativeSession(endpoint.config, thread)))
+        const page = await nativeImportMembersPage(endpoint.service, group, options, state.threads, Boolean(endpoint.config.desktopStatePath))
+        const visible = new Set(visibleThreadIds(state))
+        return { ...page, data: page.data.filter(thread => !visible.has(String(thread.id))) }
+    }
+    async importDesktopProjects(namespace: string, endpointId: string) {
+        const endpoint = this.get(namespace, endpointId)!
+        const live = endpoint.config.desktopStatePath ? await endpoint.service.desktopWorkspaceLookup()?.unmappedProjects() : undefined
+        if (live) return live.map(project => ({ ...project, desktopProjectId: project.id, roots: (project.rootPaths ?? [project.path]).map(path => ({ path })) }))
+        const state = await this.visibility.read(namespace, endpointId)
+        const projects = new Map<string, { id: string; desktopProjectId: string; name: string; roots: { path: string }[] }>()
+        for (const thread of Object.values(state.threads)) {
+            const id = directoryGroupId(thread), project = record(thread.desktopProject)
+            if (id && !directoryProjectId(thread)) projects.set(id, { id, desktopProjectId: id, name: text(project.name) ?? id, roots: text(project.path) ? [{ path: String(project.path) }] : [] })
+        }
+        return [...projects.values()]
     }
     subscribeVisibility(namespace: string, endpointId: string, listener: () => void): () => void {
         const key = JSON.stringify([namespace, endpointId])
@@ -561,7 +576,15 @@ export class NativeRegistry {
                 catch { return }
             }
         }
-        await this.observeThread(namespace, endpointId, observed, false)
+        if (event.method === 'thread/started' && !text(observed.projectId) && !isNativeBackgroundThread(observed)) {
+            const endpoint = this.get(namespace, endpointId)!
+            if (endpoint.config.desktopStatePath) {
+                const state = await this.visibility.read(namespace, endpointId)
+                if (state.projects.length && !state.threads[id]?.desktopProjectCleared)
+                    [observed] = await endpoint.service.withDesktopWorkspaces([observed])
+            }
+        }
+        await this.observeThread(namespace, endpointId, observed, event.method === 'thread/started')
         if (event.method === 'thread/project/updated' && text(params.projectId)) {
             const state = await this.visibility.read(namespace, endpointId)
             const endpoint = this.get(namespace, endpointId)
@@ -648,8 +671,10 @@ export class NativeRegistry {
         if (!select && !project) throw new Error('Select the native project before discovering its members')
         if (!select && project?.complete) return this.visibilitySnapshot(namespace, endpointId)
         const cursor = select ? undefined : project?.nextCursor ?? undefined
-        const page = record(await endpoint.service.call('thread/list', { projectId, limit: 100, archived: false,
-            ...(cursor ? { cursor } : {}), sourceKinds: NATIVE_ORDINARY_SOURCE_KINDS, useStateDbOnly: true, sortKey: 'updated_at' }))
+        const page = endpoint.config.desktopStatePath
+            ? await nativeImportMembersPage(endpoint.service, { projectId }, { cursor, limit: 100 }, previous.threads, true)
+            : record(await endpoint.service.call('thread/list', { projectId, limit: 100, archived: false,
+                ...(cursor ? { cursor } : {}), sourceKinds: NATIVE_ORDINARY_SOURCE_KINDS, useStateDbOnly: true, sortKey: 'updated_at' }))
         const nextCursor = text(page.nextCursor) ?? null
         if (nextCursor && (nextCursor === cursor || project?.visitedCursors?.includes(nextCursor))) throw new Error('Native project member cursor did not advance')
         const threads = (Array.isArray(page.data) ? page.data : []).map(record).filter(thread => text(thread.id) && !isNativeBackgroundThread(thread))
@@ -672,8 +697,8 @@ export class NativeRegistry {
                 const id = String(thread.id)
                 if ((state.threadVersions[id] ?? 0) !== (previous.threadVersions[id] ?? 0)) {
                     // A newer move/archive/rename observed during this read wins.
-                    if (state.threads[id]?.projectId !== projectId) continue
-                } else state.threads[id] = { ...state.threads[id], ...directorySnapshot(thread), projectId }
+                    if (!state.threads[id] || directoryProjectId(state.threads[id]) !== projectId) continue
+                } else state.threads[id] = { ...state.threads[id], ...directorySnapshot(thread) }
                 if (!current.members.includes(id)) current.members.push(id)
                 if (!(current.scanMembers ??= []).includes(id)) current.scanMembers.push(id)
             }

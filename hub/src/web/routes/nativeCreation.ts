@@ -7,7 +7,7 @@ import { assignDaemonProject, daemonProject, daemonProjectsPage, daemonProjectTh
 import { record, text } from '../../codexNative/transport'
 import { nativeCatalogEventResponse } from './nativeCatalogEvents'
 import { reconcileNativeDirectory } from '../../codexNative/directoryCatchup'
-import { nativeImportProjectsPage, nativeImportMembersPage, NativeImportCursorError } from '../../codexNative/importDirectory'
+import { nativeImportProjectsPage, NativeImportCursorError } from '../../codexNative/importDirectory'
 import type { NativeProjectPageOptions } from '../../codexNative/projects'
 
 const absolutePath = z.string().min(1).max(4096).refine(path => !path.includes('\0') && (path.startsWith('/') || path.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(path)))
@@ -44,17 +44,18 @@ export function createNativeCreationRoutes(registry: NativeRegistry): Hono<WebAp
             return page
         }
         try { return c.json(parsed.data.includeDesktop
-            ? await nativeImportProjectsPage(await registry.cachedDirectorySessions(c.get('namespace'), endpoint.config.id), parsed.data, read)
+            ? await nativeImportProjectsPage(await registry.importDesktopProjects(c.get('namespace'), endpoint.config.id), parsed.data, read)
             : await read(parsed.data)) }
         catch (error) { if (error instanceof NativeImportCursorError) return c.json({ error: error.message }, 400); throw error }
     })
-    app.get('/codex-native/endpoints/:endpointId/desktop-projects/:projectId/threads', async c => {
-        const parsed = importPageOptions.safeParse(c.req.query()), id = c.req.param('projectId')
-        if (!parsed.success || !projectId.safeParse(id).success) return c.json({ error: 'Invalid native workspace members page' }, 400)
-        const sessions = await registry.cachedDirectorySessions(c.get('namespace'), c.req.param('endpointId'))
-        try { return c.json(await nativeImportMembersPage(sessions, null, id, parsed.data)) }
-        catch (error) { if (error instanceof NativeImportCursorError) return c.json({ error: error.message }, 400); throw error }
-    })
+    for (const path of ['/codex-native/endpoints/:endpointId/import/threads', '/codex-native/endpoints/:endpointId/desktop-projects/:projectId/threads'] as const) {
+        app.get(path, async c => {
+            const parsed = importPageOptions.safeParse(c.req.query()), id = c.req.param('projectId')
+            if (!parsed.success || (id !== undefined && !projectId.safeParse(id).success)) return c.json({ error: 'Invalid native import page' }, 400)
+            try { return c.json(await registry.importMembers(c.get('namespace'), c.req.param('endpointId'), id ? { projectId: null, desktopProjectId: id } : undefined, parsed.data)) }
+            catch (error) { if (error instanceof NativeImportCursorError) return c.json({ error: error.message }, 400); throw error }
+        })
+    }
     for (const path of ['/codex-native/endpoints/:endpointId/projects/:projectId/threads', '/codex-native/endpoints/:endpointId/projectless/threads']) {
         app.get(path, async c => {
             const parsed = importPageOptions.safeParse(c.req.query())
@@ -68,7 +69,7 @@ export function createNativeCreationRoutes(registry: NativeRegistry): Hono<WebAp
                 return page
             }
             try { return c.json(parsed.data.includeDesktop
-                ? await nativeImportMembersPage(await registry.cachedDirectorySessions(c.get('namespace'), endpoint.config.id), id ?? null, undefined, parsed.data, read)
+                ? await registry.importMembers(c.get('namespace'), endpoint.config.id, { projectId: id ?? null }, parsed.data)
                 : await read(parsed.data)) }
             catch (error) { if (error instanceof NativeImportCursorError) return c.json({ error: error.message }, 400); throw error }
         })

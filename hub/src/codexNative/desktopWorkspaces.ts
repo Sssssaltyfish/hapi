@@ -37,6 +37,15 @@ export class DesktopWorkspaceLookup {
         return reading
     }
 
+    async unmappedProjects(): Promise<DesktopProject[] | undefined> {
+        const deadline = Date.now() + 5000
+        const desktop = await this.dependencies.desktop(deadline)
+        if (!desktop.state) return undefined
+        const { projects } = await this.projects(deadline)
+        const mapped = desktopNativeProjects(desktop.state, this.dependencies.hostId, desktop.projects, projects)
+        return desktop.projects.filter(project => !mapped.has(project.id))
+    }
+
     async enrich(threads: NativeRecord[]): Promise<NativeRecord[]> {
         if (!threads.length) return threads
         const deadline = Date.now() + 5000, generation = this.generation

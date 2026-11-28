@@ -420,15 +420,18 @@ export class NativeService {
     }
     invalidateDesktopWorkspaces(): void { this.desktopWorkspaces?.invalidate() }
 
-    async withDesktopWorkspaces(threads: NativeRecord[]): Promise<NativeRecord[]> {
-        if (!this.config.desktopStatePath || !this.config.desktopHostId || !threads.length) return threads
-        this.desktopWorkspaces ??= new DesktopWorkspaceLookup({
+    desktopWorkspaceLookup(): DesktopWorkspaceLookup | undefined {
+        if (!this.config.desktopStatePath || !this.config.desktopHostId) return undefined
+        return this.desktopWorkspaces ??= new DesktopWorkspaceLookup({
             hostId: this.config.desktopHostId,
             desktop: deadline => this.desktop(deadline),
             projects: deadline => listDaemonProjects(this, deadline),
             select: (values, desktop, deadline, keys) => this.selectDesktopProjects(values, desktop, deadline, keys),
         })
-        return this.desktopWorkspaces.enrich(threads)
+    }
+
+    async withDesktopWorkspaces(threads: NativeRecord[]): Promise<NativeRecord[]> {
+        return this.desktopWorkspaceLookup()?.enrich(threads) ?? threads
     }
 
     /** Shared by catalog migration and page/known-thread display enrichment. */

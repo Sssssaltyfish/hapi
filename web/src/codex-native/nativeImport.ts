@@ -12,14 +12,25 @@ export function nativeImportTitle(thread: NativeRecord): string {
 
 /** Pagination is performed only after the explicit Import action, and stops between requests. */
 export async function importNativeSelection(api: ApiClient, selections: NativeImportSelection[], stopped: () => boolean, progress: (count: number) => void) {
-    const known = new Map<string, number>()
+    const endpoints = new Map<string, { visible: Set<string>; hidden: Set<string>; added: Set<string> }>()
     const update = (endpointId: string, result: Awaited<ReturnType<ApiClient['updateCodexNativeVisibility']>>) => {
-        known.set(endpointId, result.visibility.threadIds.length)
-        progress([...known.values()].reduce((sum, count) => sum + count, 0))
+        const state = endpoints.get(endpointId)!
+        for (const id of result.visibility.threadIds) if (!state.visible.has(id)) state.added.add(id)
+        state.visible = new Set(result.visibility.threadIds)
+        state.hidden = new Set(result.visibility.hiddenThreadIds)
+        progress([...endpoints.values()].reduce((sum, entry) => sum + entry.added.size, 0))
     }
     for (const selection of selections) {
         if (stopped()) break
+        let state = endpoints.get(selection.endpointId)
+        if (!state) {
+            const visibility = await api.getCodexNativeVisibility(selection.endpointId)
+            state = { visible: new Set(visibility.threadIds), hidden: new Set(visibility.hiddenThreadIds), added: new Set() }
+            endpoints.set(selection.endpointId, state)
+        }
+        if (stopped()) break
         if (selection.kind === 'thread') {
+            if (state.visible.has(selection.id)) continue
             update(selection.endpointId, await api.updateCodexNativeVisibility(selection.endpointId, { action: 'track-thread', threadId: selection.id }))
         } else if (selection.kind === 'project') {
             let result = await api.updateCodexNativeVisibility(selection.endpointId, { action: 'track-project', projectId: selection.id })
@@ -37,9 +48,6 @@ export async function importNativeSelection(api: ApiClient, selections: NativeIm
         } else {
             let cursor: string | undefined
             const cursors = new Set<string>(), threads = new Set<string>()
-            const hidden = selection.kind === 'desktop-project'
-                ? new Set((await api.getCodexNativeVisibility(selection.endpointId)).hiddenThreadIds)
-                : new Set<string>()
             do {
                 if (stopped()) break
                 const page = selection.kind === 'background'
@@ -47,7 +55,7 @@ export async function importNativeSelection(api: ApiClient, selections: NativeIm
                     : await api.listCodexNativeProjectThreads(selection.endpointId, null, cursor, undefined, selection.kind === 'desktop-project' ? selection.id : undefined)
                 for (const thread of page.data) {
                     if (stopped()) break
-                    if (typeof thread.id !== 'string' || threads.has(thread.id) || hidden.has(thread.id)) continue
+                    if (typeof thread.id !== 'string' || threads.has(thread.id) || state.visible.has(thread.id) || state.hidden.has(thread.id)) continue
                     threads.add(thread.id)
                     update(selection.endpointId, await api.updateCodexNativeVisibility(selection.endpointId, { action: 'track-thread', threadId: thread.id }))
                 }
