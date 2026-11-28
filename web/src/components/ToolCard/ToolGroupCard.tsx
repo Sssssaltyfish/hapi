@@ -5,6 +5,9 @@ import { getCodexCommandActions, type CodexCommandAction } from '@/chat/codexCom
 import type { SessionMetadataSummary } from '@/types/api'
 import { useHappyChatContext, useToolGroupExpansionState } from '@/components/AssistantChat/context'
 import { EventMessage } from '@/components/AssistantChat/messages/EventMessage'
+import { getBrowserCompletionTitle } from '@/chat/browserCompletion'
+import { BrowserCompletion } from '@/components/AssistantChat/messages/BrowserCompletion'
+import { useResponseAnnotationSession } from '@/components/AssistantChat/ResponseAnnotationSession'
 import { NativeReasoning, NativeReasoningPreview } from '@/components/AssistantChat/messages/NativeReasoning'
 import { CompactCodexAgentToolRow, getToolTimingDetails, ToolDetailDialogContent, ToolStatusIcon, ToolTimingSummary, toolStatusColorClass } from '@/components/ToolCard/ToolCard'
 import { getToolPresentation } from '@/components/ToolCard/knownTools'
@@ -201,6 +204,7 @@ export function ToolGroupCard(props: {
     const minimal = ctx.terminalToolDisplayMode === 'minimal'
     const panelId = useId()
     const expansion = useToolGroupExpansionState()
+    const annotationSession = useResponseAnnotationSession()
     const [, setExpansionRevision] = useState(0)
     const entries = getToolGroupEntries(props.block)
     const memberIds = entries.map(entry => entry.id)
@@ -230,6 +234,7 @@ export function ToolGroupCard(props: {
 
     const toolCount = props.block.tools.length
     const activityCount = entries.filter(entry => entry.kind === 'agent-event').length
+    const browserCount = entries.filter(entry => entry.kind === 'agent-text').length
     const latestReasoning = entries.findLast(entry => entry.kind === 'agent-reasoning')
     const reasoningActive = latestReasoning !== undefined && (isNativeCodexReasoning(latestReasoning)
         ? isActiveNativeCodexReasoning(latestReasoning)
@@ -237,7 +242,7 @@ export function ToolGroupCard(props: {
     const running = runningTool || reasoningActive
     const reasoningPreview = reasoningActive ? latestReasoning.text : undefined
     const primaryTitle = toolCount > 0 ? formatGroupedHeaderTitle(props.block, t)
-        : t(latestReasoning ? 'toolGroup.workProcess' : 'toolGroup.agentActivity')
+        : t(latestReasoning || browserCount ? 'toolGroup.workProcess' : 'toolGroup.agentActivity')
     const minimalState = props.block.summary.errorCount > 0 ? 'error'
         : props.block.summary.pendingCount > 0 ? 'pending'
             : running ? 'running' : 'completed'
@@ -253,6 +258,7 @@ export function ToolGroupCard(props: {
     const headerSummaryParts = [
         ...(!minimal && exploration ? [] : toolSummaryParts),
         ...(activityCountLabel ? [activityCountLabel] : []),
+        ...(browserCount ? [t('toolGroup.browserUpdates', { n: browserCount })] : []),
     ]
     const fileCount = props.block.summary.fileTargets.length
     const headerSummary = headerSummaryParts.join(' · ')
@@ -338,6 +344,22 @@ export function ToolGroupCard(props: {
                     <CardContent className="px-3 pb-3 pt-1">
                         <div className="flex flex-col gap-2">
                             {entries.map((entry) => {
+                                if (entry.kind === 'agent-text') {
+                                    const anchor = getToolGroupEntryAnchor(entry)
+                                    const source = annotationSession?.resolver.sourceForPart(anchor)
+                                    return (
+                                        <div
+                                            key={entry.id}
+                                            data-hapi-scroll-anchor={anchor}
+                                            data-hapi-source-part-message-ids={entry.sourceMessageIds?.join(' ')}
+                                            data-hapi-response-item-id={source?.messageId}
+                                            data-hapi-response-part-id={source?.partId}
+                                            data-hapi-response-turn-id={source?.turnId}
+                                        >
+                                            <BrowserCompletion title={getBrowserCompletionTitle(entry.text) ?? entry.text} />
+                                        </div>
+                                    )
+                                }
                                 if (entry.kind === 'agent-reasoning') {
                                     return <NativeReasoning key={entry.id} block={entry} active={entry === latestReasoning && reasoningActive} className="px-1" />
                                 }

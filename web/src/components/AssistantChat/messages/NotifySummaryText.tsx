@@ -9,7 +9,8 @@ import { useSessionSummaryInChat } from '@/hooks/useSessionSummaryInChat'
 import { useTranslation } from '@/lib/use-translation'
 import { parseScheduledMessage } from '@/lib/scheduledMessage'
 import { ScheduledMessageCard } from './ScheduledMessageCard'
-import { BrowserCompletion, getBrowserCompletionTitle } from './BrowserCompletion'
+import { getBrowserCompletionTitle } from '@/chat/browserCompletion'
+import { BrowserCompletion } from './BrowserCompletion'
 
 type SummaryStatusPresentation = {
     labelKey: string
@@ -159,7 +160,7 @@ export const NotifySummaryText: TextMessagePartComponent = (props) => {
 
     previousTextRef.current = text
     const browserTitle = getBrowserCompletionTitle(text)
-    if (browserTitle) return withSearchSourceMarker(searchSource, <BrowserCompletion title={browserTitle} />)
+    if (browserTitle) return withSearchSourceMarker(searchSource, <BrowserCompletion title={browserTitle} className="-mx-1" />)
     const scheduled = parseScheduledMessage(text)
     if (scheduled) return <ScheduledMessageCard message={scheduled} />
 

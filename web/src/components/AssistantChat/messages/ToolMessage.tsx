@@ -2,7 +2,7 @@ import { useCallback, useState, type CSSProperties } from 'react'
 import type { ToolCallMessagePartProps } from '@assistant-ui/react'
 import type { AgentReasoningBlock, ChatBlock } from '@/chat/types'
 import type { GeneratedImageBlock, ToolCallBlock } from '@/chat/types'
-import type { ToolGroupBlock } from '@/chat/toolGroups'
+import { isToolGroupBlock } from '@/chat/toolGroups'
 import { isObject, safeStringify } from '@hapi/protocol'
 import { isSubagentToolName } from '@/chat/subagentTool'
 import { ToolGroupCard } from '@/components/ToolCard/ToolGroupCard'
@@ -20,7 +20,8 @@ import { FileIcon } from '@/components/FileIcon'
 import { useTranslation } from '@/lib/use-translation'
 import { inlineMediaLabelKey, isInlineAudioMimeType, isInlineImageMimeType, isInlineVideoMimeType } from '@/lib/generatedInlineMedia'
 import { InlineMediaPlayer } from './InlineMediaPlayer'
-import { BrowserCompletion, getBrowserCompletionTitle } from './BrowserCompletion'
+import { getBrowserCompletionTitle } from '@/chat/browserCompletion'
+import { BrowserCompletion } from './BrowserCompletion'
 import { mediaSourceCacheKey, useMediaSource } from '@/hooks/useMediaSource'
 
 function isToolCallBlock(value: unknown): value is ToolCallBlock {
@@ -35,14 +36,6 @@ function isToolCallBlock(value: unknown): value is ToolCallBlock {
     if (!('input' in value.tool)) return false
     if (value.tool.description !== null && typeof value.tool.description !== 'string') return false
     if (value.tool.state !== 'pending' && value.tool.state !== 'running' && value.tool.state !== 'completed' && value.tool.state !== 'error') return false
-    return true
-}
-
-function isToolGroupBlock(value: unknown): value is ToolGroupBlock {
-    if (!isObject(value)) return false
-    if (value.kind !== 'tool-group') return false
-    if (typeof value.id !== 'string') return false
-    if (!Array.isArray(value.tools)) return false
     return true
 }
 
@@ -219,7 +212,7 @@ function HappyNestedBlockList(props: {
                 if (block.kind === 'agent-text') {
                     const browserTitle = getBrowserCompletionTitle(block.text)
                     return (
-                        <div key={`agent:${block.id}`} className="px-1">
+                        <div key={`agent:${block.id}`} className={browserTitle ? 'py-1' : 'px-1'}>
                             {browserTitle ? <BrowserCompletion title={browserTitle} /> : <MarkdownRenderer content={block.text} />}
                         </div>
                     )

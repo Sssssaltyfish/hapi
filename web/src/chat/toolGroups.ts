@@ -1,4 +1,6 @@
-import { isAgentActivityEvent, type AgentEventBlock, type AgentReasoningBlock, type ChatBlock, type RoundSummary, type ToolCallBlock } from '@/chat/types'
+import { isObject } from '@hapi/protocol'
+import { isAgentActivityEvent, type AgentEventBlock, type AgentReasoningBlock, type AgentTextBlock, type ChatBlock, type RoundSummary, type ToolCallBlock } from '@/chat/types'
+import { getBrowserCompletionTitle } from '@/chat/browserCompletion'
 import { getCodexCommandActions, isCodexExplorationTool } from '@/chat/codexCommandPresentation'
 import { isSubagentToolName } from '@/chat/subagentTool'
 import { isAskUserQuestionToolName } from '@/components/ToolCard/askUserQuestion'
@@ -21,7 +23,7 @@ export type ToolGroupSummary = {
     pendingCount: number
 }
 
-type ToolGroupStep = AgentEventBlock | AgentReasoningBlock
+type ToolGroupStep = AgentEventBlock | AgentReasoningBlock | AgentTextBlock
 export type ToolGroupEntry = ToolCallBlock | ToolGroupStep
 
 export type ToolGroupBlock = {
@@ -366,6 +368,7 @@ function getGroupingEntry(block: ChatBlock, groupingMode: ToolGroupingMode, grou
         return block
     }
     if (block.kind === 'agent-reasoning' && groupReasoning) return block
+    if (block.kind === 'agent-text' && getBrowserCompletionTitle(block.text)) return block
     if (block.kind === 'agent-event' && isAgentActivityEvent(block.event)
         && blockMetadata(block)?.nativeCodexRecord === true) return block
     return null
@@ -416,8 +419,8 @@ function createToolGroupId(
         : `tool-group:${groupingFamily}:${boundaryId}`
 }
 
-export function isToolGroupBlock(block: VisibleChatBlock | ChatBlock): block is ToolGroupBlock {
-    return block.kind === 'tool-group'
+export function isToolGroupBlock(block: unknown): block is ToolGroupBlock {
+    return isObject(block) && block.kind === 'tool-group' && typeof block.id === 'string' && Array.isArray(block.tools)
 }
 
 export function buildVisibleChatBlocks(
