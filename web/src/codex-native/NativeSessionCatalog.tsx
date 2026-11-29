@@ -18,6 +18,32 @@ export function NativeSessionCatalog({ api }: { api: ApiClient; onSelect?: (id: 
         const retries = new Set<ReturnType<typeof setTimeout>>()
         const refreshes = new Map<string, ReturnType<typeof setTimeout>>()
         const attempts = new Map<string, number>()
+        const latestImportActivity = new Map<string, string>()
+        const refreshImportOnActivity = (endpointId: string, threadId: string) => {
+            const filters = { queryKey: nativeCatalogKey(api, endpointId, 'members'), type: 'active' as const }
+            const cache = client.getQueryCache()
+            const key = `${endpointId}:active-import`
+            if (!cache.findAll(filters).length) return
+            latestImportActivity.set(endpointId, threadId)
+            if (refreshes.has(key)) return
+            // A Desktop draft can emit thread/started before it has a durable directory entry.
+            refreshes.set(key, setTimeout(async () => {
+                await client.invalidateQueries(filters, { cancelRefetch: false })
+                if (controller.signal.aborted) return
+                const open = cache.findAll(filters)
+                const found = open.some(query => {
+                    const result = query.state.data as { pages: Array<{ data: Array<{ id: string }> }> } | undefined
+                    return result?.pages.some(page => page.data.some(thread => thread.id === latestImportActivity.get(endpointId)))
+                })
+                if (open.length && !found) {
+                    // The active notification can also precede the first input's index write.
+                    refreshes.set(key, setTimeout(() => {
+                        refreshes.delete(key)
+                        if (!controller.signal.aborted) void client.invalidateQueries(filters)
+                    }, 1000))
+                } else refreshes.delete(key)
+            }, 100))
+        }
         const changed = (endpointId: string, event: NativeEvent) => {
             if (controller.signal.aborted) return
             const { method } = event, params = event.params ?? {}
@@ -43,6 +69,9 @@ export function NativeSessionCatalog({ api }: { api: ApiClient; onSelect?: (id: 
             const threadId = typeof params.threadId === 'string' ? params.threadId : typeof thread?.id === 'string' ? thread.id : undefined
             const sessions = client.getQueryData<SessionsResponse>(queryKeys.sessions)?.sessions ?? []
             const known = threadId && sessions.some(session => session.metadata?.nativeCodex?.endpointId === endpointId && session.metadata.nativeCodex.threadId === threadId)
+            if (!known && threadId && method === 'thread/status/changed' && (params.status as { type?: string } | undefined)?.type === 'active') {
+                refreshImportOnActivity(endpointId, threadId)
+            }
             const visibility = client.getQueryData<NativeVisibilityState>(nativeCatalogKey(api, endpointId, 'visibility'))
             const projectId = params.projectId ?? thread?.projectId
             const selectedProject = typeof projectId === 'string' && visibility?.projects.some(project => project.id === projectId)

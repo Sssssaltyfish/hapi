@@ -1,5 +1,5 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import type { NativeEvent } from './types'
@@ -8,7 +8,7 @@ import { queryKeys } from '@/lib/query-keys'
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks() })
 
-it('ignores heartbeats and unknown status changes, and scopes catalog refreshes to their endpoint', async () => {
+it('scopes catalog events and refreshes an open importer when a new thread starts its first turn', async () => {
     let receive: (event: NativeEvent) => void = () => {}
     const api = {
         getConversationCacheScope: () => ({ key: 'user' }),
@@ -38,5 +38,16 @@ it('ignores heartbeats and unknown status changes, and scopes catalog refreshes 
     act(() => receive({ method: 'project/changed', params: { projectId: 'project' } }))
     await act(async () => { await vi.advanceTimersByTimeAsync(200) })
     expect(invalidate.mock.calls.some(([filters]) => filters?.queryKey?.[0] === 'codex-native-catalog' && filters.queryKey[2] === 'one')).toBe(true)
+    const key = ['codex-native-catalog', 'user', 'one', 'members', 'recent']
+    const empty = { pages: [{ data: [] }] }
+    const indexed = { pages: [{ data: [{ id: 'draft' }] }] }
+    client.setQueryData(key, empty)
+    const read = vi.fn().mockResolvedValueOnce(empty).mockResolvedValue(indexed)
+    const stop = new QueryObserver(client, { queryKey: key, queryFn: read, staleTime: Infinity }).subscribe(() => {})
+    act(() => receive({ method: 'thread/status/changed', params: { threadId: 'draft', status: { type: 'active' } } }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200) })
+    expect(client.getQueryData(key)).toEqual(indexed)
+    expect(read).toHaveBeenCalledTimes(2)
+    stop()
     client.clear()
 })
