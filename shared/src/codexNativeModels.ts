@@ -5,6 +5,13 @@ function record(value: unknown): Record<string, unknown> {
     return isObject(value) && !Array.isArray(value) ? value : {}
 }
 
+/** Codex uses priority for Fast, null for explicit Standard and omission for the daemon default. */
+export function toAppServerServiceTier(value: string | null | undefined): 'priority' | null | undefined {
+    if (value === 'fast') return 'priority'
+    if (value === 'standard') return null
+    return undefined
+}
+
 /** Project the daemon model/list response into the catalog used by HAPI clients. */
 export function nativeModelSummaries(values: readonly unknown[]): CodexModelSummary[] {
     const text = (value: unknown) =>

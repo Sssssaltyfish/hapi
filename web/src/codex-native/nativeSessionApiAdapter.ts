@@ -4,6 +4,7 @@ import type { CodexApprovalPolicy, CodexApprovalsReviewer } from '@hapi/protocol
 import { resolveCodexModel } from '@/lib/codexModelCapabilities'
 import { randomId } from '@/lib/randomId'
 import { nativeModelSummaries } from './nativeModels'
+import { toAppServerServiceTier } from '@hapi/protocol/codexNativeModels'
 import { nativeAsyncReplyTurn, record } from './presentation'
 import { isNativeAsyncQuestionRequest } from '@/lib/nativeQuestionReply'
 import type { useNativeThread } from './useNativeThread'
@@ -22,6 +23,7 @@ type SupportedOperation =
     | 'abortSession'
     | 'setModel'
     | 'setModelReasoningEffort'
+    | 'setServiceTier'
     | 'approvePermission'
     | 'denyPermission'
     | 'setNativeApprovalSettings'
@@ -125,6 +127,16 @@ export function createNativeSessionApiAdapter(
         action: 'settings' | 'interrupt' | `requests/${string}`,
         payload: Record<string, unknown>
     ) => target.codexNativeAction(threadId, action, payload)
+    async function applySettings(patch: Record<string, unknown>) {
+        setSettingsError(null)
+        try {
+            const result = await nativeAction('settings', patch)
+            getState().thread.applySettings(record(result.applied))
+        } catch (error) {
+            setSettingsError(error instanceof Error ? error.message : String(error))
+            throw error
+        }
+    }
     async function changeSettings(
         property: 'setModel' | 'setModelReasoningEffort',
         value: unknown
@@ -238,15 +250,11 @@ export function createNativeSessionApiAdapter(
             }
             return target.getConversationOutline(threadId, page, stopIds)
         },
-        setNativeApprovalSettings: async (patch) => {
-            setSettingsError(null)
-            try {
-                const result = await nativeAction('settings', patch)
-                getState().thread.applySettings(record(result.applied))
-            } catch (error) {
-                setSettingsError(error instanceof Error ? error.message : String(error))
-                throw error
-            }
+        setNativeApprovalSettings: applySettings,
+        setServiceTier: async (_id, value) => {
+            const serviceTier = toAppServerServiceTier(value)
+            if (serviceTier === undefined) throw new Error('Unknown Codex service tier')
+            await applySettings({ serviceTier })
         },
         getSessionCodexModels: async () => ({
             success: true,

@@ -107,7 +107,7 @@ export function nativeSession(endpoint: NativeEndpointConfig, thread: NativeReco
         model: text(thread.model) ?? (!available ? legacy?.model : null) ?? null,
         modelReasoningEffort: text(thread.reasoningEffort) ?? (!available ? legacy?.modelReasoningEffort : null) ?? null,
         effort: text(thread.reasoningEffort) ?? (!available ? legacy?.effort : null) ?? null,
-        serviceTier: null
+        serviceTier: text(thread.serviceTier) ?? null
     }
 }
 

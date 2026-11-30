@@ -7,6 +7,7 @@ import type { CodexDuplicateSessionGroup, CodexLocalSessionSummary, Machine, Ope
 import { CREATABLE_AGENT_FLAVORS, getYoloToggleMigrationMode, usesNativePermissionSelect, usesSharedPermissionModeState, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
 import type { AgentAvailabilityEntry, CodexCollaborationMode, PermissionModeOf, Flavors, PermissionMode, CopilotAgentMode } from '@hapi/protocol'
 import { codexModelAdvertisesFastTier } from '@/components/AssistantChat/codexFastMode'
+import { toAppServerServiceTier } from '@hapi/protocol/codexNativeModels'
 import { usePlatform } from '@/hooks/usePlatform'
 import { useMachinePathsExists } from '@/hooks/useMachinePathsExists'
 import { useSpawnSession } from '@/hooks/mutations/useSpawnSession'
@@ -208,7 +209,7 @@ export function NewSession(props: NewSessionProps) {
     const [effort, setEffort] = useState<LaunchEffort>('auto')
     const [modelReasoningEffort, setModelReasoningEffort] = useState<CodexReasoningEffort>('default')
     const [opencodeSelectedModel, setOpencodeSelectedModel] = useState<string | null | undefined>(undefined)
-    const [serviceTier, setServiceTier] = useState<NewSessionServiceTier>('standard')
+    const [serviceTier, setServiceTier] = useState<NewSessionServiceTier>()
     const [collaborationMode, setCollaborationMode] = useState<CodexCollaborationMode>('default')
     const [copilotAgentMode, setCopilotAgentMode] = useState<CopilotAgentMode>('interactive')
     const [yoloMode, setYoloMode] = useState(loadPreferredYoloMode)
@@ -541,6 +542,7 @@ export function NewSession(props: NewSessionProps) {
         } else {
             setModel('auto')
             setModelReasoningEffort('default')
+            setServiceTier(undefined)
         }
     }, [isNative, nativeTarget.selected, props.initialDirectory, props.initialNativeEndpointId, getRecentPaths])
 
@@ -654,7 +656,7 @@ export function NewSession(props: NewSessionProps) {
             setModel('auto')
         }
     }, [agent, codexModelsState.error, codexModelsState.isLoading, codexModelsState.models, model])
-    const showCodexFastMode = !isNative && agent === 'codex'
+    const showCodexFastMode = agent === 'codex'
         && !codexModelsState.error
         && codexModelAdvertisesFastTier(model === 'auto' ? null : model, codexModelsState.models)
 
@@ -665,8 +667,8 @@ export function NewSession(props: NewSessionProps) {
         if (agent === 'codex' && codexModelsState.isLoading) {
             return
         }
-        if (!showCodexFastMode && serviceTier !== 'standard') {
-            setServiceTier('standard')
+        if (!showCodexFastMode && serviceTier !== undefined) {
+            setServiceTier(undefined)
         }
     }, [agent, codexModelsState.isLoading, showCodexFastMode, serviceTier])
     const cursorModelsState = useCursorModelsForMachine({
@@ -2193,6 +2195,7 @@ export function NewSession(props: NewSessionProps) {
                     projectId,
                     ...(model !== 'auto' ? { model } : {}),
                     ...(modelReasoningEffort !== 'default' ? { effort: modelReasoningEffort } : {}),
+                    ...(showCodexFastMode && serviceTier ? { serviceTier: toAppServerServiceTier(serviceTier) } : {}),
                 })
                 clearNewSessionFormDraft()
                 addRecentPath(`codex-native:${target.endpointId}`, trimmedDirectory)
@@ -2266,11 +2269,11 @@ export function NewSession(props: NewSessionProps) {
                 cursorSelectedBase,
                 effort,
                 modelReasoningEffort,
-                ...(agent === 'codex' && showCodexFastMode ? { serviceTier } : {}),
+                ...(agent === 'codex' && showCodexFastMode ? { serviceTier: serviceTier ?? 'standard' } : {}),
                 ...(usesSharedPermissionMode ? { permissionMode: nativePermissionMode } : {})
             }
             const resolvedServiceTier = agent === 'codex' && showCodexFastMode
-                ? serviceTier
+                ? serviceTier ?? 'standard'
                 : undefined
             const resolvedCollaborationMode = agent === 'codex' && collaborationMode !== 'default'
                 ? collaborationMode
@@ -2872,13 +2875,14 @@ export function NewSession(props: NewSessionProps) {
                 isDisabled={isFormDisabled}
                 onChange={setCopilotAgentMode}
             />
+            </> : null}
             <FastModeSelector
                 visible={showCodexFastMode}
-                value={serviceTier}
+                allowDefault={isNative}
+                value={serviceTier ?? (isNative ? undefined : 'standard')}
                 isDisabled={isFormDisabled}
                 onChange={setServiceTier}
             />
-            </> : null}
 
             {(error ?? (!isNative ? spawnError : null)) ? (
                 <div className="px-3 py-2 text-sm text-red-600">
