@@ -1256,9 +1256,9 @@ function BrowsePage() {
         staleTime: 30_000,
     })
     const source = useMemo(() => nativeEndpointId
-        ? nativeWorkspaceBrowserSource(api, endpoints.data?.endpoints ?? [], endpoints.isPending, nativeEndpointId, initialDirectory)
+        ? nativeWorkspaceBrowserSource(api, endpoints.data?.endpoints ?? [], endpoints.isPending)
         : runnerWorkspaceBrowserSource(api, machines, machinesLoading, () => { void queryClient.invalidateQueries({ queryKey: queryKeys.machines }) }),
-    [api, nativeEndpointId, initialDirectory, endpoints.data, endpoints.isPending, machines, machinesLoading, queryClient])
+    [api, nativeEndpointId, endpoints.data, endpoints.isPending, machines, machinesLoading, queryClient])
 
     const handleStartSession = useCallback((machineId: string, directory: string) => {
         navigate({

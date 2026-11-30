@@ -24,25 +24,12 @@ export function runnerWorkspaceBrowserSource(api: ApiClient, machines: Machine[]
     }
 }
 
-export function filesystemRoot(path: string): string {
-    const drive = /^([A-Za-z]:)[\\/]/.exec(path)
-    if (drive) return `${drive[1]}${path.includes('\\') ? '\\' : '/'}`
-    const share = /^(?:\\\\|\/\/)([^\\/]+)[\\/]([^\\/]+)/.exec(path)
-    if (share) return path.startsWith('\\') ? `\\\\${share[1]}\\${share[2]}\\` : `//${share[1]}/${share[2]}/`
-    return '/'
-}
-
-export function nativeWorkspaceBrowserSource(api: ApiClient, endpoints: readonly NativeEndpoint[], isLoading: boolean, initialEndpointId: string, initialDirectory?: string): WorkspaceBrowserSource {
+export function nativeWorkspaceBrowserSource(api: ApiClient, endpoints: readonly NativeEndpoint[], isLoading: boolean): WorkspaceBrowserSource {
     return {
         key: 'codex-native',
         machines: endpoints.map(endpoint => ({ id: endpoint.id, label: endpoint.label })),
         isLoading,
-        loadRoots: async endpointId => {
-            const requested = endpointId === initialEndpointId ? initialDirectory?.trim() : undefined
-            const absolute = requested && (requested.startsWith('/') || requested.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(requested))
-            const path = absolute ? requested : (await api.listCodexNativeDirectory(endpointId, '')).path
-            return { roots: [filesystemRoot(path)], initialPath: path }
-        },
+        loadRoots: endpointId => api.getCodexNativeDirectoryRoots(endpointId),
         listDirectory: async (endpointId, path, includeHidden) => {
             const directory = await api.listCodexNativeDirectory(endpointId, path, includeHidden)
             return { success: true, entries: directory.entries.map(entry => ({ name: entry.fileName, type: 'directory' as const })), truncated: directory.truncated }

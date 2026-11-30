@@ -128,6 +128,29 @@ export function createNativeCreationRoutes(registry: NativeRegistry): Hono<WebAp
         if (!project) throw new Error('Native workspace creation returned no project')
         return c.json({ project }, 201)
     })
+    app.get('/codex-native/endpoints/:endpointId/directory-roots', async c => {
+        const endpoint = registry.get(c.get('namespace'), c.req.param('endpointId'))!
+        return c.json(await endpoint.service.withConnection(async client => {
+            const home = text(client.initialization.codexHome)
+            if (!home) throw new Error('The daemon did not report its Codex home')
+            const windows = client.initialization.platformFamily === 'windows' || /^[A-Za-z]:[\\/]|^\\\\/.test(home)
+            const paths = windows ? win32 : posix
+            const initialPath = paths.dirname(home)
+            const root = paths.parse(initialPath).root
+            if (!windows) return { roots: [root], initialPath }
+
+            // fs/readDirectory takes an absolute path. Check drive roots over one
+            // daemon connection so the picker sees the same filesystem as the thread.
+            const candidates = Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', letter => letter + ':\\')
+            const results = await Promise.allSettled(candidates.map(path => client.request('fs/getMetadata', { path })))
+            const roots = candidates.filter((_, index) => {
+                const result = results[index]
+                return result.status === 'fulfilled' && record(result.value).isDirectory === true
+            })
+            if (!roots.some(path => path.toLowerCase() === root.toLowerCase())) roots.push(root)
+            return { roots, initialPath }
+        }))
+    })
     app.get('/codex-native/endpoints/:endpointId/directory', async c => {
         const endpoint = registry.get(c.get('namespace'), c.req.param('endpointId'))!
         let path = c.req.query('path')

@@ -19,16 +19,25 @@ describe('shared workspace browser', () => {
         { id: 'wsl', current: '/home/igna', child: '/home/igna/Repo' },
     ])('uses the standard browser controls for Native $id directories', async ({ id, current, child }) => {
         const list = vi.fn(async (_endpoint: string, path: string) => ({ path: path || current, parentPath: '/', entries: path === child ? [] : [{ fileName: 'Repo', path: child }], truncated: false }))
-        const api = { listCodexNativeDirectory: list } as unknown as ApiClient
-        const source = nativeWorkspaceBrowserSource(api, [{ id, label: id, address: 'ws://target', source: 'env' }], false, id, current)
+        const windows = id === 'windows'
+        const api = { listCodexNativeDirectory: list, getCodexNativeDirectoryRoots: async () => ({
+            roots: windows ? ['D:\\', 'C:\\'] : ['/'], initialPath: current,
+        }) } as unknown as ApiClient
+        const source = nativeWorkspaceBrowserSource(api, [{ id, label: id, address: 'ws://target', source: 'env' }], false)
         const select = vi.fn()
         render(<WorkspaceBrowser source={source} initialMachineId={id} initialDirectory={current} onStartSession={select} />, { wrapper })
         fireEvent.click(await screen.findByRole('button', { name: 'Repo' }))
         await waitFor(() => expect(list).toHaveBeenCalledWith(id, child, false))
         fireEvent.click(screen.getByRole('button', { name: 'browse.showHidden' }))
         await waitFor(() => expect(list).toHaveBeenCalledWith(id, child, true))
-        fireEvent.click(screen.getByRole('button', { name: 'browse.startSession' }))
-        expect(select).toHaveBeenCalledWith(id, child)
+        if (windows) {
+            const location = screen.getByRole('combobox', { name: 'browse.location' })
+            expect(location).toHaveValue('C:\\')
+            fireEvent.change(location, { target: { value: 'D:\\' } })
+            await waitFor(() => expect(list).toHaveBeenCalledWith(id, 'D:\\', true))
+        }
+        fireEvent.click(await screen.findByRole('button', { name: 'browse.selectFolder' }))
+        expect(select).toHaveBeenCalledWith(id, windows ? 'D:\\' : child)
     })
 
     it('keeps runner directory loading scoped to its reported roots with the same confirm control', async () => {
@@ -38,7 +47,7 @@ describe('shared workspace browser', () => {
         const select = vi.fn()
         render(<WorkspaceBrowser source={runnerWorkspaceBrowserSource(api, [machine], false)} initialMachineId="runner" initialDirectory="/projects/current" onStartSession={select} />, { wrapper })
         await waitFor(() => expect(list).toHaveBeenCalledWith('runner', '/projects/current', { includeHidden: false }))
-        fireEvent.click(screen.getByRole('button', { name: 'browse.startSession' }))
+        fireEvent.click(screen.getByRole('button', { name: 'browse.selectFolder' }))
         expect(select).toHaveBeenCalledWith('runner', '/projects/current')
     })
 })
