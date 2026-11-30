@@ -60,7 +60,8 @@ describe('native identities integrated into original sessions', () => {
             service.readLoadedDesktopThread = async id => ({ id, cwd: '/repo', source: 'appServer' })
             return service
         }
-        const first = await registry.registerDesktopRelay('owner', 'mac', 'Mac', create, 'profile-a')
+        const first = await registry.registerDesktopRelay('owner', 'mac', 'Mac', create, 'profile-a', 'macos')
+        expect(registry.summary(registry.get('owner', first.endpointId)!.config).desktop?.platform).toBe('macos')
         const duplicate = await registry.registerDesktopRelay('owner', 'mac', 'Mac', create, 'profile-a')
         expect(duplicate).toMatchObject({ endpointId: first.endpointId, active: false })
         duplicate.unregister()
@@ -137,6 +138,8 @@ describe('native identities integrated into original sessions', () => {
         const registry = new NativeRegistry([remote, local, other, { ...local, id: 'foreign', namespace: 'other' }])
         expect(registry.summary(remote).desktop).toEqual({ localEndpointId: 'local-a', platform: undefined })
         expect(registry.summary(other).desktop).toEqual({ localEndpointId: 'local-b', platform: 'macos' })
+        expect(registry.summary({ ...remote, desktopStateEndpointId: 'local-b' }).desktop).toEqual({ localEndpointId: 'local-b', platform: 'macos' })
+        expect(registry.summary({ ...remote, desktopStateEndpointId: 'foreign' }).desktop?.localEndpointId).toBeUndefined()
         expect(registry.summary(config)).not.toHaveProperty('desktop')
     })
     test('offline aliases stay native and never fall back to stored harness state', async () => {

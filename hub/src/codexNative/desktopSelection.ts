@@ -1,13 +1,9 @@
-import { execFile } from 'node:child_process'
-import { realpath } from 'node:fs/promises'
 import { posix } from 'node:path'
-import { promisify } from 'node:util'
 import { record, text as string } from './transport'
 
 export type DesktopProject = { id: string; name: string; path: string; rootPaths?: string[]; nativeId?: string }
 export type GitOrigin = { root: string; commonDir: string; originUrl?: string }
 export type WorkspaceIdentity = { path: string; git?: GitOrigin }
-const execute = promisify(execFile)
 export const normalizeWorkspacePath = (path: string) => {
     const value = posix.normalize(path.replaceAll('\\', '/')).replace(/\/$/, '') || '/'
     return /^[a-z]:\//i.test(value) ? value.toLowerCase() : value
@@ -189,7 +185,7 @@ export function desktopThreadSelection(
     return result
 }
 
-export function createWorkspaceIdentityReader(remoteGit?: (path: string, args: string[], timeout: number) => Promise<string>) {
+export function createWorkspaceIdentityReader(remoteGit: (path: string, args: string[], timeout: number) => Promise<string>) {
     const cache = new Map<string, { expires: number; value: WorkspaceIdentity }>()
     return async (path: string, deadline?: number): Promise<WorkspaceIdentity> => {
         const remaining = () => {
@@ -201,21 +197,7 @@ export function createWorkspaceIdentityReader(remoteGit?: (path: string, args: s
         const cached = cache.get(path)
         if (cached && cached.expires > Date.now()) return cached.value
         const value: WorkspaceIdentity = { path: normalize(path) }
-        if (!remoteGit) {
-            try {
-                value.path = normalize(await realpath(path))
-            } catch {
-                /* Missing cwd may have explicit membership. */
-            }
-        }
-        const git = async (args: string[]) =>
-            remoteGit ? (await remoteGit(path, args, remaining())).trim() :
-            (
-                await execute('git', ['-C', path, ...args], {
-                    timeout: remaining(),
-                    maxBuffer: 16_384,
-                })
-            ).stdout.trim()
+        const git = async (args: string[]) => (await remoteGit(path, args, remaining())).trim()
         try {
             const [root, commonDir] = (
                 await git([
@@ -227,8 +209,8 @@ export function createWorkspaceIdentityReader(remoteGit?: (path: string, args: s
             ).split(/\r?\n/)
             if (root && commonDir) {
                 value.git = {
-                    root: normalize(remoteGit ? root : await realpath(root)),
-                    commonDir: normalize(remoteGit ? commonDir : await realpath(commonDir)),
+                    root: normalize(root),
+                    commonDir: normalize(commonDir),
                 }
                 try {
                     value.git.originUrl =

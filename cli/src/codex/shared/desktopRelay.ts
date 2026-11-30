@@ -45,7 +45,9 @@ export async function startDesktopRelay(options: {
 }): Promise<DesktopRelay> {
     const endpoint = await validateAttachedEndpoint(options.endpoint)
     const path = endpoint.slice('unix://'.length)
-    const info = { label: options.label, socketKey: await desktopSocketKey(endpoint) }
+    const platform = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos'
+        : process.platform === 'linux' ? 'linux' : undefined
+    const info = { label: options.label, socketKey: await desktopSocketKey(endpoint), platform } as const
     options.signal?.throwIfAborted()
     const socket: RelaySocket = io(`${configuration.apiUrl}/cli`, {
         transports: ['websocket'], path: '/socket.io/', autoConnect: false, forceNew: true,

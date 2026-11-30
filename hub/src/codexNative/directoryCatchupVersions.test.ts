@@ -5,6 +5,8 @@ import type { NativeService } from './service'
 function fixture() {
     const config = { id: 'machine', namespace: 'owner', label: 'Native', endpoint: 'ws://unused' }
     const service = {
+        withDesktopWorkspaces: async (rows: unknown[]) => rows,
+        invalidateDesktopWorkspaces() {},
         authorized: (namespace: string) => namespace === 'owner', dispose() {},
         call: async (method: string, params: any) => {
             if (method === 'project/read') return { project: { id: params.projectId, name: 'Original workspace', roots: [] } }

@@ -106,10 +106,11 @@ provider. See the
 - `HAPI_CODEX_NATIVE_SOCKET` - Opt-in existing Codex app-server endpoint, for example `unix:///home/user/.codex/app-server-control/app-server-control.sock`. Run the hub in the same environment as this socket. The bridge never launches a daemon.
 - `HAPI_CODEX_NATIVE_NAMESPACE` - Required exact HAPI namespace allowed to access the native endpoint. Set an empty string explicitly for the default namespace. Other namespaces cannot discover or access its threads.
 - `HAPI_CODEX_NATIVE_TOKEN` - Optional bearer token for the existing native endpoint.
-- `HAPI_CODEX_NATIVE_DESKTOP_STATE` / `HAPI_CODEX_NATIVE_DESKTOP_HOST_ID` - Optional read-only Desktop global state JSON path and host ID used to resolve project membership. When unavailable, the catalog offers ordinary candidates for manual selection.
+- `HAPI_CODEX_NATIVE_DESKTOP_HOST_ID` - Host within the owning Desktop (defaults to `local`). HAPI looks up project membership on the daemon that owns the Desktop profile.
+- `HAPI_CODEX_NATIVE_DESKTOP_STATE` - Optional explicit Hub-side path to a mounted Desktop state file. A SQLite database takes precedence over its legacy JSON sibling.
 - `HAPI_CODEX_NATIVE_CWD` - Optional initial working directory shown by the native provider in New Session.
 - `HAPI_CODEX_NATIVE_LEGACY_MACHINE_IDS` / `HAPI_CODEX_NATIVE_LEGACY_HOSTS` - Optional comma-separated identity allowlists for converting existing Codex session URLs to native aliases before migration. A namespace match alone never binds an unrelated Codex machine. Explicit `metadata.nativeCodex` aliases take priority.
-- `HAPI_CODEX_NATIVE_ENDPOINTS` - Optional JSON array replacing the single endpoint configuration. Each entry requires `id`, `label`, `namespace`, and `endpoint` (`unix://`, `ws://`, or `wss://`); optional fields are `token`, `defaultCwd`, `desktopStatePath`, `desktopHostId`, `allowedRoots`, `legacyMachineIds`, and `legacyHosts`. At most 16 endpoints are configured, and clients can choose only a namespace-authorized configured ID.
+- `HAPI_CODEX_NATIVE_ENDPOINTS` - Optional JSON array of connections with `id`, `label`, `namespace`, and `endpoint` (`unix://`, `ws://`, or `wss://`). Optional fields include `token`, `defaultCwd`, `desktopStatePath`, `desktopStateEndpointId`, `desktopHostId`, `allowedRoots`, `legacyMachineIds`, and `legacyHosts`. Set `desktopStateEndpointId` to the same-namespace connection that owns the Desktop when it manages another daemon.
 
 Official native apps register their encryption keys automatically; no push
 provider setup is needed on a fresh hub. See the [native companion push
