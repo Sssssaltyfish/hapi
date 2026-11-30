@@ -69,14 +69,6 @@ describe('RenameSessionDialog title-lock FUE', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Lock title against agent updates' }))
         const gotIt = screen.getByRole('button', { name: 'Got it' })
 
-        // FueCallout portals to document.body, outside Radix's DialogContent
-        // DOM subtree — but it's still a React *child* of DialogContent in
-        // the JSX tree, and React's synthetic events bubble along that
-        // logical tree regardless of portal placement. Radix's outside-click
-        // detection is itself a React onPointerDownCapture handler, so it
-        // correctly sees this as "inside" and does not close the dialog.
-        // (Verified against a differential control: a *truly* detached
-        // element at the same point in the sequence does close it.)
         fireEvent.pointerDown(gotIt)
         fireEvent.click(gotIt)
 
@@ -93,31 +85,25 @@ describe('RenameSessionDialog title-lock FUE', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Lock title against agent updates' }))
         const gotIt = screen.getByRole('button', { name: 'Got it' })
 
-        // Radix's modal Dialog sets document.body's pointer-events to none
-        // and re-enables it only on its own content node. FueCallout's
-        // portal is a separate sibling of that node — without an explicit
-        // override it would inherit "none" and be unclickable by a real
-        // pointer, even though a plain fireEvent.click (used elsewhere in
-        // this file) bypasses CSS hit-testing entirely and would still pass.
         expect(getComputedStyle(document.body).pointerEvents).toBe('none')
         expect(getComputedStyle(gotIt).pointerEvents).toBe('auto')
     })
 
-    it.fails('keyboard focus can reach the callout dismiss button', () => {
-        // Known limitation, not fixed here: Radix's FocusScope traps focus
-        // using a raw DOM containment check (container.contains(target)),
-        // not React's logical tree — unlike the pointerdown-outside check
-        // above, there's no portal-transparency here. Tabbing or
-        // programmatically focusing into the portaled callout gets pulled
-        // straight back to the dialog's rename input. Mouse-click dismiss
-        // and Escape-to-dismiss both still work (see the other tests in this
-        // file); only reaching "Got it" via Tab is affected.
-        renderDialog()
+    it('can focus the tip and dismiss it with Escape before closing the dialog', () => {
+        const onClose = vi.fn()
+        renderDialog({ onClose })
 
-        fireEvent.click(screen.getByRole('button', { name: 'Lock title against agent updates' }))
+        const lock = screen.getByRole('button', { name: 'Lock title against agent updates' })
+        fireEvent.click(lock)
         const gotIt = screen.getByRole('button', { name: 'Got it' })
         gotIt.focus()
 
         expect(document.activeElement).toBe(gotIt)
+        fireEvent.keyDown(gotIt, { key: 'Escape' })
+        expect(gotIt).not.toBeInTheDocument()
+        expect(lock).toHaveFocus()
+        expect(onClose).not.toHaveBeenCalled()
+        fireEvent.keyDown(lock, { key: 'Escape' })
+        expect(onClose).toHaveBeenCalledOnce()
     })
 })
