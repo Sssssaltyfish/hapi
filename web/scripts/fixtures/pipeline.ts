@@ -16,13 +16,7 @@ export function runFixturePipeline(input: FixtureInput): FixtureExpected {
         .map((message) => normalizeDecryptedMessage(message))
         .filter((message): message is NormalizedMessage => message !== null)
     const reduced = reduceChatBlocks(normalized, input.agentState)
-    const visibleBlocks = buildVisibleChatBlocks(reduced.blocks, {
-        hasMoreMessages: input.options.hasMoreMessages,
-        // Golden fixtures describe the stable cross-client legacy grouping
-        // projection. Web-only grouped/classified presentation is selected by
-        // the UI and must not rewrite native fixture semantics.
-        groupingMode: 'legacy'
-    })
+    const visibleBlocks = buildVisibleChatBlocks(reduced.blocks, input.options)
     return {
         blocks: reduced.blocks.map(projectChatBlock),
         hasReadyEvent: reduced.hasReadyEvent,

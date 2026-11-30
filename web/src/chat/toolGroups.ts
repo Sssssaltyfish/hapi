@@ -325,12 +325,12 @@ export function isInteractiveToolBlock(block: ToolCallBlock): boolean {
         || isRequestUserInputToolName(block.tool.name)
 }
 
-export function isEligibleForToolGrouping(block: ToolCallBlock, groupingMode: ToolGroupingMode = 'legacy'): boolean {
+export function isEligibleForToolGrouping(block: ToolCallBlock, groupingMode?: ToolGroupingMode): boolean {
     const normalizedName = normalizeToolIdentifier(block.tool.name)
     if (isSubagentToolName(block.tool.name)) return false
     if (PLAN_TOOL_NAMES.has(normalizedName)) return false
     if (MILESTONE_TOOL_NAMES.has(normalizedName)
-        && !(blockMetadata(block)?.nativeCodexRecord === true && NATIVE_ROUTINE_AGENT_TOOL_NAMES.has(normalizedName))) return false
+        && !(groupingMode && blockMetadata(block)?.nativeCodexRecord === true && NATIVE_ROUTINE_AGENT_TOOL_NAMES.has(normalizedName))) return false
     if (isInteractiveToolBlock(block)) return false
     // User-initiated Codex shell commands are audit boundaries rather than
     // agent activity; keep them standalone in every display mode.
@@ -359,7 +359,12 @@ export function isActiveNativeCodexReasoning(block: AgentReasoningBlock): boolea
     return blockMetadata(block)?.nativeReasoningActive === true
 }
 
-function getGroupingEntry(block: ChatBlock, groupingMode: ToolGroupingMode, groupReasoning: boolean): ToolGroupEntry | null {
+function getGroupingEntry(block: ChatBlock, groupingMode: ToolGroupingMode | undefined, groupReasoning: boolean): ToolGroupEntry | null {
+    // Without a browser preference use the cross-client projection: only
+    // tool calls can be group members. Other activity keeps its own row.
+    if (groupingMode === undefined) {
+        return block.kind === 'tool-call' && isEligibleForToolGrouping(block) ? block : null
+    }
     if (block.kind === 'tool-call' && block.tool.name === 'CodexReasoning') {
         return groupReasoning && !isInteractiveToolBlock(block) ? block : null
     }
@@ -374,7 +379,7 @@ function getGroupingEntry(block: ChatBlock, groupingMode: ToolGroupingMode, grou
     return null
 }
 
-function getGroupingFamily(block: ToolGroupEntry, groupingMode: ToolGroupingMode): 'default' | 'codex-exploration' | undefined {
+function getGroupingFamily(block: ToolGroupEntry, groupingMode?: ToolGroupingMode): 'default' | 'codex-exploration' | undefined {
     if (block.kind !== 'tool-call' || block.tool.name === 'CodexReasoning') return undefined
     if (groupingMode === 'grouped') return 'default'
     return isCodexExplorationTool(block) ? 'codex-exploration' : 'default'
@@ -401,7 +406,7 @@ function createToolGroupId(
     needsOlderHistory: boolean,
     previousGroups: ToolGroupBlock[],
     groupingFamily: 'default' | 'codex-exploration',
-    groupingMode: ToolGroupingMode
+    groupingMode?: ToolGroupingMode
 ): string {
     const firstId = entries[0].id
     const lastId = entries[entries.length - 1].id
@@ -414,9 +419,9 @@ function createToolGroupId(
     }
 
     const boundaryId = needsOlderHistory ? lastId : firstId
-    return groupingMode === 'legacy' || groupingFamily === 'default'
-        ? `tool-group:${boundaryId}`
-        : `tool-group:${groupingFamily}:${boundaryId}`
+    return groupingMode === 'classified' && groupingFamily !== 'default'
+        ? `tool-group:${groupingFamily}:${boundaryId}`
+        : `tool-group:${boundaryId}`
 }
 
 export function isToolGroupBlock(block: unknown): block is ToolGroupBlock {
@@ -427,12 +432,9 @@ export function buildVisibleChatBlocks(
     blocks: ChatBlock[],
     options: ToolGroupingOptions
 ): VisibleChatBlock[] {
-    if (options.groupingMode === 'legacy') return blocks
+    const { groupingMode } = options
+    if (groupingMode === 'legacy') return blocks
     const visibleBlocks: VisibleChatBlock[] = []
-    // Preserve the historical aggregate behavior for callers that do not
-    // provide a UI presentation mode. Compact/detailed views pass
-    // `groupingMode: 'classified'` explicitly from SessionChat.
-    const groupingMode = options.groupingMode ?? 'legacy'
     const groupReasoning = options.groupReasoning ?? true
     const previousGroups = options.previousGroupingMode == null || options.previousGroupingMode === groupingMode
         ? (options.previousGroups ?? [])
