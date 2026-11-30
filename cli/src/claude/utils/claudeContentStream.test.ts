@@ -1,10 +1,10 @@
 import type { AgentMessage } from '@/agent/types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ClaudeReasoningStream } from './claudeReasoningStream';
+import { ClaudeContentStream } from './claudeContentStream';
 
 function createStream() {
     const messages: AgentMessage[] = [];
-    const stream = new ClaudeReasoningStream(message => messages.push(message));
+    const stream = new ClaudeContentStream(message => messages.push(message));
     return {
         stream,
         messages,
@@ -22,7 +22,7 @@ const thinkingDelta = (index: number, thinking: string) => ({
     type: 'content_block_delta', index, delta: { type: 'thinking_delta', thinking }
 });
 
-describe('Claude reasoning stream', () => {
+describe('Claude content stream', () => {
     afterEach(() => vi.useRealTimers());
 
     it('coalesces deltas and settles the same ID using the final assistant block', () => {
@@ -36,7 +36,7 @@ describe('Claude reasoning stream', () => {
         event(thinkingDelta(2, ' output'));
         event(thinkingDelta(2, ' carefully'));
 
-        expect(assistant('msg_first', [{ type: 'thinking', thinking: 'Inspect the output carefully.' }])).toBe(0);
+        expect(assistant('msg_first', [{ type: 'thinking', thinking: 'Inspect the output carefully.' }])).toEqual(new Set([0]));
         event({ type: 'content_block_stop', index: 2 });
         event({ type: 'message_stop' });
 
@@ -46,6 +46,18 @@ describe('Claude reasoning stream', () => {
             { type: 'reasoning', id, text: 'Inspect the output', live: true },
             { type: 'reasoning', id, text: 'Inspect the output carefully.' }
         ]);
+    });
+
+    it('reconciles a text block delivered after message_stop without duplicating it', () => {
+        const { messages, event, assistant } = createStream();
+        event({ type: 'message_start', message: { id: 'msg' } });
+        event({ type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } });
+        event({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'First' } });
+        expect(messages[0]).toMatchObject({ type: 'text', live: true, text: 'First' });
+        event({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: ' second' } });
+        event({ type: 'message_stop' });
+        expect(assistant('msg', [{ type: 'text', text: 'First second' }])).toEqual(new Set([0]));
+        expect(messages.at(-1)).toEqual({ id: 'claude-msg-text-1', type: 'text', streamSnapshot: true, text: 'First second' });
     });
 
     it('leaves unmatched finals alone and isolates sidechain and non-thinking events', () => {

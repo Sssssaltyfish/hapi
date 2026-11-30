@@ -9,6 +9,17 @@ import { extractNotifySummary } from '@hapi/protocol/messages';
 import { asyncQuestionsForItem } from './asyncQuestions';
 
 describe('shared history projection', () => {
+    it('publishes growing answers before completion with one renderer ID', async () => {
+        const sendAgentMessage = vi.fn()
+        const session = { sendAgentMessage, getMetadata: () => ({}) } as unknown as ApiSessionClient
+        const projection = new SharedCodexProjection(session, 'thread', async () => {})
+        const params = { threadId: 'thread', turnId: 't', itemId: 'm' }
+        for (const at of [0, 100, 600]) await projection.notification('item/agentMessage/delta', { ...params, delta: 'x' }, undefined, at)
+        expect(sendAgentMessage.mock.calls.map(([body]) => body.message)).toEqual(['x', 'xxx'])
+        await projection.notification('item/completed', { ...params, item: { id: 'm', type: 'agentMessage', text: 'final' } })
+        expect(sendAgentMessage.mock.calls.map(([body]) => body.id)).toEqual(Array(3).fill('codex:thread:t:m:agent_message'))
+        expect(sendAgentMessage.mock.calls.at(-1)?.[0].message).toBe('final')
+    })
     it('projects accepted batch members under their original IDs and one native turn', async () => {
         let metadata: Record<string, unknown> = {};
         const user = vi.fn();

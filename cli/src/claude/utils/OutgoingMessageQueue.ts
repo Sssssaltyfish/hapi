@@ -10,7 +10,7 @@ import type { AgentMessage } from '@/agent/types';
 import type { RawJSONLines } from '@/claude/types';
 import { isClaudeBackgroundTasksSnapshot, isClaudeChatVisibleMessage } from './chatVisibility';
 
-type OutgoingMessage = RawJSONLines | Extract<AgentMessage, { type: 'reasoning' }>;
+type OutgoingMessage = RawJSONLines | Extract<AgentMessage, { type: 'reasoning' | 'text' }>;
 
 interface QueueItem {
     id: number;                    // Incremental ID for ordering
@@ -127,7 +127,7 @@ export class OutgoingMessageQueue {
             // Send if not already sent
             if (!item.sent) {
                 const message = item.logMessage;
-                if (message.type === 'reasoning' || (
+                if (message.type === 'reasoning' || message.type === 'text' || (
                     !message.isMeta && !message.isCompactSummary
                     && (isClaudeChatVisibleMessage(message) || isClaudeBackgroundTasksSnapshot(message))
                 )) {
