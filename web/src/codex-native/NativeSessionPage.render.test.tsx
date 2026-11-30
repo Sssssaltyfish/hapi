@@ -40,6 +40,7 @@ it('renders native content after the native model catalogue reaches the existing
         return { applied: nativeSettings }
     })
     const uploadCodexNativeFile = vi.fn(async (_id: string, filename: string) => ({ success: true, path: `native-upload:${filename}` }))
+    let publish!: (event: unknown) => void
     const api = {
         codexNativeAction,
         uploadCodexNativeFile,
@@ -63,6 +64,7 @@ it('renders native content after the native model catalogue reaches the existing
         ], nextCursor: null }),
         getCodexNativeModels: async () => ({ data: [{ id: 'gpt-6-astra', model: 'gpt-6-astra', displayName: 'Astra', isDefault: true, defaultReasoningEffort: 'medium', supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: 'Medium' }, { reasoningEffort: 'ultra', description: 'Ultra' }] }] }),
         streamCodexNativeEvents: (_id: string, _signal: AbortSignal, onEvent: (event: unknown) => void) => {
+            publish = onEvent
             onEvent({ method: 'hapi/ready', params: { thread: { id: 'native-thread', name: 'Native chat', status: { type: 'idle' } }, threadSettings: nativeSettings } })
             return new Promise<void>(() => {})
         },
@@ -112,4 +114,10 @@ it('renders native content after the native model catalogue reaches the existing
     expect(await screen.findByText('Sending…')).toBeVisible()
     await act(async () => { post.resolve() })
     await waitFor(() => expect(screen.queryByText('Sending…')).not.toBeInTheDocument())
+    const stream = (delta: string) => publish({ method: 'item/agentMessage/delta',
+        params: { threadId: 'native-thread', turnId: 'live-turn', itemId: 'live-answer', delta } })
+    act(() => stream('Streaming answer'))
+    expect(await screen.findByText('Streaming answer')).toBeVisible()
+    act(() => stream(' keeps growing'))
+    expect(await screen.findByText('Streaming answer keeps growing')).toBeVisible()
 })

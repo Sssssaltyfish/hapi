@@ -18,6 +18,23 @@ function inProgressTurnId(value: unknown): string | undefined {
     return turn.status === 'inProgress' && typeof turn.id === 'string' ? turn.id : undefined
 }
 
+function streamRevision(entry: NativeItemEntry): number | undefined {
+    const revision = entry.reasoningStreamRevision ?? entry.itemStreamRevision
+    return typeof revision === 'number' ? revision : undefined
+}
+
+function reconcileLiveItem(current: NativeItemEntry, incoming: NativeItemEntry): NativeItemEntry {
+    if (current.item.type === 'reasoning') return reconcileNativeReasoning(current, incoming)
+    if ((current.item.type !== 'agentMessage' && current.item.type !== 'plan') ||
+        current.item.type !== incoming.item.type || incoming.completedAtMs != null || incoming.textStreamCompleted) return incoming
+    const live = current.item.text
+    const read = incoming.item.text
+    const keepLive = typeof live === 'string' &&
+        (current.textStreamCompleted || typeof read !== 'string' || live.startsWith(read))
+    return { ...current, ...incoming, itemStreamRevision: incoming.itemStreamRevision ?? current.itemStreamRevision,
+        item: { ...current.item, ...incoming.item, text: keepLive ? live : read } }
+}
+
 function readCachedWindow(key?: string): NativeWindowSnapshot | null {
     if (!key) return null
     const cached = windowCache.get(key)
@@ -32,6 +49,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
     const restoreHistory = useRef(preserveHistory).current
     const [detail, setDetail] = useState<NativeRecord>({})
     const settingsRevision = useRef(0)
+    const statusRevision = useRef(0)
     const activeTurnRevision = useRef(0)
     const activeLiveTurn = useRef<string | undefined>(undefined)
     const [contextUsage, setContextUsage] = useState<ContextUsage | null>(cached.current?.contextUsage ?? null)
@@ -132,7 +150,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         if (!windowKey || items.length === 0) return
         windowCache.delete(windowKey)
         // Stream revisions only order events against reads in this hook instance.
-        const cachedItems = items.slice(0, 300).map(({ reasoningStreamRevision, reasoningStreamCompleted, itemStreamRevision, ...entry }) => entry)
+        const cachedItems = items.slice(0, 300).map(({ reasoningStreamRevision, reasoningStreamCompleted, itemStreamRevision, textStreamCompleted, ...entry }) => entry)
         windowCache.set(windowKey, { items: cachedItems, cursor, newerCursor, hasNewer, browsingOlder: browsingOlder.current, savedAt: Date.now(), contextUsage })
         while (windowCache.size > MAX_CACHED_WINDOWS) windowCache.delete(windowCache.keys().next().value!)
     }, [windowKey, items, cursor, newerCursor, hasNewer, contextUsage])
@@ -144,8 +162,11 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
 
     const refreshDetail = useCallback(async () => {
         const revision = settingsRevision.current
+        const status = statusRevision.current
         const response = await api.getCodexNativeThread(id)
         if (alive.current) setDetail(current => ({ ...current, ...response,
+            ...(status !== statusRevision.current && current.thread && response.thread
+                ? { thread: { ...record(response.thread), status: record(current.thread).status } } : {}),
             ...(revision !== settingsRevision.current ? { threadSettings: current.threadSettings } : {}) }))
     }, [api, id])
 
@@ -190,13 +211,15 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 const previous = new Map(current.map(entry => [entry.item.id, entry]))
                 const incomingIds = new Set(incoming.map(entry => entry.item.id))
                 const pageEnd = current.findIndex(entry => entry.item.id === incoming.at(-1)?.item.id)
-                const streamed = current.filter((entry, index) => typeof entry.reasoningStreamRevision === 'number' &&
-                    !incomingIds.has(entry.item.id) && (entry.reasoningStreamRevision > revision ||
-                        (!reset && (!incoming.length || (pageEnd !== -1 && index > pageEnd)))))
+                const streamed = current.filter((entry, index) => {
+                    const version = streamRevision(entry)
+                    return version !== undefined && !incomingIds.has(entry.item.id) && (version > revision ||
+                        (!reset && (!incoming.length || (pageEnd !== -1 && index > pageEnd) ||
+                            entry.turnId !== undefined && entry.turnId === activeLiveTurn.current)))
+                })
                 const items = mergeNativeItems(incoming.map(entry => {
                     const live = previous.get(entry.item.id)
-                    return typeof live?.reasoningStreamRevision === 'number' && (!reset || live.reasoningStreamRevision > revision)
-                        ? reconcileNativeReasoning(live, entry) : entry
+                    return live && streamRevision(live) !== undefined ? reconcileLiveItem(live, entry) : entry
                 }), streamed, 'latest')
                 return { items }
             })
@@ -232,7 +255,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                         const read = updates.get(entry.item.id)
                         if (!read || (typeof entry.itemStreamRevision === 'number' && entry.itemStreamRevision > revision)) return entry
                         changed = true
-                        return reconcileNativeReasoning(entry, read)
+                        return reconcileLiveItem(entry, read)
                     })
                     if (!canExtend) return changed ? updated : previous
                     const end = incoming.findIndex(entry => entry.item.id === previous.at(-1)?.item.id)
@@ -301,7 +324,13 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             // The daemon can advance through pages with no renderable rows.
             // A retained projection is then behind this raw history edge.
             continuedHistoryEdge.current = pageCursor && pageCursor !== initialCursor ? direction : null
-            setWindow({ items: nextItems, historyDirection: direction })
+            setWindow(current => {
+                const live = new Map(current.items.filter(entry => streamRevision(entry) !== undefined).map(entry => [entry.item.id, entry]))
+                return { items: nextItems.map(entry => {
+                    const prior = live.get(entry.item.id)
+                    return prior ? reconcileLiveItem(prior, entry) : entry
+                }), historyDirection: direction }
+            })
             const firstBoundary = boundaries.current.get(nextItems[0]?.item.id)
             const lastId = nextItems.at(-1)?.item.id
             const lastBoundary = lastId ? boundaries.current.get(lastId) : undefined
@@ -433,8 +462,13 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         const controller = new AbortController()
         let retry: ReturnType<typeof setTimeout> | undefined
         let refreshTimer: ReturnType<typeof setTimeout> | undefined
+        let textTimer: ReturnType<typeof setTimeout> | undefined
+        const liveText = new Map<string, string>()
+        const pendingText = new Map<string, { type: string; turnId: string; text: string; revision: number; observedAtMs: number }>()
         let revalidateHistory = Boolean(cached.current && restoreHistory)
         const clearHistory = () => {
+            pendingText.clear()
+            liveText.clear()
             continuedHistoryEdge.current = null
             if (windowKey) windowCache.delete(windowKey)
             if (cacheKey) clearConversationReadingPosition(cacheKey)
@@ -472,6 +506,26 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 typeof turnId === 'string' && activeLiveTurn.current === turnId
             return (items: NativeItemEntry[]) => following || (attached && items.at(-1)?.turnId === turnId)
         }
+        const flushText = () => {
+            clearTimeout(textTimer)
+            textTimer = undefined
+            if (!pendingText.size) return
+            const chunks = [...pendingText].map(([id, chunk]) => ({ id, ...chunk, canInsert: liveInsertion(chunk.turnId) }))
+            pendingText.clear()
+            setWindow(window => {
+                const byId = new Map(window.items.map(entry => [entry.item.id, entry]))
+                const updates: NativeItemEntry[] = []
+                for (const chunk of chunks) {
+                    const entry = byId.get(chunk.id)
+                    if (entry ? entry.completedAtMs != null || entry.textStreamCompleted || entry.item.type !== chunk.type
+                        : !chunk.canInsert(window.items)) continue
+                    const update = { observedAtMs: chunk.observedAtMs, ...entry, turnId: chunk.turnId, itemStreamRevision: chunk.revision,
+                        item: { ...entry?.item, id: chunk.id, type: chunk.type, text: chunk.text } }
+                    updates.push(entry ? reconcileLiveItem(entry, update) : update)
+                }
+                return updates.length ? { ...window, items: mergeNativeItems(window.items, updates, 'latest') } : window
+            })
+        }
         const onEvent = (event: NativeEvent) => {
             if (!alive.current) return
             for (const listener of eventListeners.current) listener(event)
@@ -485,6 +539,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 setConnected(true)
                 setError('')
                 settingsRevision.current += 1
+                statusRevision.current += 1
                 if (Object.hasOwn(event.params, 'activeTurn')) {
                     activeTurnRevision.current += 1
                     activeLiveTurn.current = inProgressTurnId(event.params.activeTurn)
@@ -511,15 +566,19 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 return
             }
             if (event.method === 'thread/status/changed') {
+                statusRevision.current += 1
                 setDetail(current => ({ ...current, thread: { ...record(current.thread), status: event.params.status } }))
                 return
             }
             if (event.method === 'turn/started') {
+                statusRevision.current += 1
                 activeTurnRevision.current += 1
                 activeLiveTurn.current = inProgressTurnId(event.params.turn)
                 setDetail(current => ({ ...current, activeTurn: event.params.turn, thread: { ...record(current.thread), status: { type: 'active' } } }))
             }
             if (event.method === 'turn/completed') {
+                liveText.clear()
+                statusRevision.current += 1
                 activeTurnRevision.current += 1
                 const turnId = record(event.params.turn).id
                 if (!turnId || turnId === activeLiveTurn.current) activeLiveTurn.current = undefined
@@ -565,16 +624,25 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 return
             }
             if (event.method === 'item/agentMessage/delta' || event.method === 'item/plan/delta') {
-                const itemId = event.params.itemId
-                const delta = event.params.delta
-                if (typeof itemId === 'string' && typeof delta === 'string') {
-                    const revision = tailRevision.current
-                    setItems(current => current.map(entry => entry.item.id === itemId
-                        ? { ...entry, itemStreamRevision: revision, item: { ...entry.item, text: String(entry.item.text ?? '') + delta } } : entry))
+                const { itemId, turnId, delta } = event.params
+                if (typeof itemId === 'string' && typeof turnId === 'string' && typeof delta === 'string' && delta) {
+                    const previous = liveText.get(itemId) ?? itemsRef.current.find(entry => entry.item.id === itemId)?.item.text
+                    const text = (typeof previous === 'string' ? previous : '') + delta
+                    liveText.set(itemId, text)
+                    const chunk = pendingText.get(itemId)
+                    if (chunk) { chunk.text = text; chunk.revision = tailRevision.current }
+                    else pendingText.set(itemId, { turnId, type: event.method === 'item/plan/delta' ? 'plan' : 'agentMessage',
+                        text, revision: tailRevision.current, observedAtMs: Date.now() })
+                    textTimer ??= setTimeout(flushText, 50)
                 }
+                return
             }
+            if (event.method === 'item/started' || event.method === 'item/completed' || event.method === 'turn/completed') flushText()
             const nativeItem = record(event.params.item)
             if (typeof nativeItem.id === 'string' && typeof nativeItem.type === 'string') {
+                if (event.method === 'item/completed') liveText.delete(nativeItem.id)
+                else if (event.method === 'item/started' && (nativeItem.type === 'agentMessage' || nativeItem.type === 'plan') &&
+                    !liveText.has(nativeItem.id)) liveText.set(nativeItem.id, String(nativeItem.text ?? ''))
                 const entry: NativeItemEntry = {
                     ...event.params,
                     observedAtMs: Date.now(),
@@ -586,8 +654,12 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 setItems(current => {
                     const previous = current.find(value => value.item.id === entry.item.id)
                     if (!previous && !canInsert(current)) return current
-                    if (entry.item.type !== 'reasoning')
-                        return mergeNativeItems(current, [{ ...entry, itemStreamRevision: revision }], 'latest')
+                    if (entry.item.type !== 'reasoning') {
+                        const incoming = { ...entry, itemStreamRevision: revision,
+                            ...((entry.item.type === 'agentMessage' || entry.item.type === 'plan') &&
+                                event.method === 'item/completed' ? { textStreamCompleted: true } : {}) }
+                        return mergeNativeItems(current, [previous ? reconcileLiveItem(previous, incoming) : incoming], 'latest')
+                    }
                     const completed = event.method === 'item/completed'
                     const incoming = { ...entry, reasoningStreamRevision: revision, reasoningStreamCompleted: completed }
                     const updated = previous ? reconcileNativeReasoning(previous, incoming) : incoming
@@ -595,13 +667,15 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 })
             }
             if (event.method.includes('request') || event.method.includes('approval')) invalidate()
-            else if (!event.method.endsWith('/delta')) invalidate()
+            else if (!event.method.startsWith('codex/event/') && !/delta$/i.test(event.method)) invalidate()
         }
         const connect = () => {
             void api.streamCodexNativeEvents(id, controller.signal, onEvent).catch(error => {
                 if (!controller.signal.aborted) setError(String(error))
             }).finally(() => {
                 if (controller.signal.aborted) return
+                flushText()
+                liveText.clear()
                 setConnected(false)
                 setRequests([])
                 revalidateHistory = true
@@ -623,6 +697,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             controller.abort()
             clearTimeout(retry)
             clearTimeout(refreshTimer)
+            clearTimeout(textTimer)
         }
     }, [api, id, enabled, cacheKey, windowKey, restoreHistory, latest, refreshDetail, refreshActiveTurn, seekTurn, setItems, updateLiveTail])
 
