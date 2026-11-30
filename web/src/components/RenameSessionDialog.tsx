@@ -122,12 +122,6 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
         }
     }
 
-    const handleKeyDown = (e: React.KeyboardEvent) => {
-        if (e.key === 'Escape') {
-            handleClose()
-        }
-    }
-
     return (
         <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
             <DialogContent className="max-w-sm">
@@ -146,7 +140,6 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
                                 setDraftSource('manual')
                                 setDraftEdited(true)
                             }}
-                            onKeyDown={handleKeyDown}
                             aria-label={props.placeholder ?? t('dialog.rename.placeholder')}
                             placeholder={props.placeholder ?? t('dialog.rename.placeholder')}
                             className="w-full pl-3 pr-12 py-2.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:outline-none focus:ring-2 focus:ring-[var(--app-button)] focus:border-transparent"

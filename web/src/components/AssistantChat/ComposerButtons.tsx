@@ -488,10 +488,8 @@ function TerminalButton(props: {
                 <FueCallout
                     title={t('terminal.toAgent.fueTitle')}
                     body={t('terminal.toAgent.fueBody')}
-                    onDismiss={() => {
-                        fue.dismiss()
-                        props.onTerminal()
-                    }}
+                    onDismiss={fue.dismiss}
+                    onConfirm={props.onTerminal}
                     dismissLabel={t('fue.gotIt')}
                     closeAriaLabel={t('fue.closeAriaLabel')}
                     anchorRef={buttonRef}

@@ -624,4 +624,16 @@ describe('ComposerButtons terminal To agent FUE', () => {
         expect(window.localStorage.getItem('hapi.fue.v1.composer-terminal-to-agent')).toBe('1')
         expect(screen.queryByRole('dialog', { name: 'Send terminal to agent' })).not.toBeInTheDocument()
     })
+
+    it('stays in the chat when the terminal explainer is dismissed', () => {
+        const onTerminal = vi.fn()
+        renderTerminalToolbar(onTerminal)
+        const terminal = screen.getByRole('button', { name: 'Terminal' })
+        fireEvent.click(terminal)
+        fireEvent.keyDown(terminal, { key: 'Escape' })
+        expect(screen.queryByRole('dialog', { name: 'Send terminal to agent' })).not.toBeInTheDocument()
+        expect(onTerminal).not.toHaveBeenCalled()
+        fireEvent.click(terminal)
+        expect(onTerminal).toHaveBeenCalledOnce()
+    })
 })

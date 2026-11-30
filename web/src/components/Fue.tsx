@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode, RefObject } from 'react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { DismissableLayer } from '@radix-ui/react-dismissable-layer'
 
 /**
  * FueDot — small attention-getter for new features.
@@ -85,15 +86,8 @@ export function computeFueCalloutPlacement(params: {
 /**
  * FueCallout — small popover that explains a feature on first reveal.
  *
- * Renders into a portal at document.body so it escapes any
- * `overflow: hidden` ancestor (the composer toolbar lives inside one,
- * which clips the popover otherwise). Position is computed from the
- * anchor's bounding rect on mount and on viewport changes.
- *
- * Lifetime is owned by the parent (typically by useFue's `status`):
- * mount when `status === 'engaging'`, unmount when status becomes
- * `acknowledged` or the user hits the dismiss button. The 5-second
- * auto-acknowledge timer lives in useFue, so this component just renders.
+ * Portal past clipped toolbars, keeping controls in the owning dialog's
+ * focus scope. The parent keeps the tip open until acknowledged.
  */
 export function FueCallout(props: {
     title: string
@@ -102,6 +96,8 @@ export function FueCallout(props: {
      *  affirmative action — there is no auto-timeout. Reading speed varies
      *  and silently disappearing popovers undercut user trust. */
     onDismiss: () => void
+    /** Optional action taken only when the user selects "Got it". */
+    onConfirm?: () => void
     /** Label for the affirmative "Got it" button. Defaults to "Got it". */
     dismissLabel?: string
     /** Aria label for the small X close button. Defaults to "Dismiss". */
@@ -113,20 +109,28 @@ export function FueCallout(props: {
 }) {
     const panelWidth = props.width ?? 256
     const panelRef = useRef<HTMLDivElement>(null)
+    const returnFocusRef = useRef<HTMLElement | null>(null)
+    const [container, setContainer] = useState<HTMLElement | null>(null)
     const [pos, setPos] = useState<{
         top: number
         left: number
         placement: 'above' | 'below'
     } | null>(null)
 
-    // Esc-to-dismiss for keyboard users.
-    useEffect(() => {
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') props.onDismiss()
+    useLayoutEffect(() => {
+        const anchor = props.anchorRef.current
+        if (!anchor) return
+        const active = anchor.ownerDocument.activeElement
+        returnFocusRef.current = active instanceof HTMLElement && anchor.contains(active) ? active : anchor
+        setContainer(anchor.closest<HTMLElement>('[role="dialog"]') ?? anchor.ownerDocument.body)
+    }, [props.anchorRef])
+
+    function dismiss() {
+        if (panelRef.current?.contains(document.activeElement)) {
+            returnFocusRef.current?.focus({ preventScroll: true })
         }
-        window.addEventListener('keydown', onKey)
-        return () => window.removeEventListener('keydown', onKey)
-    }, [props])
+        props.onDismiss()
+    }
 
     // Position once the anchor is mounted; re-position on viewport / panel size
     // changes. useLayoutEffect so first paint already has correct position
@@ -135,7 +139,7 @@ export function FueCallout(props: {
     // composer if we kept the hard-code.
     useLayoutEffect(() => {
         const anchor = props.anchorRef.current
-        if (!anchor) return
+        if (!anchor || !container) return
 
         function measure() {
             const a = props.anchorRef.current
@@ -144,19 +148,26 @@ export function FueCallout(props: {
             const vp = window.visualViewport
             const measured = panelRef.current?.getBoundingClientRect().height ?? 0
             const panelHeight = measured > 0 ? measured : 96
-            setPos(
-                computeFueCalloutPlacement({
-                    anchor: rect,
-                    panelWidth,
-                    panelHeight,
-                    viewport: {
-                        width: vp?.width ?? window.innerWidth,
-                        height: vp?.height ?? window.innerHeight,
-                        offsetLeft: vp?.offsetLeft ?? 0,
-                        offsetTop: vp?.offsetTop ?? 0,
-                    },
-                })
-            )
+            const placement = computeFueCalloutPlacement({
+                anchor: rect,
+                panelWidth,
+                panelHeight,
+                viewport: {
+                    width: vp?.width ?? window.innerWidth,
+                    height: vp?.height ?? window.innerHeight,
+                    offsetLeft: vp?.offsetLeft ?? 0,
+                    offsetTop: vp?.offsetTop ?? 0,
+                },
+            })
+            // A centered dialog is a translated containing block. Convert
+            // viewport coordinates to its padding box for absolute positioning.
+            const parent = panelRef.current?.offsetParent
+            if (container !== document.body && parent instanceof HTMLElement) {
+                const bounds = parent.getBoundingClientRect()
+                placement.left += parent.scrollLeft - bounds.left - parent.clientLeft
+                placement.top += parent.scrollTop - bounds.top - parent.clientTop
+            }
+            setPos(placement)
         }
         measure()
         const panel = panelRef.current
@@ -164,7 +175,11 @@ export function FueCallout(props: {
             typeof ResizeObserver !== 'undefined' && panel
                 ? new ResizeObserver(() => measure())
                 : null
-        if (panel && resizeObserver) resizeObserver.observe(panel)
+        if (panel && resizeObserver) {
+            resizeObserver.observe(panel)
+            resizeObserver.observe(anchor)
+            if (container !== document.body) resizeObserver.observe(container)
+        }
         window.addEventListener('resize', measure, { passive: true })
         window.addEventListener('scroll', measure, { passive: true, capture: true })
         window.visualViewport?.addEventListener('resize', measure, { passive: true })
@@ -176,38 +191,29 @@ export function FueCallout(props: {
             window.visualViewport?.removeEventListener('resize', measure)
             window.visualViewport?.removeEventListener('scroll', measure)
         }
-    }, [props.anchorRef, panelWidth, props.title, props.body])
+    }, [container, props.anchorRef, panelWidth, props.title, props.body])
 
-    if (typeof document === 'undefined') return null
+    if (!container) return null
 
     const node = (
-        <div
+        <DismissableLayer
             ref={panelRef}
             role="dialog"
             aria-label={props.title}
-            // Portals to document.body, so ancestor-containment checks (blur
-            // collapse, Radix dialog outside-interaction) can't see this as
-            // "inside". Callers detect it via this marker instead.
             data-fue-callout="true"
-            style={
-                pos
-                    ? {
-                          position: 'fixed',
-                          top: pos.top,
-                          left: pos.left,
-                          width: panelWidth,
-                          // A modal host (e.g. Radix Dialog) sets
-                          // document.body's pointer-events to none and only
-                          // re-enables its own content node — this portal is
-                          // a separate sibling of that node, so without this
-                          // override its buttons would inherit "none" and be
-                          // un-clickable by a real pointer while the modal is
-                          // open. Harmless outside a modal context.
-                          pointerEvents: 'auto',
-                          ...props.style,
-                      }
-                    : { position: 'fixed', visibility: 'hidden', width: panelWidth }
-            }
+            onEscapeKeyDown={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                dismiss()
+            }}
+            style={{
+                position: container === document.body ? 'fixed' : 'absolute',
+                top: pos?.top,
+                left: pos?.left,
+                width: panelWidth,
+                visibility: pos ? undefined : 'hidden',
+                ...props.style,
+            }}
             // Solid theme-aware bg + solid amber border. The badge-warning CSS
             // vars are alpha 0.2 (designed to layer over chat content); using
             // them here made the popover translucent and unreadable when the
@@ -225,7 +231,7 @@ export function FueCallout(props: {
                 </div>
                 <button
                     type="button"
-                    onClick={props.onDismiss}
+                    onClick={dismiss}
                     aria-label={props.closeAriaLabel ?? 'Dismiss'}
                     className="flex h-5 w-5 -mr-1 -mt-1 items-center justify-center rounded-full text-[var(--app-fg)]/60 hover:bg-[var(--app-fg)]/10 hover:text-[var(--app-fg)]"
                 >
@@ -251,14 +257,17 @@ export function FueCallout(props: {
             <div className="mt-3 flex justify-end">
                 <button
                     type="button"
-                    onClick={props.onDismiss}
+                    onClick={() => {
+                        dismiss()
+                        props.onConfirm?.()
+                    }}
                     className="rounded-md bg-amber-500 px-3 py-1 text-xs font-medium text-white hover:bg-amber-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
                 >
                     {props.dismissLabel ?? 'Got it'}
                 </button>
             </div>
-        </div>
+        </DismissableLayer>
     )
 
-    return createPortal(node, document.body)
+    return createPortal(node, container)
 }
