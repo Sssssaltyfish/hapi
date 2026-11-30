@@ -58,7 +58,7 @@ const CONTEXT_DANGER_THRESHOLD_PERCENT = 90
 
 function getConnectionStatus(
     active: boolean,
-    workingLabel: string | null,
+    thinking: boolean,
     pendingRequests: readonly PendingRequestEntry[],
     voiceStatus: ConversationStatus | undefined,
     backgroundTaskCount: number,
@@ -96,9 +96,10 @@ function getConnectionStatus(
         }
     }
 
-    if (workingLabel) {
+    if (thinking) {
+        const vibingMessage = VIBING_MESSAGES[Math.floor(Math.random() * VIBING_MESSAGES.length)].toLowerCase() + '…'
         return {
-            text: workingLabel,
+            text: vibingMessage,
             color: 'text-[#007AFF]',
             dotColor: 'bg-[#007AFF]',
             isPulsing: true,
@@ -232,16 +233,13 @@ export function StatusBar(props: {
     const { t } = useTranslation()
     const { preferences: headerMetadata } = useSessionHeaderMetadata()
     const [pendingMenuOpen, setPendingMenuOpen] = useState(false)
-    const workingLabel = useMemo(() => props.thinking
-        ? VIBING_MESSAGES[Math.floor(Math.random() * VIBING_MESSAGES.length)].toLowerCase() + '…'
-        : null, [props.thinking])
     const pendingRequests = useMemo(
         () => getPendingRequestEntries(props.agentState?.requests),
         [props.agentState?.requests]
     )
     const connectionStatus = useMemo(
-        () => getConnectionStatus(props.active, workingLabel, pendingRequests, props.voiceStatus, props.backgroundTaskCount ?? 0, t),
-        [props.active, workingLabel, pendingRequests, props.voiceStatus, props.backgroundTaskCount, t]
+        () => getConnectionStatus(props.active, props.thinking, pendingRequests, props.voiceStatus, props.backgroundTaskCount ?? 0, t),
+        [props.active, props.thinking, pendingRequests, props.voiceStatus, props.backgroundTaskCount, t]
     )
 
     const [showContextTokens, setShowContextTokens] = useState(false)
