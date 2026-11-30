@@ -3021,7 +3021,7 @@ describe('AcpMessageHandler idle text flush', () => {
         expect(textMessages(messages)).toHaveLength(1);
     });
 
-    it('postpones the idle flush while updates keep arriving', async () => {
+    it('publishes cumulative text while updates keep arriving', async () => {
         const messages: AgentMessage[] = [];
         const handler = new AcpMessageHandler((message) => messages.push(message), {
             textChunkMode: 'delta',
@@ -3040,9 +3040,6 @@ describe('AcpMessageHandler idle text flush', () => {
         });
 
         await vi.advanceTimersByTimeAsync(600);
-        expect(messages).toEqual([]);
-
-        await vi.advanceTimersByTimeAsync(400);
         expect(messages).toEqual([{ type: 'text', text: 'hello world', id: expect.any(String), streamSnapshot: true, live: true }]);
     });
 

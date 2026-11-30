@@ -5,6 +5,7 @@ import type { ApiSessionClient } from '@/api/apiSession';
 import { normalizeSessionDisplayTitle } from '@/agent/sessionDisplayRename';
 import { registerGeneratedImageFromPath } from '@/modules/common/generatedImages';
 import { AppServerEventConverter } from '../utils/appServerEventConverter';
+import { codexAssistantText } from '../utils/assistantText';
 import { record, string } from './gateway';
 import { codexPlanProposalId } from './plan';
 import { CodexCompactionSummaryLookup } from '../utils/codexCompactionSummary';
@@ -50,6 +51,7 @@ export class SharedCodexProjection {
     private readonly roundDuration = new CodexRoundDuration();
     private readonly generation = new CodexGenerationLedger();
     private readonly emitted = new Set<string>();
+    private readonly liveText = new Map<string, { sentAt: number; phase?: unknown }>();
     private readonly turns = new Map<string, string>();
     private readonly turnModels = new Map<string, string>();
     // Unlike transcript emission, title side effects survive reset/replay.
@@ -67,7 +69,7 @@ export class SharedCodexProjection {
     }
 
     turnFor(id: string): string | undefined { return this.turns.get(id); }
-    reset(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.generation.reset(); }
+    reset(): void { this.resetAfterHubReconnect(); this.generation.reset(); }
 
     /**
      * Hub-only reconnect variant: replay final history with stable IDs, but
@@ -76,7 +78,7 @@ export class SharedCodexProjection {
      * Only an app-server reconnect may drop the ledger (reset), because the
      * resumed turn re-announces itself and re-measures from its own start.
      */
-    resetAfterHubReconnect(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); }
+    resetAfterHubReconnect(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.liveText.clear(); }
     private send(body: Record<string, unknown>, key: string, createdAt?: number): void {
         if (this.emitted.has(key)) return;
         this.emitted.add(key);
@@ -164,6 +166,9 @@ export class SharedCodexProjection {
             this.turnModels.set(turnId, string(p.toModel)!);
         }
         const itemId = string(item.id) ?? string(p.itemId);
+        if (!this.parentThreadId && itemId && item.type === 'agentMessage' && method === 'item/started') {
+            this.liveText.set(itemId, { sentAt: -Infinity, phase: item.phase });
+        }
         if (!this.parentThreadId && (method === 'item/started' || method === 'item/completed') && item.type === 'userMessage') {
             const id = string(item.clientId ?? item.clientUserMessageId) ?? (itemId ? `codex:${this.threadId}:user:${itemId}` : undefined);
             if (id && !this.emitted.has(`user:${id}`)) {
@@ -193,6 +198,8 @@ export class SharedCodexProjection {
             }, `lifecycle:${turnId}:${method}`);
         }
         const events = this.converter.handleNotification(method, params);
+        if (method === 'item/completed' && itemId) this.liveText.delete(itemId);
+        if (method === 'turn/completed') this.liveText.clear();
         // Only a live root-turn feed reaches the generation ledger: history
         // replays re-project old items, and child threads summarize nowhere.
         const liveRound = !fromHistory && !this.parentThreadId;
@@ -200,7 +207,17 @@ export class SharedCodexProjection {
             if (liveRound) this.observeGenerationEvent(event, receivedAt);
             const callId = string(event.call_id);
             const key = `${turnId ?? 'thread'}:${itemId ?? callId ?? createHash('sha256').update(JSON.stringify(event)).digest('hex')}:${event.type}`;
-            if (event.type === 'agent_message') send({ type: 'message', message: event.message }, key);
+            if (event.type === 'agent_message_delta' && liveRound && itemId) {
+                const state = this.liveText.get(itemId) ?? { sentAt: -Infinity };
+                if (receivedAt - state.sentAt < 500) continue;
+                const text = codexAssistantText(this.converter.bufferedAssistantText(itemId) ?? '', state.phase);
+                if (text) {
+                    this.session.sendAgentMessage({ type: 'message', message: text, live: true, streamSnapshot: true,
+                        id: `codex:${this.threadId}:${turnId ?? 'thread'}:${itemId}:agent_message`, turn_id: turnId });
+                    this.liveText.set(itemId, { ...state, sentAt: receivedAt });
+                }
+            }
+            else if (event.type === 'agent_message') send({ type: 'message', message: event.message }, key);
             else if (event.type === 'agent_reasoning') send({ type: 'reasoning', message: event.text }, key);
             else if (event.type === 'exec_command_begin' && callId) {
                 send({ type: 'tool-call', name: 'CodexBash', callId, input: event }, key);

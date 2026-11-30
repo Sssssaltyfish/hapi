@@ -17,7 +17,7 @@ import { getClaudeNativeSlashCommand, parseSpecialCommand } from "@/parsers/spec
 import { deriveSpawnArgs, isSessionMaterialized } from './conversationHistory';
 import { ClaudeToolResultImages } from './utils/toolResultImages';
 import { applySessionTitleFallback, readNativeSessionTitle, stripAttachmentReferences } from './utils/sessionTitleFallback';
-import { ClaudeReasoningStream } from "./utils/claudeReasoningStream";
+import { ClaudeContentStream } from "./utils/claudeContentStream";
 import {
     RemoteLauncherBase,
     type RemoteLauncherDisplayContext,
@@ -170,7 +170,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         const toolResultImages = new ClaudeToolResultImages();
         const messageQueue = new OutgoingMessageQueue(
             (message) => {
-                if (message.type === 'reasoning') {
+                if (message.type === 'reasoning' || message.type === 'text') {
                     const converted = convertAgentMessage(message);
                     if (converted) session.client.sendAgentMessage(converted);
                 } else {
@@ -178,7 +178,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 }
             }
         );
-        const reasoningStream = new ClaudeReasoningStream(message => messageQueue.enqueue(message));
+        const contentStream = new ClaudeContentStream(message => messageQueue.enqueue(message));
 
         permissionHandler.setOnPermissionRequest((toolCallId: string) => {
             messageQueue.releaseToolCall(toolCallId);
@@ -327,7 +327,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         let ongoingToolCalls = new Map<string, { parentToolCallId: string | null }>();
 
         function onMessage(message: SDKMessage) {
-            const streamedBlockIndex = reasoningStream.observe(message);
+            const streamedBlocks = contentStream.observe(message);
             if (message.type === 'stream_event') return;
 
             if (message.type === 'rate_limit_event') session.client.noteProviderRateLimit?.(message.rate_limit_info);
@@ -406,13 +406,13 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
 
             const logMessage = sdkToLogConverter.convert(msg);
             if (logMessage) {
-                const outgoingMessage = streamedBlockIndex !== undefined && logMessage.type === 'assistant'
+                const outgoingMessage = streamedBlocks && logMessage.type === 'assistant'
                     && Array.isArray(logMessage.message?.content)
                     ? {
                         ...logMessage,
                         message: {
                             ...logMessage.message,
-                            content: logMessage.message.content.filter((_, index) => index !== streamedBlockIndex)
+                            content: logMessage.message.content.filter((_, index) => !streamedBlocks.has(index))
                         }
                     }
                     : logMessage;
@@ -1037,7 +1037,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     session.handleRemoteClearHook = null;
                     logger.debug('[remote]: launch finally');
                     session.sideQuestionHandler = null;
-                    reasoningStream.finish();
+                    contentStream.finish();
 
                     for (let [toolCallId, { parentToolCallId }] of ongoingToolCalls) {
                         const converted = sdkToLogConverter.generateInterruptedToolResult(toolCallId, parentToolCallId);
