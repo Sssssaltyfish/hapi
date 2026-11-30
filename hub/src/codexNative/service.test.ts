@@ -141,6 +141,20 @@ test('the reply HTTP response waits for native resolution', async () => {
     } finally { release(); service.dispose() }
 })
 describe('native bridge boundaries', () => {
+    test('a large frame and the following delta reach the same HTTP subscription', async () => {
+        const { service, clients } = fixture()
+        const response = await routes(service, 'owner').request('/api/codex-native/threads/thread/events')
+        const reader = response.body!.getReader()
+        const frame = async () => JSON.parse(new TextDecoder().decode((await reader.read()).value).slice(6))
+        try {
+            expect((await frame()).method).toBe('hapi/ready')
+            const delta = '字'.repeat(100_000)
+            for (const text of [delta, 'next']) clients[0].emit({ method: 'item/agentMessage/delta',
+                params: { threadId: 'thread', turnId: 'turn', itemId: 'output', delta: text } })
+            expect((await frame()).params.delta).toBe(delta)
+            expect((await frame()).params.delta).toBe('next')
+        } finally { await reader.cancel(); service.dispose() }
+    })
     test('concurrent and repeated messages POSTs dispatch one input per client ID for queue and steer', async () => {
         const { service, clients } = fixture()
         const app = routes(service, 'owner')

@@ -13,6 +13,30 @@ const deferredPage = () => {
 }
 
 describe('native thread window', () => {
+    it('keeps growing the same answer through a missing start and a stale history read', async () => {
+        let emit!: (event: NativeEvent) => void
+        const api = {
+            getCodexNativeThread: async () => ({}), getCodexNativeActiveTurn: async () => ({ activeTurn: { id: 't', status: 'inProgress' } }),
+            getCodexNativeItems: vi.fn().mockResolvedValue({ data: [], nextCursor: null }),
+            streamCodexNativeEvents: (_: string, __: AbortSignal, next: typeof emit) => { emit = next; return new Promise<void>(() => {}) },
+        }
+        const { result, unmount } = renderHook(() => useNativeThread(api as unknown as ApiClient, 'thread'))
+        const delta = (text: string) => emit({ method: 'item/agentMessage/delta', params: { turnId: 't', itemId: 'm', delta: text } })
+        const text = () => result.current.items.map(entry => entry.item.text)
+        await waitFor(() => expect(result.current.loading).toBe(false))
+        act(() => delta('first'))
+        await waitFor(() => expect(text()).toEqual(['first']))
+        await act(async () => result.current.latest())
+        expect(text()).toEqual(['first'])
+        act(() => delta(' second'))
+        await waitFor(() => expect(text()).toEqual(['first second']))
+        api.getCodexNativeItems.mockResolvedValue({ data: [{ turnId: 't', item: { id: 'm', type: 'agentMessage', text: 'first' } }], nextCursor: null })
+        await act(async () => result.current.latest())
+        expect(text()).toEqual(['first second'])
+        act(() => { delta(' third'); emit({ method: 'item/completed', params: { turnId: 't', item: { id: 'm', type: 'agentMessage', text: 'final' } } }) })
+        expect(text()).toEqual(['final'])
+        unmount()
+    })
     it('resolves requests whose IDs change JSON type', async () => {
         let event!: (value: NativeEvent) => void
         const api = {

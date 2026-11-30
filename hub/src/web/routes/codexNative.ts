@@ -413,10 +413,9 @@ export function createCodexNativeRoutes(
                     const send = (event: unknown) => {
                         if (closed) return
                         const bytes = encoder.encode(`data: ${JSON.stringify(event)}\n\n`)
-                        if (
-                            bytes.byteLength > 256 * 1024 ||
-                            (controller.desiredSize ?? 0) < bytes.byteLength
-                        ) {
+                        // Bound queued work for a slow reader. One large native item can
+                        // legitimately exceed the queue budget and must still be delivered.
+                        if ((controller.desiredSize ?? 0) <= 0) {
                             cleanup()
                             controller.close()
                             return
@@ -440,6 +439,9 @@ export function createCodexNativeRoutes(
                     heartbeat.unref()
                     void getService(c)
                         .subscribe(c.req.param('id'), (event) => {
+                            // The chat consumes canonical item events. Their legacy and raw
+                            // protocol copies can contain the entire same growing answer.
+                            if (event.method.startsWith('codex/event/') || event.method === 'rawResponseItem/completed') return
                             send(event)
                             if (event.method === 'hapi/disconnected' && !closed) {
                                 cleanup()
@@ -468,7 +470,7 @@ export function createCodexNativeRoutes(
                 },
                 cancel: cleanup,
             },
-            { highWaterMark: 256 * 1024, size: (value) => value?.byteLength ?? 0 }
+            { highWaterMark: 256 * 1024, size: (value) => Math.min(value?.byteLength ?? 0, 64 * 1024) }
         )
         return new Response(stream, {
             headers: {
