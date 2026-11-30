@@ -125,7 +125,7 @@ it('groups short and detailed communication and waits while keeping short detail
     expect(getCompactCodexAgentTool(calls[0])?.detail).toContain('Keep going.')
     expect(getCompactCodexAgentTool(calls[1])).toBeNull()
     expect(getCompactCodexAgentTool(calls[2])).toBeNull()
-    const visible = buildVisibleChatBlocks(calls, { hasMoreMessages: false })
+    const visible = buildVisibleChatBlocks(calls, { hasMoreMessages: false, groupingMode: 'grouped' })
     expect(visible).toMatchObject([
         { kind: 'tool-group', defaultOpen: false, tools: [
             { id: 'native:short' },
@@ -146,7 +146,7 @@ it('folds native activity and waits in recorded order without crossing turn or e
         activity('after', 'completed', 350),
     ])
     const marker: ChatBlock = { kind: 'agent-event', id: 'unrelated', createdAt: 300, event: { type: 'message', message: 'Notice' } }
-    const visible = buildVisibleChatBlocks([...recorded.slice(0, 4), marker, recorded[4]], { hasMoreMessages: false })
+    const visible = buildVisibleChatBlocks([...recorded.slice(0, 4), marker, recorded[4]], { hasMoreMessages: false, groupingMode: 'grouped' })
     expect(visible.map(block => isToolGroupBlock(block) ? getToolGroupEntries(block).map(entry => entry.id) : block.id)).toEqual([
         ['native:send', 'native:wait', 'native:done'],
         'native:next',

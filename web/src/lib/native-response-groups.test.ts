@@ -17,13 +17,19 @@ const entries: NativeItemEntry[] = [
     { turnId: 'turn', startedAtMs: 40, completedAtMs: 41, item: { id: 'final', type: 'agentMessage', phase: 'final_answer', text: 'The change is ready' } },
 ]
 
+const grouping = { groupingMode: 'grouped' } as const
+
 function materialize(items = entries, previousGroups?: ToolGroupBlock[], hasMoreMessages = false) {
     const projected = projectNativeItems(items, [])
     const normalized = projected.messages.map(normalizeDecryptedMessage).filter((message): message is NormalizedMessage => message !== null)
     return buildMaterializedTimelineRows(buildVisibleChatBlocks(
         reduceChatBlocks(normalized, { requests: projected.requests }).blocks,
-        { hasMoreMessages, previousGroups },
+        { hasMoreMessages, previousGroups, ...grouping },
     ))
+}
+
+function updateTimeline(timeline: StableChatTimeline, rows: ReturnType<typeof materialize>) {
+    return timeline.update(rows, undefined, undefined, undefined, grouping)
 }
 
 it('keeps folded reasoning and activity within commentary while preserving each source and the final response', () => {
@@ -50,21 +56,21 @@ it('keeps folded reasoning and activity within commentary while preserving each 
 
 it('keeps the reasoning source as the live window grows into a group and trims its first member', () => {
     const timeline = new StableChatTimeline()
-    const initial = timeline.update(materialize(entries.slice(0, 3)))
+    const initial = updateTimeline(timeline, materialize(entries.slice(0, 3)))
     const original = initial[0]
     expect(original.message.content).toEqual(expect.arrayContaining([expect.objectContaining({
         type: 'tool-call', toolName: 'HapiNativeReasoning',
         artifact: expect.objectContaining({ kind: 'agent-reasoning', id: 'native:reasoning' }),
     })]))
     const fullRows = materialize()
-    const appended = timeline.update(fullRows)
+    const appended = updateTimeline(timeline, fullRows)
     expect(appended[0].message.id).toBe(original.message.id)
     const ids = appended.map(row => row.message.id)
     const previousGroups = fullRows.flatMap(row => row.blocks.filter(isToolGroupBlock))
-    const trimmed = timeline.update(materialize(entries.slice(3), previousGroups, true))
+    const trimmed = updateTimeline(timeline, materialize(entries.slice(3), previousGroups, true))
     expect(trimmed.map(row => row.message.id)).toEqual(ids)
     expect(JSON.stringify(trimmed[0].message.content).match(/Reviewing the result/g)).toHaveLength(1)
-    expect(timeline.update(materialize()).map(row => row.message.id)).toEqual(ids)
+    expect(updateTimeline(timeline, materialize()).map(row => row.message.id)).toEqual(ids)
     expect(timeline.resolveRowId('native:commentary')).toBe(ids[0])
     expect(timeline.resolveRowId('agent-reasoning:native:reasoning')).toBe(ids[0])
     expect(timeline.resolveRowId('native:activity')).toBe(ids[0])
@@ -75,9 +81,9 @@ it('keeps the reasoning source as the live window grows into a group and trims i
 it('keeps an unknown-phase response identity when the provider later classifies it as final', () => {
     const timeline = new StableChatTimeline()
     const unknownFinal = { ...entries[5], item: { ...entries[5].item, phase: null } }
-    const initial = timeline.update(materialize([...entries.slice(0, 5), unknownFinal]))
+    const initial = updateTimeline(timeline, materialize([...entries.slice(0, 5), unknownFinal]))
     const finalId = initial[1].message.id
-    const complete = timeline.update(materialize())
+    const complete = updateTimeline(timeline, materialize())
     expect(complete).toHaveLength(2)
     expect(complete[1].message.id).toBe(finalId)
     expect(complete.filter(row => JSON.stringify(row.message.content).includes('The change is ready'))).toHaveLength(1)

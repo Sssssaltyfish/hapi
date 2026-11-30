@@ -221,7 +221,7 @@ describe('Codex activity headings', () => {
             reasoning('reason-c'), makeToolBlock('wait', 'wait_agent', {}, { meta }),
             makeToolBlock('question', 'request_user_input', {}, { meta }),
             reasoning('lone'), reasoning('next-turn', 'different-turn'),
-        ], { hasMoreMessages: false })
+        ], { hasMoreMessages: false, groupingMode: 'grouped' })
 
         expect(visible.map(block => isToolGroupBlock(block) ? getToolGroupEntries(block).map(getToolGroupEntryAnchor) : block.id)).toEqual([
             ['agent-reasoning:reason-a', 'agent-reasoning:reason-b'],
@@ -248,7 +248,7 @@ describe('Codex activity headings', () => {
         const visible = buildVisibleChatBlocks([
             activity('before'), command('read-1'), activity('between'), command('read-2'),
             makeToolBlock('wait', 'wait_agent', {}, { meta }),
-        ], { hasMoreMessages: false })
+        ], { hasMoreMessages: false, groupingMode: 'classified' })
 
         expect(visible).toMatchObject([
             { kind: 'tool-group', presentationMode: 'codex-exploration', summary: { totalTools: 2 } },
