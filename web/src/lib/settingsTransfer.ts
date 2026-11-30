@@ -47,6 +47,7 @@ export const SETTINGS_STORAGE_KEYS: readonly string[] = [
     'hapi-pin-in-progress-sessions',
     'hapi-session-list-status-mode',
     'hapi-session-list-agent-label',
+    'hapi-session-list-title-lines',
     'hapi-session-list-status',
     'hapi-session-list-sort',
     'hapi-session-list-active-first',

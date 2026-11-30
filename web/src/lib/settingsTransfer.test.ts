@@ -128,12 +128,13 @@ describe('settings export/import', () => {
             'hapi-long-paste-attachment': JSON.stringify({ enabled: true, threshold: 512 }),
             'hapi-disclosure-duration': '80',
             'hapi-session-list-agent-label': 'true',
+            'hapi-session-list-title-lines': 'single',
         }
         for (const [key, value] of Object.entries(preferences)) localStorage.setItem(key, value)
         const file = exportSettings()
         expect(file.settings).toEqual(preferences)
         localStorage.clear()
-        expect(importSettings(JSON.stringify(file))).toBe(4)
+        expect(importSettings(JSON.stringify(file))).toBe(Object.keys(preferences).length)
         for (const [key, value] of Object.entries(preferences)) expect(localStorage.getItem(key)).toBe(value)
     })
 
