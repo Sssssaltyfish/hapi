@@ -56,8 +56,8 @@ export function NativeWorkspaceSection(props: { workspace: ReturnType<typeof use
     const { t } = useTranslation()
     const { workspace } = props
     const projectOutsideLoadedPage = workspace.projectId && !workspace.projects.some(project => project.id === workspace.projectId)
-    const className = 'w-full rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] p-2 text-sm disabled:opacity-50'
-    return <div className="flex flex-col gap-2 px-3 py-3">
+    const className = 'w-full rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] py-2 pl-2 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--app-link)] disabled:opacity-50'
+    return <div className="flex flex-col gap-1.5 px-3 py-3">
         <label className="text-xs font-medium text-[var(--app-hint)]" htmlFor="native-workspace-mode">{t('newSession.native.workspace')}</label>
         <SelectControl id="native-workspace-mode" value={workspace.mode} disabled={props.isDisabled} className={className} onChange={event => workspace.setMode(event.target.value as typeof workspace.mode)}>
             <option value="none">{t('newSession.native.noWorkspace')}</option>

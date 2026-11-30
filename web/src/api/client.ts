@@ -592,6 +592,10 @@ export class ApiClient {
         return await this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/projects`, { method: 'POST', body: JSON.stringify(payload) })
     }
 
+    async getCodexNativeDirectoryRoots(endpointId: string): Promise<{ roots: string[]; initialPath: string }> {
+        return this.request('/api/codex-native/endpoints/' + encodeURIComponent(endpointId) + '/directory-roots')
+    }
+
     async listCodexNativeDirectory(endpointId: string, path: string, includeHidden = false): Promise<NativeDirectory> {
         const query = new URLSearchParams({ path, includeHidden: String(includeHidden) })
         return await this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/directory?${query}`)

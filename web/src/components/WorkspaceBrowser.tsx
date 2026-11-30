@@ -68,15 +68,8 @@ function CheckboxCheckedIcon(props: { className?: string }) {
     )
 }
 
-function getMachineRootsSummary(machine: WorkspaceBrowserMachine): string {
-    const roots = machine.roots ?? []
-    if (roots.length === 0) return ''
-    if (roots.length === 1) return roots[0]
-    return `${roots[0]} (+${roots.length - 1})`
-}
-
 function isWindowsStylePath(path: string): boolean {
-    return /^[A-Za-z]:[\\/]/.test(path) || path.includes('\\')
+    return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('//') || path.includes('\\')
 }
 
 function getPathSeparator(path: string): '/' | '\\' {
@@ -174,15 +167,6 @@ export function WorkspaceBrowser(props: {
     const { machines, isLoading: machinesLoading } = source
 
     const [machineId, setMachineId] = useState<string | null>(initialMachineId ?? null)
-    const [selectedRoot, setSelectedRoot] = useState<string | null>(null)
-    const [currentPath, setCurrentPath] = useState<string | null>(null)
-    const [entries, setEntries] = useState<MachineDirectoryEntry[]>([])
-    const [isLoading, setIsLoading] = useState(false)
-    const [error, setError] = useState<string | null>(null)
-    const [showHidden, setShowHidden] = useState<boolean>(readShowHidden)
-    const [truncated, setTruncated] = useState(false)
-    const directoryRequest = useRef(0)
-
     useEffect(() => {
         if (machines.length === 0) {
             if (machineId !== null) setMachineId(null)
@@ -208,17 +192,64 @@ export function WorkspaceBrowser(props: {
         () => machineId ? machines.find(m => m.id === machineId) ?? null : null,
         [machineId, machines]
     )
+    return (
+        <div className="flex h-full min-h-0 flex-col">
+            <div className="flex items-center gap-2 border-b border-[var(--app-divider)] px-3 py-2">
+                <MachineIcon className="h-4 w-4 shrink-0 text-[var(--app-hint)]" />
+                <SelectControl aria-label={t('newSession.machine')} value={machineId ?? ''}
+                    onChange={event => setMachineId(event.target.value || null)} disabled={machinesLoading}
+                    containerClassName="flex-1" className="bg-transparent py-1 text-sm text-[var(--app-fg)]">
+                    {machines.map(machine => <option key={machine.id} value={machine.id}>{machine.label}</option>)}
+                    {!machines.length && <option value="">{t(machinesLoading ? 'loading' : 'misc.noMachines')}</option>}
+                </SelectControl>
+            </div>
+            {selectedMachine ? (
+                <WorkspaceDirectories key={source.key + ':' + selectedMachine.id} source={source} machine={selectedMachine}
+                    initialDirectory={machineId === initialMachineId ? props.initialDirectory : undefined}
+                    onStartSession={props.onStartSession} />
+            ) : <div className="m-auto px-6 text-center text-sm text-[var(--app-hint)]">
+                {t(machinesLoading ? 'loading' : 'misc.noMachines')}
+            </div>}
+        </div>
+    )
+}
+
+function WorkspaceDirectories(props: {
+    source: WorkspaceBrowserSource
+    machine: WorkspaceBrowserMachine
+    initialDirectory?: string
+    onStartSession: (machineId: string, directory: string) => void
+}) {
+    const { t } = useTranslation()
+    const { source, machine } = props
+    const machineId = machine.id
+    const [selectedRoot, setSelectedRoot] = useState<string | null>(null)
+    const [currentPath, setCurrentPath] = useState<string | null>(null)
+    const [entries, setEntries] = useState<MachineDirectoryEntry[]>([])
+    const [isLoading, setIsLoading] = useState(false)
+    const [error, setError] = useState<string | null>(null)
+    const [showHidden, setShowHidden] = useState<boolean>(readShowHidden)
+    const [truncated, setTruncated] = useState(false)
+    const directoryRequest = useRef(0)
+    const rootChosenByUser = useRef(false)
     const rootsQuery = useQuery({
-        queryKey: ['workspace-browser-roots', source.key, machineId, props.initialDirectory],
-        queryFn: () => source.loadRoots!(machineId!),
-        enabled: Boolean(selectedMachine && selectedMachine.roots === undefined && source.loadRoots),
+        queryKey: ['workspace-browser-roots', source.key, machineId],
+        queryFn: () => source.loadRoots!(machineId),
+        enabled: machine.roots === undefined && Boolean(source.loadRoots),
         retry: false,
         staleTime: 30_000,
     })
-    const workspaceRoots = selectedMachine?.roots ?? rootsQuery.data?.roots ?? []
+    const workspaceRoots = useMemo(() => {
+        const roots = machine.roots ?? rootsQuery.data?.roots ?? []
+        // UNC shares have no drive letter. Preserve an explicitly opened share
+        // on a Windows daemon, alongside its local drives.
+        const share = props.initialDirectory?.match(/^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+/)?.[0]
+        if (!machine.roots && share && roots.some(isWindowsStylePath)
+            && !roots.some(root => isPathWithin(share, root))) return [...roots, share]
+        return roots
+    }, [machine.roots, rootsQuery.data, props.initialDirectory])
 
     const loadDirectory = useCallback(async (path: string, includeHiddenOverride?: boolean, fallbackPath?: string) => {
-        if (!machineId) return
         const request = ++directoryRequest.current
         setIsLoading(true)
         setError(null)
@@ -264,30 +295,29 @@ export function WorkspaceBrowser(props: {
             return
         }
         if (selectedRoot && workspaceRoots.includes(selectedRoot)) return
-        const initialPath = machineId === initialMachineId ? props.initialDirectory : rootsQuery.data?.initialPath
+        const initialPath = props.initialDirectory || rootsQuery.data?.initialPath
         setSelectedRoot(workspaceRoots.find(root => initialPath && isPathWithin(initialPath, root)) ?? workspaceRoots[0] ?? null)
-    }, [workspaceRoots, selectedRoot, machineId, initialMachineId, props.initialDirectory, rootsQuery.data?.initialPath])
+    }, [workspaceRoots, selectedRoot, props.initialDirectory, rootsQuery.data?.initialPath])
 
     // Auto-load selected root when a machine/root is selected
     useEffect(() => {
         if (!machineId || !selectedRoot) return
         if (currentPath && isPathWithin(currentPath, selectedRoot)) return
-        const initialPath = (machineId === initialMachineId ? props.initialDirectory : undefined) || rootsQuery.data?.initialPath
-        const path = initialPath && isPathWithin(initialPath, selectedRoot) ? initialPath : selectedRoot
+        const initialPath = props.initialDirectory || rootsQuery.data?.initialPath
+        const path = !rootChosenByUser.current && initialPath && isPathWithin(initialPath, selectedRoot) ? initialPath : selectedRoot
         void loadDirectory(path, undefined, path !== selectedRoot ? selectedRoot : undefined)
-    }, [machineId, selectedRoot, currentPath, loadDirectory, initialMachineId, props.initialDirectory, rootsQuery.data?.initialPath])
+    }, [machineId, selectedRoot, currentPath, loadDirectory, props.initialDirectory, rootsQuery.data?.initialPath])
 
-    // 切换机器时才重置浏览状态；workspaceRoots 的刷新由上面的 effect
-    // 只做 root 有效性校正，避免 metadata 更新时清空用户当前浏览位置。
-    useEffect(() => {
+    function chooseRoot(root: string) {
+        rootChosenByUser.current = true
         directoryRequest.current++
-        setSelectedRoot(workspaceRoots[0] ?? null)
+        setSelectedRoot(root)
         setCurrentPath(null)
         setEntries([])
         setError(null)
         setIsLoading(false)
         setTruncated(false)
-    }, [machineId, source.key])
+    }
 
     const handleEntryClick = useCallback((entry: MachineDirectoryEntry) => {
         if (entry.type !== 'directory' || !currentPath) return
@@ -303,8 +333,9 @@ export function WorkspaceBrowser(props: {
     }, [currentPath, selectedRoot, loadDirectory])
 
     const handleRefresh = useCallback(() => {
-        if (currentPath) void loadDirectory(currentPath)
-    }, [currentPath, loadDirectory])
+        const path = currentPath ?? selectedRoot
+        if (path) void loadDirectory(path)
+    }, [currentPath, selectedRoot, loadDirectory])
 
     const handleToggleHidden = useCallback(() => {
         const next = !showHidden
@@ -329,47 +360,9 @@ export function WorkspaceBrowser(props: {
     const directories = useMemo(() => entries.filter(e => e.type === 'directory'), [entries])
     const atRoot = !!(currentPath && selectedRoot && normalizePathForComparison(currentPath) === normalizePathForComparison(selectedRoot))
 
-    const machineSelector = (
-        <div className="flex items-center gap-2">
-            <MachineIcon className="h-4 w-4 text-[var(--app-hint)] shrink-0" />
-            <SelectControl
-                value={machineId ?? ''}
-                onChange={e => setMachineId(e.target.value || null)}
-                disabled={machinesLoading}
-                containerClassName="flex-1"
-                className="bg-transparent text-sm text-[var(--app-fg)] outline-none"
-            >
-                {machines.map(m => (
-                    <option key={m.id} value={m.id}>
-                        {m.label}
-                        {getMachineRootsSummary(m) ? ` — ${getMachineRootsSummary(m)}` : ''}
-                    </option>
-                ))}
-                {machines.length === 0 && (
-                    <option value="">{machinesLoading ? t('loading') : t('misc.noMachines')}</option>
-                )}
-            </SelectControl>
-        </div>
-    )
-
-    // No machines connected
-    if (machines.length === 0 && !machinesLoading) {
+    if (workspaceRoots.length === 0 && source.rootConfigurationHelp) {
         return (
-            <div className="flex flex-col h-full">
-                <div className="px-3 py-2 border-b border-[var(--app-divider)]">{machineSelector}</div>
-                <div className="flex-1 flex flex-col items-center justify-center gap-3 px-6 text-center">
-                    <div className="text-sm text-[var(--app-hint)]">{t('browse.noMachinesConnected')}</div>
-                </div>
-            </div>
-        )
-    }
-
-    // Selected machine hasn't reported workspace roots — show an info state.
-    // Browsing is opt-in, triggered by `--workspace-root`.
-    if (selectedMachine && workspaceRoots.length === 0 && source.rootConfigurationHelp) {
-        return (
-            <div className="flex flex-col h-full">
-                <div className="px-3 py-2 border-b border-[var(--app-divider)]">{machineSelector}</div>
+            <div className="flex min-h-0 flex-1 flex-col">
                 <div className="flex-1 flex flex-col items-center justify-center gap-3 px-6 text-center">
                     <div className="text-sm text-[var(--app-fg)] font-medium">{t('browse.noRootTitle')}</div>
                     <div className="max-w-md text-sm text-[var(--app-hint)]">{t('browse.noRootHint')}</div>
@@ -385,38 +378,28 @@ export function WorkspaceBrowser(props: {
     }
 
     return (
-        <div className="flex flex-col h-full">
-            <div className="px-3 py-2 border-b border-[var(--app-divider)]">
-                {machineSelector}
-
-                {workspaceRoots.length > 1 && (
-                    <div className="mt-2">
-                        <SelectControl
-                            value={selectedRoot ?? ''}
-                            onChange={(e) => setSelectedRoot(e.target.value || null)}
-                            className="bg-transparent text-xs text-[var(--app-hint)] outline-none"
-                        >
-                            {workspaceRoots.map((root) => (
-                                <option key={root} value={root}>
-                                    {root}
-                                </option>
-                            ))}
-                        </SelectControl>
-                    </div>
-                )}
-
-                {currentPath && (
-                    <div className="mt-2 flex items-center gap-1 text-xs overflow-x-auto">
+        <div className="flex min-h-0 flex-1 flex-col">
+            {selectedRoot && (
+                <div className="flex items-center gap-2 border-b border-[var(--app-divider)] px-3 py-2">
+                    <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto text-xs">
                         <button
                             type="button"
                             onClick={handleGoUp}
-                            disabled={atRoot}
+                            disabled={!currentPath || atRoot}
                             className="shrink-0 p-0.5 rounded hover:bg-[var(--app-subtle-bg)] text-[var(--app-hint)] hover:text-[var(--app-fg)] transition-colors disabled:opacity-30"
                             title={t('browse.goUp')}
                         >
                             <ChevronLeftIcon className="h-4 w-4" />
                         </button>
-                        {breadcrumbs.map((crumb, i) => (
+                        {workspaceRoots.length > 1 && (
+                            <SelectControl aria-label={t('browse.location')} value={selectedRoot}
+                                onChange={event => chooseRoot(event.target.value)}
+                                containerClassName="max-w-[65%] shrink-0"
+                                className="truncate rounded bg-[var(--app-subtle-bg)] py-1 pl-2 text-[var(--app-fg)]">
+                                {workspaceRoots.map(root => <option key={root} value={root}>{root}</option>)}
+                            </SelectControl>
+                        )}
+                        {breadcrumbs.map((crumb, i) => (i > 0 || workspaceRoots.length === 1) && (
                             <span key={crumb.path} className="flex items-center gap-1 shrink-0">
                                 {i > 0 && <span className="text-[var(--app-hint)]">/</span>}
                                 <button
@@ -428,34 +411,34 @@ export function WorkspaceBrowser(props: {
                                 </button>
                             </span>
                         ))}
-                        <div className="ml-auto shrink-0 flex items-center gap-1">
-                            <button
-                                type="button"
-                                onClick={handleToggleHidden}
-                                aria-pressed={showHidden}
-                                disabled={isLoading}
-                                className="shrink-0 flex items-center gap-1.5 rounded px-1.5 py-0.5 text-xs text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] transition-colors disabled:pointer-events-none disabled:opacity-50"
-                            >
-                                {showHidden ? (
-                                    <CheckboxCheckedIcon className="h-3.5 w-3.5 text-[var(--app-link)] shrink-0" />
-                                ) : (
-                                    <CheckboxBlankIcon className="h-3.5 w-3.5 shrink-0" />
-                                )}
-                                {t('browse.showHidden')}
-                            </button>
-                            <button
-                                type="button"
-                                onClick={handleRefresh}
-                                disabled={isLoading}
-                                className="shrink-0 p-0.5 rounded hover:bg-[var(--app-subtle-bg)] text-[var(--app-hint)] hover:text-[var(--app-fg)] transition-colors"
-                                title={t('browse.refresh')}
-                            >
-                                <RefreshIcon className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-                            </button>
-                        </div>
                     </div>
-                )}
-            </div>
+                    <div className="shrink-0 flex items-center gap-1">
+                        <button
+                            type="button"
+                            onClick={handleToggleHidden}
+                            aria-pressed={showHidden}
+                            disabled={!currentPath || isLoading}
+                            className="shrink-0 flex items-center gap-1.5 rounded px-1.5 py-0.5 text-xs text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] transition-colors disabled:pointer-events-none disabled:opacity-50"
+                        >
+                            {showHidden ? (
+                                <CheckboxCheckedIcon className="h-3.5 w-3.5 text-[var(--app-link)] shrink-0" />
+                            ) : (
+                                <CheckboxBlankIcon className="h-3.5 w-3.5 shrink-0" />
+                            )}
+                            {t('browse.showHidden')}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleRefresh}
+                            disabled={isLoading}
+                            className="shrink-0 p-0.5 rounded hover:bg-[var(--app-subtle-bg)] text-[var(--app-hint)] hover:text-[var(--app-fg)] transition-colors"
+                            title={t('browse.refresh')}
+                        >
+                            <RefreshIcon className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+                        </button>
+                    </div>
+                </div>
+            )}
 
             {(error || rootsQuery.error) && (
                 <div role="alert" className="px-3 py-2 text-sm text-red-600">{error ?? rootsQuery.error?.message}</div>
@@ -500,10 +483,10 @@ export function WorkspaceBrowser(props: {
                         <button
                             type="button"
                             onClick={handleStartSession}
-                            disabled={!machineId || !currentPath}
+                            disabled={isLoading}
                             className="px-4 py-1.5 text-sm rounded-lg bg-[var(--app-button)] text-[var(--app-button-text)] font-medium disabled:opacity-50 transition-colors hover:opacity-90"
                         >
-                            {t('browse.startSession')}
+                            {t('browse.selectFolder')}
                         </button>
                     </div>
                 </div>
