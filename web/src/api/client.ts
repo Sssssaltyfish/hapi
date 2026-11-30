@@ -601,7 +601,7 @@ export class ApiClient {
         return await this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/directory?${query}`)
     }
 
-    async createCodexNativeThread(endpointId: string, payload: { cwd: string; projectId?: string | null; model?: string; effort?: string }): Promise<{ session: import('@/types/api').Session; thread: NativeRecord }> {
+    async createCodexNativeThread(endpointId: string, payload: { cwd: string; projectId?: string | null; model?: string; effort?: string; serviceTier?: 'priority' | null }): Promise<{ session: import('@/types/api').Session; thread: NativeRecord }> {
         return await this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/threads`, { method: 'POST', body: JSON.stringify(payload) })
     }
 

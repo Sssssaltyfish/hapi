@@ -21,6 +21,7 @@ const settingsSchema = z
     .object({
         model: z.string().min(1).max(200).optional(),
         effort: z.string().min(1).max(100).optional(),
+        serviceTier: z.literal('priority').nullable().optional(),
         approvalPolicy: z.enum(CODEX_APPROVAL_POLICIES).optional(),
         approvalsReviewer: z.enum(CODEX_APPROVALS_REVIEWERS).optional(),
     })
@@ -41,6 +42,7 @@ const createThreadSchema = z
         projectId: z.string().min(1).max(200).nullable().optional(),
         model: z.string().min(1).max(200).optional(),
         effort: z.string().min(1).max(100).optional(),
+        serviceTier: z.literal('priority').nullable().optional(),
         text: z.string().min(1).max(1_000_000).optional(),
         clientId: z.string().min(1).max(200).optional(),
     })
@@ -102,7 +104,7 @@ export function createCodexNativeRoutes(
     app.post('/codex-native/endpoints/:endpointId/threads', async (c) => {
         const parsed = createThreadSchema.safeParse(await c.req.json())
         if (!parsed.success) return c.json({ error: 'Invalid native thread options' }, 400)
-        const { cwd, model, effort, text, clientId, projectId } = parsed.data
+        const { cwd, model, effort, serviceTier, text, clientId, projectId } = parsed.data
         if (!cwd.startsWith('/') && !cwd.startsWith('\\\\') && !/^[A-Za-z]:[\\/]/.test(cwd))
             return c.json({ error: 'Native workspace path must be absolute' }, 400)
         const endpoint = getEndpoint(c)!
@@ -110,6 +112,7 @@ export function createCodexNativeRoutes(
             {
                 cwd,
                 ...(model ? { model } : {}),
+                ...(serviceTier !== undefined ? { serviceTier } : {}),
                 ...(effort ? { config: { model_reasoning_effort: effort } } : {}),
                 threadSource: 'user',
                 projectId: projectId ?? null,
@@ -118,13 +121,14 @@ export function createCodexNativeRoutes(
         )
         const thread = record(response.thread)
         await registry.trackCreated(c.get('namespace'), endpoint.config.id, {
-            ...thread, model: response.model, reasoningEffort: response.reasoningEffort,
+            ...thread, model: response.model, reasoningEffort: response.reasoningEffort, serviceTier: response.serviceTier,
         })
         return c.json({
             session: nativeSession(endpoint.config, {
                 ...thread,
                 model: response.model,
                 reasoningEffort: response.reasoningEffort,
+                serviceTier: response.serviceTier,
             }),
             thread,
             ...(response.initialMessageError

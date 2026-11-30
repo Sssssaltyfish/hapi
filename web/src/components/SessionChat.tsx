@@ -2998,7 +2998,7 @@ function SessionChatInner(props: SessionChatProps) {
                         serviceTier={effectiveCodexServiceTier}
                         onServiceTierChange={
                             agentFlavor === 'codex'
-                                && !native
+                                && (!native || native.connected)
                                 && props.session.active
                                 && !controlledByUser
                                 && !codexModelsState.error

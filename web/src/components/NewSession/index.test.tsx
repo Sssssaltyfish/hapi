@@ -397,7 +397,7 @@ it('uses one set of launch fields to create native Codex without a runner and re
         getCodexNativeEndpointStatus: async () => ({ available: true, platformOs: 'linux' }),
         createCodexNativeThread: create,
         listCodexNativeProjects: async () => ({ data: [], nextCursor: null }),
-        withCodexNativeEndpoint: () => ({ getCodexNativeModels: async () => ({ data: [{ model: 'gpt-5.6-terra', displayName: 'Terra', supportedReasoningEfforts: [{ reasoningEffort: 'max' }] }] }) }) } as unknown as ApiClient
+        withCodexNativeEndpoint: () => ({ getCodexNativeModels: async () => ({ data: [{ model: 'gpt-5.6-terra', displayName: 'Terra', serviceTiers: [{ id: 'priority', name: 'Fast' }], supportedReasoningEfforts: [{ reasoningEffort: 'max' }] }] }) }) } as unknown as ApiClient
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
     render(<QueryClientProvider client={queryClient}><NewSession api={nativeApi} machines={[]} initialDirectory="/repo" onSuccess={success} onCancel={vi.fn()} /></QueryClientProvider>)
@@ -410,6 +410,7 @@ it('uses one set of launch fields to create native Codex without a runner and re
     const nativeModel = screen.getByTestId('model')
     fireEvent.click(nativeModel)
     expect(nativeModel).toHaveTextContent('gpt-5.6-terra')
+    fireEvent.change(screen.getByLabelText('newSession.fastMode'), { target: { value: 'fast' } })
     fireEvent.click(screen.getByTestId('reasoning'))
     act(() => queryClient.setQueryData(['codex-native', 'endpoints'], { endpoints: [{ id: 'native-host', label: 'Native host', defaultCwd: '/updated-default' }] }))
     expect(nativeModel).toBeVisible()
@@ -417,7 +418,7 @@ it('uses one set of launch fields to create native Codex without a runner and re
     expect(endpoints).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByTestId('create'))
     await waitFor(() => expect(success).toHaveBeenCalledWith('codex-native:native-host:new-thread'))
-    expect(create).toHaveBeenCalledExactlyOnceWith('native-host', { cwd: '/repo', projectId: null, model: 'gpt-5.6-terra', effort: 'max' })
+    expect(create).toHaveBeenCalledExactlyOnceWith('native-host', { cwd: '/repo', projectId: null, model: 'gpt-5.6-terra', effort: 'max', serviceTier: 'priority' })
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['sessions'] })
     expect(mocks.spawnSession).not.toHaveBeenCalled()
 })

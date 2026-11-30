@@ -60,7 +60,8 @@ class FakeConnection {
             Object.assign(this.nativeSettings, params)
             this.emit({
                 method: 'thread/settings/updated',
-                params: { threadId: 'thread', threadSettings: { ...this.nativeSettings, ...params as object } },
+                params: { threadId: 'thread', threadSettings: { ...this.nativeSettings, ...params as object,
+                    ...((params as { serviceTier?: string | null }).serviceTier === null ? { serviceTier: 'default' } : {}) } },
             })
             return {}
         }
@@ -354,21 +355,21 @@ describe('native bridge boundaries', () => {
         ])
         expect(clients[0].closed).toBe(true)
     })
-    test('model changes migrate only incompatible authoritative effort', async () => {
+    test('model changes preserve supported settings and clear a tier the new model cannot use', async () => {
         for (const effort of ['high', 'ultra']) {
             const { service, clients } = fixture(client => {
                 const request = client.request.bind(client)
                 client.request = async (method, params) => {
-                    if (method === 'model/list') return { data: [{ id: 'target',
+                    if (method === 'model/list') return { data: [{ id: 'target', serviceTiers: [],
                         supportedReasoningEfforts: [{ reasoningEffort: 'high' }, { reasoningEffort: 'medium' }],
                         defaultReasoningEffort: 'medium' }] }
                     const result = await request(method, params)
-                    return method === 'thread/resume' ? { ...result as object, effort } : result
+                    return method === 'thread/resume' ? { ...result as object, effort, serviceTier: 'priority' } : result
                 }
             })
             await service.settings('thread', { model: 'target' })
             expect(clients[0].calls.find(call => call.method === 'thread/settings/update')?.params)
-                .toEqual({ threadId: 'thread', model: 'target', ...(effort === 'ultra' ? { effort: 'medium' } : {}) })
+                .toEqual({ threadId: 'thread', model: 'target', serviceTier: null, ...(effort === 'ultra' ? { effort: 'medium' } : {}) })
             service.dispose()
         }
     })

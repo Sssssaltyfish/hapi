@@ -160,6 +160,8 @@ function NativeSessionChat({
                 activeTurn.status === 'inProgress' ||
                 ['active', 'running'].includes(nativeState(detail.status)),
             model: typeof settings.model === 'string' ? settings.model : session.model,
+            serviceTier: settings.serviceTier === null ? 'standard'
+                : typeof settings.serviceTier === 'string' ? settings.serviceTier : session.serviceTier,
             modelReasoningEffort:
                 typeof effort === 'string' || effort === null
                     ? effort
@@ -182,6 +184,7 @@ function NativeSessionChat({
             detail.status,
             detail.name,
             settings.model,
+            settings.serviceTier,
             settings.effort,
             settings.reasoningEffort,
             projected.requests,
