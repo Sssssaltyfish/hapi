@@ -1,4 +1,3 @@
-import { readFile, stat } from 'node:fs/promises'
 import { posix, win32 } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { settingsMatch as nativeModeSettingsMatch } from '@hapi/protocol/nativeSettings.server'
@@ -10,6 +9,7 @@ import { messageInput, mentionSuggestions } from './mentions'
 import { NativeConnection, record, text, type NativeEvent, type NativeRecord, type NativeReplyResult } from './transport'
 import { listDaemonProjects, projectMemberships } from './projects'
 import { DesktopWorkspaceLookup, type DesktopWorkspaceState } from './desktopWorkspaces'
+import { daemonDesktopState, mountedDesktopState } from './desktopState'
 import { NativeCatalogEvents, type NativeCatalogObserver } from './catalogEvents'
 import { nativeOutlinePage } from '../sync/conversationOutline'
 import { nativeTurnContext } from './turnContext'
@@ -31,6 +31,7 @@ export type NativeConfig = {
     namespace?: string
     token?: string
     desktopStatePath?: string
+    desktopStateEndpointId?: string
     desktopHostId?: string
 }
 export function nativeConfig(): NativeConfig {
@@ -39,6 +40,7 @@ export function nativeConfig(): NativeConfig {
         namespace: process.env.HAPI_CODEX_NATIVE_NAMESPACE,
         token: process.env.HAPI_CODEX_NATIVE_TOKEN,
         desktopStatePath: process.env.HAPI_CODEX_NATIVE_DESKTOP_STATE,
+        desktopStateEndpointId: process.env.HAPI_CODEX_NATIVE_DESKTOP_STATE_ENDPOINT_ID,
         desktopHostId: process.env.HAPI_CODEX_NATIVE_DESKTOP_HOST_ID,
     }
 }
@@ -131,8 +133,7 @@ export class NativeService {
     private readonly sideQuestions = new SideQuestions()
     private catalogEvents = new NativeCatalogEvents(() => this.connection())
     private desktopWorkspaces?: DesktopWorkspaceLookup
-    private identities = createWorkspaceIdentityReader()
-    private daemonIdentities = createWorkspaceIdentityReader(async (path, args, timeout) => {
+    private identities = createWorkspaceIdentityReader(async (path, args, timeout) => {
         const response = record(await this.call('command/exec', {
             command: ['git', ...args], cwd: path, timeoutMs: timeout,
             outputBytesCap: 16_384, sandboxPolicy: { type: 'readOnly', networkAccess: false },
@@ -399,34 +400,38 @@ export class NativeService {
             if (this.subscriptions.get(threadId) === entry) this.release(threadId, entry)
         })
     }
-    async desktop(deadline?: number): Promise<{
-        state?: NativeRecord
-        projects: DesktopProject[]
-        membership: 'desktop' | 'fallback'
-    }> {
-        const { desktopStatePath, desktopHostId } = this.config
-        if (!desktopStatePath || !desktopHostId) return { projects: [], membership: 'fallback' }
+    private desktopOwner?: () => NativeService | undefined
+    private desktopSnapshot?: { until: number; read: Promise<DesktopWorkspaceState> }
+    setDesktopStateOwner(owner: () => NativeService | undefined): void { this.desktopOwner = owner }
+
+    desktop(deadline = Date.now() + 5000): Promise<DesktopWorkspaceState> {
+        if (this.desktopSnapshot && this.desktopSnapshot.until > Date.now()) return this.desktopSnapshot.read
+        const read = this.readDesktopState(deadline)
+        this.desktopSnapshot = { until: Date.now() + 10_000, read }
+        return read
+    }
+    private async readDesktopState(deadline: number): Promise<DesktopWorkspaceState> {
+        const { desktopStatePath, desktopHostId = 'local' } = this.config
         try {
-            if ((await stat(desktopStatePath)).size > 8 * 1024 * 1024)
-                throw new Error('Desktop state too large')
-            const signal =
-                deadline === undefined
-                    ? undefined
-                    : AbortSignal.timeout(Math.max(1, deadline - Date.now()))
-            const state = record(
-                JSON.parse(await readFile(desktopStatePath, { encoding: 'utf8', signal }))
-            )
+            const owner = this.desktopOwner ? this.desktopOwner() : this
+            let state: NativeRecord
+            if (!this.config.desktopStateEndpointId && desktopStatePath) {
+                state = await mountedDesktopState(desktopStatePath, deadline)
+            } else if (owner) {
+                state = await owner.withConnection(client => daemonDesktopState(client, deadline), deadline, 12 * 1024 * 1024)
+            } else return { projects: [], membership: 'fallback' }
+            if (!('local-projects' in state || 'remote-projects' in state || 'thread-project-assignments' in state))
+                return { projects: [], membership: 'fallback' }
             return { state, projects: desktopProjects(state, desktopHostId), membership: 'desktop' }
         } catch {
             return { projects: [], membership: 'fallback' }
         }
     }
-    invalidateDesktopWorkspaces(): void { this.desktopWorkspaces?.invalidate() }
+    invalidateDesktopWorkspaces(): void { this.desktopSnapshot = undefined; this.desktopWorkspaces?.invalidate() }
 
     desktopWorkspaceLookup(): DesktopWorkspaceLookup | undefined {
-        if (!this.config.desktopStatePath || !this.config.desktopHostId) return undefined
         return this.desktopWorkspaces ??= new DesktopWorkspaceLookup({
-            hostId: this.config.desktopHostId,
+            hostId: this.config.desktopHostId ?? 'local',
             desktop: deadline => this.desktop(deadline),
             projects: deadline => listDaemonProjects(this, deadline),
             select: (values, desktop, deadline, keys) => this.selectDesktopProjects(values, desktop, deadline, keys),
@@ -441,7 +446,7 @@ export class NativeService {
     private async selectDesktopProjects(threads: NativeRecord[], desktop: DesktopWorkspaceState, deadline: number,
         projectKeys?: ReadonlyMap<string, string>): Promise<Map<string, DesktopProject>> {
         if (!desktop.state) return new Map()
-        const hostId = this.config.desktopHostId!
+        const hostId = this.config.desktopHostId ?? 'local'
         const selected = desktopThreadSelection(desktop.state, hostId, threads, new Map(), projectKeys)
         const unresolved = threads.filter(thread => !selected.has(String(thread.id)) && needsDesktopIdentity(desktop.state, thread))
         if (!unresolved.length) return selected
@@ -450,15 +455,11 @@ export class NativeService {
             ...unresolved.map(thread => text(thread.cwd)).filter((path): path is string => Boolean(path)),
         ])].slice(0, 512)
         const identities = new Map<string, WorkspaceIdentity>()
-        const windowsDesktop = hostId === 'local' && !this.config.endpoint?.startsWith('unix://')
-        for (let offset = 0; (this.config.endpoint?.startsWith('unix://') || hostId === 'local') && offset < paths.length; offset += 4) {
-            if (windowsDesktop && Date.now() >= deadline) break
-            if (Date.now() >= deadline) throw new Error('Native directory operation timed out')
-            const results = await Promise.allSettled(paths.slice(offset, offset + 4).map(async path => {
-                const reader = this.config.endpoint?.startsWith('unix://') ? this.identities : this.daemonIdentities
-                identities.set(path, await reader(path, deadline))
+        for (let offset = 0; offset < paths.length; offset += 4) {
+            if (Date.now() >= deadline) break
+            await Promise.allSettled(paths.slice(offset, offset + 4).map(async path => {
+                identities.set(path, await this.identities(path, deadline))
             }))
-            if (!windowsDesktop) for (const result of results) if (result.status === 'rejected') throw result.reason
         }
         return desktopThreadSelection(desktop.state, hostId, threads, identities, projectKeys)
     }
@@ -550,15 +551,14 @@ export class NativeService {
             }, deadline)
         }
         const selected = await this.selectDesktopProjects(threads, desktop, deadline)
-        const windowsDesktop = this.config.desktopHostId === 'local' && !this.config.endpoint?.startsWith('unix://')
-        if (!windowsDesktop || !desktop.state) checkBudget()
+        if (!desktop.state) checkBudget()
         // Migration examines exactly its bounded interactive thread page. Native
         // project IDs prove membership without enumerating the global project list.
         const knownProjects = params.boundedMigration
             ? [...new Set(threads.map(thread => text(thread.projectId)).filter((id): id is string => Boolean(id)))]
                 .map(id => ({ id, name: id, roots: [] }))
             : await canonicalProjects
-        const canonical = projectMemberships(knownProjects, desktop, this.config.desktopHostId)
+        const canonical = projectMemberships(knownProjects, desktop, this.config.desktopHostId ?? 'local')
         const isHapiThread = (thread: NativeRecord) => thread.originator === 'hapi-native' && thread.threadSource === 'user'
             && thread.ephemeral !== true && !thread.parentThreadId && !thread.parent_thread_id
             && !desktopHidesThread(desktop.state, thread)

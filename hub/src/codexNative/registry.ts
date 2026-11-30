@@ -7,7 +7,7 @@ import { nativeImportMembersPage, type NativeImportGroup } from './importDirecto
 import type { NativeProjectPageOptions } from './projects'
 import { record, text, type NativeRecord } from './transport'
 import { NativeMachineSettings, nativeDisplayAddress, nativeMachineError, type NewNativeEndpoint } from './machineSettings'
-import { isNativeBackgroundThread, NATIVE_ORDINARY_SOURCE_KINDS, type NativeVisibilityAction, type NativeVisibilityResponse } from '@hapi/protocol/codexNativeVisibility'
+import { isNativeBackgroundThread, type NativeVisibilityAction, type NativeVisibilityResponse } from '@hapi/protocol/codexNativeVisibility'
 import { NativeVisibilityStore, directoryGroupId, directoryProjectId, directorySnapshot, observeDirectoryThread, observeDirectoryProject, visibleThreadIds, visibilityState, type VisibilityEndpoint } from './visibility'
 
 export type NativeEndpointConfig = NativeConfig & {
@@ -30,6 +30,7 @@ const EndpointSchema = z.object({
     namespace: z.string(),
     token: z.string().optional(),
     desktopStatePath: z.string().optional(),
+    desktopStateEndpointId: z.string().min(1).optional(),
     desktopHostId: z.string().optional(),
     desktopPlatform: desktopPlatformSchema,
     defaultCwd: z.string().optional(),
@@ -45,7 +46,7 @@ export function parseNativeSessionId(id: string): { endpointId: string; threadId
 }
 export function configuredNativeEndpoints(): NativeEndpointConfig[] {
     if (process.env.HAPI_CODEX_NATIVE_ENDPOINTS) {
-        const endpoints = z.array(EndpointSchema).max(16).parse(JSON.parse(process.env.HAPI_CODEX_NATIVE_ENDPOINTS))
+        const endpoints = z.array(EndpointSchema).parse(JSON.parse(process.env.HAPI_CODEX_NATIVE_ENDPOINTS))
         if (new Set(endpoints.map(endpoint => endpoint.id)).size !== endpoints.length) throw new Error('Duplicate native endpoint ID')
         return endpoints
     }
@@ -158,7 +159,6 @@ export class NativeRegistry {
                 source: 'settings' as const
             }))
         ]
-        if (configs.length > 16) throw new Error('Native machine limit reached')
         if (new Set(configs.map(config => config.id)).size !== configs.length) {
             throw new Error('Duplicate native machine ID across environment and settings.json')
         }
@@ -188,7 +188,10 @@ export class NativeRegistry {
         // "local" belongs to one Desktop's state file. Other Desktops may also have a "local".
         let desktop: { platform?: NativeEndpointConfig['desktopPlatform']; localEndpointId?: string } | undefined
         if (config.source === 'runner') desktop = { platform: config.desktopPlatform, localEndpointId: config.id }
-        if (config.desktopStatePath && config.desktopHostId) {
+        if (config.desktopStateEndpointId) {
+            const owner = this.get(config.namespace!, config.desktopStateEndpointId)
+            desktop = { localEndpointId: owner?.config.id, platform: config.desktopPlatform ?? owner?.config.desktopPlatform }
+        } else if (config.desktopStatePath && config.desktopHostId) {
             const peers = this.endpoints.map(endpoint => endpoint.config).filter(peer =>
                 peer.namespace === config.namespace && peer.desktopStatePath === config.desktopStatePath)
             const local = peers.filter(peer => peer.desktopHostId === 'local')
@@ -214,11 +217,10 @@ export class NativeRegistry {
     async add(namespace: string, input: NewNativeEndpoint) {
         if (!this.machineSettings) throw new Error('Native machine settings are unavailable')
         await this.refresh()
-        if (this.endpoints.filter(entry => entry.config.source !== 'runner').length >= 16) throw new Error('Native machine limit reached')
         if (this.visible(namespace).some(endpoint => endpoint.config.endpoint === input.address)) {
             throw new Error('This native connection is already configured')
         }
-        const saved = await this.machineSettings.add(namespace, input, this.configs.length)
+        const saved = await this.machineSettings.add(namespace, input)
         await this.refreshing
         await this.refresh()
         return this.summary(this.get(namespace, saved.id)!.config)
@@ -241,6 +243,8 @@ export class NativeRegistry {
         return id ? endpoints.find(endpoint => endpoint.config.id === id) : endpoints[0]
     }
     private bindDesktopAccess(config: NativeEndpointConfig, service: NativeService) {
+        if (config.desktopStateEndpointId) service.setDesktopStateOwner(() =>
+            this.get(config.namespace!, config.desktopStateEndpointId)?.service)
         service.setDesktopAccess?.(async threadId => {
             const access = await this.visibility.desktopAccess(config.namespace!, config.id, threadId)
             if (access === 'detached') throw new Error('Desktop thread is detached')
@@ -249,7 +253,8 @@ export class NativeRegistry {
         return service
     }
     async registerDesktopRelay(namespace: string, machineId: string, label: string,
-        createService: (config: NativeEndpointConfig) => NativeService, socketKey: string) {
+        createService: (config: NativeEndpointConfig) => NativeService, socketKey: string,
+        platform?: NativeEndpointConfig['desktopPlatform']) {
         await this.refresh()
         const key = JSON.stringify([namespace, machineId])
         const direct = this.visible(namespace).filter(e => e.config.source !== 'runner' && e.config.legacyMachineIds?.includes(machineId))
@@ -258,11 +263,10 @@ export class NativeRegistry {
         if (current && current.socketKey !== socketKey) throw new Error('A different Desktop socket is already connected on this machine')
         const established = current ?? direct[0]
         if (established) return { endpointId: established.config.id, active: false, unregister() {} }
-        if (this.desktopRelays.size >= 64) throw new Error('Desktop relay limit reached')
         const id = 'desktop-' + createHash('sha256').update(JSON.stringify([machineId, socketKey])).digest('hex').slice(0, 32)
         if (this.get(namespace, id)) throw new Error('Desktop endpoint identity is already configured')
         const config: NativeEndpointConfig = { id, namespace, label, endpoint: 'machine://' + id,
-            source: 'runner', legacyMachineIds: [machineId], desktopPlatform: 'macos' }
+            source: 'runner', legacyMachineIds: [machineId], desktopPlatform: platform }
         const entry = { config, service: this.bindDesktopAccess(config, createService(config)), socketKey }
         this.desktopRelays.set(key, entry)
         this.endpoints.push(entry)
@@ -373,13 +377,14 @@ export class NativeRegistry {
         const endpoint = this.get(namespace, endpointId)
         if (!endpoint) throw new Error('Native endpoint unavailable')
         const state = await this.visibility.read(namespace, endpointId)
-        const page = await nativeImportMembersPage(endpoint.service, group, options, state.threads, Boolean(endpoint.config.desktopStatePath))
+        const hasDesktop = Boolean(group && (await endpoint.service.desktop()).state)
+        const page = await nativeImportMembersPage(endpoint.service, group, options, state.threads, hasDesktop)
         const visible = new Set(visibleThreadIds(state))
         return { ...page, data: page.data.filter(thread => !visible.has(String(thread.id))) }
     }
     async importDesktopProjects(namespace: string, endpointId: string) {
         const endpoint = this.get(namespace, endpointId)!
-        const live = endpoint.config.desktopStatePath ? await endpoint.service.desktopWorkspaceLookup()?.unmappedProjects() : undefined
+        const live = await endpoint.service.desktopWorkspaceLookup()?.unmappedProjects()
         if (live) return live.map(project => ({ ...project, desktopProjectId: project.id, roots: (project.rootPaths ?? [project.path]).map(path => ({ path })) }))
         const state = await this.visibility.read(namespace, endpointId)
         const projects = new Map<string, { id: string; desktopProjectId: string; name: string; roots: { path: string }[] }>()
@@ -469,7 +474,7 @@ export class NativeRegistry {
     async applyDirectoryReconciliation(namespace: string, endpointId: string, data: { threads?: NativeRecord[]; projects?: NativeRecord[] }, versions: Record<string, number>): Promise<void> {
         const endpoint = this.get(namespace, endpointId)
         if (!endpoint) return
-        const threads = endpoint.config.desktopStatePath && data.threads?.length
+        const threads = data.threads?.length
             ? await endpoint.service.withDesktopWorkspaces(data.threads)
             : data.threads ?? []
         await this.changeState(namespace, endpointId, state => {
@@ -517,7 +522,7 @@ export class NativeRegistry {
             const project = record(params.project), projectId = text(project.id) ?? text(params.projectId)
             if (!projectId) return
             const endpoint = this.get(namespace, endpointId)!
-            if (endpoint.config.desktopStatePath) endpoint.service.invalidateDesktopWorkspaces()
+            endpoint.service.invalidateDesktopWorkspaces()
             const state = await this.visibility.read(namespace, endpointId)
             if (!state.projects.some(project => project.id === projectId) && !Object.values(state.threads).some(thread => directoryProjectId(thread) === projectId)) return
             if (params.changeType === 'deleted') {
@@ -578,11 +583,9 @@ export class NativeRegistry {
         }
         if (event.method === 'thread/started' && !text(observed.projectId) && !isNativeBackgroundThread(observed)) {
             const endpoint = this.get(namespace, endpointId)!
-            if (endpoint.config.desktopStatePath) {
-                const state = await this.visibility.read(namespace, endpointId)
-                if (state.projects.length && !state.threads[id]?.desktopProjectCleared)
-                    [observed] = await endpoint.service.withDesktopWorkspaces([observed])
-            }
+            const state = await this.visibility.read(namespace, endpointId)
+            if (state.projects.length && !state.threads[id]?.desktopProjectCleared)
+                [observed] = await endpoint.service.withDesktopWorkspaces([observed])
         }
         await this.observeThread(namespace, endpointId, observed, event.method === 'thread/started')
         if (event.method === 'thread/project/updated' && text(params.projectId)) {
@@ -622,8 +625,7 @@ export class NativeRegistry {
         if (!endpoint) throw new Error('Native endpoint unavailable')
         if (action.action === 'track-thread') {
             const response = record(await endpoint.service.readThread(action.threadId))
-            let thread: NativeRecord = { ...record(response.thread), id: action.threadId }
-            if (endpoint.config.desktopStatePath) [thread] = await endpoint.service.withDesktopWorkspaces([thread])
+            const [thread] = await endpoint.service.withDesktopWorkspaces([{ ...record(response.thread), id: action.threadId }])
             await this.trackCreated(namespace, endpointId, thread)
             if (text(thread.projectId)) {
                 const project = record(await endpoint.service.call('project/read', { projectId: thread.projectId }))
@@ -671,10 +673,8 @@ export class NativeRegistry {
         if (!select && !project) throw new Error('Select the native project before discovering its members')
         if (!select && project?.complete) return this.visibilitySnapshot(namespace, endpointId)
         const cursor = select ? undefined : project?.nextCursor ?? undefined
-        const page = endpoint.config.desktopStatePath
-            ? await nativeImportMembersPage(endpoint.service, { projectId }, { cursor, limit: 100 }, previous.threads, true)
-            : record(await endpoint.service.call('thread/list', { projectId, limit: 100, archived: false,
-                ...(cursor ? { cursor } : {}), sourceKinds: NATIVE_ORDINARY_SOURCE_KINDS, useStateDbOnly: true, sortKey: 'updated_at' }))
+        const page = await nativeImportMembersPage(endpoint.service, { projectId }, { cursor, limit: 100 }, previous.threads,
+            Boolean((await endpoint.service.desktop()).state))
         const nextCursor = text(page.nextCursor) ?? null
         if (nextCursor && (nextCursor === cursor || project?.visitedCursors?.includes(nextCursor))) throw new Error('Native project member cursor did not advance')
         const threads = (Array.isArray(page.data) ? page.data : []).map(record).filter(thread => text(thread.id) && !isNativeBackgroundThread(thread))

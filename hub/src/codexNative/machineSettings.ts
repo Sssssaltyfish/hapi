@@ -48,7 +48,7 @@ export type NewNativeEndpoint = {
 }
 
 function parsed(settings: Settings) {
-    const endpoints = z.array(endpointSchema).max(16).safeParse(settings.nativeCodexEndpoints ?? [])
+    const endpoints = z.array(endpointSchema).safeParse(settings.nativeCodexEndpoints ?? [])
     const names = z.array(nameSchema).safeParse(settings.nativeCodexDisplayNames ?? [])
     if (!endpoints.success || !names.success) {
         throw new Error('Invalid native machine configuration in settings.json')
@@ -70,7 +70,7 @@ export class NativeMachineSettings {
         return parsed(await readSettingsOrThrowCached(this.file))
     }
 
-    async add(namespace: string, input: NewNativeEndpoint, reservedCount = 0): Promise<StoredNativeEndpoint> {
+    async add(namespace: string, input: NewNativeEndpoint): Promise<StoredNativeEndpoint> {
         const endpoint = endpointSchema.parse({
             id: randomUUID(),
             namespace,
@@ -81,7 +81,6 @@ export class NativeMachineSettings {
         })
         return updateSettings(this.file, settings => {
             const current = parsed(settings)
-            if (current.endpoints.length + reservedCount >= 16) throw new Error('Native machine limit reached')
             if (current.endpoints.some(existing => existing.namespace === namespace && existing.endpoint === endpoint.endpoint)) {
                 throw new Error('This native connection is already configured')
             }

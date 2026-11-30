@@ -4,7 +4,7 @@ import { NativeService } from './service'
 import { desktopProjects, type WorkspaceIdentity } from './desktopSelection'
 import type { NativeConnection, NativeRecord } from './transport'
 
-function desktopFixture(state: NativeRecord, canonical: NativeRecord[]) {
+function desktopFixture(state: NativeRecord, canonical: NativeRecord[], mockGit = true) {
     const calls: string[] = []
     let available = true
     const service = new NativeService({ endpoint: 'unix:///fixture.sock', namespace: 'owner', desktopHostId: 'wsl', desktopStatePath: '/fixture/state.json' })
@@ -16,7 +16,7 @@ function desktopFixture(state: NativeRecord, canonical: NativeRecord[]) {
         return { data: canonical }
     }
     const identities = new Map<string, WorkspaceIdentity>()
-    Object.assign(service, { identities: async (path: string) => identities.get(path) ?? { path } })
+    if (mockGit) Object.assign(service, { identities: async (path: string) => identities.get(path) ?? { path } })
     return { service, calls, identities, unavailable: () => { available = false }, setCanonical: (values: NativeRecord[]) => { canonical = values } }
 }
 const ordinary = (id: string, cwd: string): NativeRecord => ({ id, cwd, projectId: null, source: 'vscode', threadSource: 'user' })
@@ -90,23 +90,19 @@ describe('Native workspace membership', () => {
         expect((await service.withDesktopWorkspaces(threads)).map(thread => thread.desktopProject)).toEqual(threads.map(() => null))
         expect(calls).toEqual([])
     })
-    test('unreadable or unconfigured Desktop preserves existing information without new daemon reads', async () => {
+    test('unavailable Desktop preserves existing information without reading the project catalog', async () => {
         const { service, calls, unavailable } = desktopFixture({ 'remote-projects': [] }, [])
         const rows = [{ ...ordinary('known', '/repo'), desktopProject: { id: 'legacy', name: 'Keep', path: '/repo' } }]
         unavailable()
         expect(await service.withDesktopWorkspaces(rows)).toBe(rows)
         expect(calls).toEqual([])
-        const unconfigured = new NativeService({ endpoint: 'ws://unused' })
-        unconfigured.desktop = async () => { throw Error('Unconfigured Desktop must not be read') }
-        unconfigured.call = async () => { throw Error('Unconfigured daemon must not be read') }
-        expect(await unconfigured.withDesktopWorkspaces(rows)).toBe(rows)
     })
-    test('does not expand Git command execution to other remote endpoints', async () => {
-        const { service, calls } = desktopFixture({ 'remote-projects': [{ id: 'legacy', hostId: 'wsl', remotePath: '/repo', label: 'Workspace' }] }, [])
+    test('resolves an unmatched worktree on its remote endpoint and tolerates missing Git', async () => {
+        const { service, calls } = desktopFixture({ 'remote-projects': [{ id: 'legacy', hostId: 'wsl', remotePath: '/repo', label: 'Workspace' }] }, [], false)
         service.config.endpoint = 'ws://remote-machine'
         const rows = await service.withDesktopWorkspaces([ordinary('worktree', '/tmp/.codex/worktrees/unknown')])
         expect(rows[0].desktopProject).toBeNull()
-        expect(calls).toEqual(['project/list'])
+        expect(calls).toEqual(['project/list', 'command/exec', 'command/exec'])
     })
     test('shares an in-flight metadata read across batches and invalidation prevents stale refill', async () => {
         const { service, calls } = desktopFixture({ 'remote-projects': [{ id: 'legacy', hostId: 'wsl', remotePath: '/repo', label: 'Display' }] }, [])

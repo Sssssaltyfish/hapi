@@ -89,7 +89,8 @@ export function registerDesktopRelaySocket(socket: CliSocketWithData, namespace:
             return
         }
         if (!info || typeof info.socketKey !== 'string' || !/^[0-9a-f]{64}$/.test(info.socketKey)
-            || typeof info.label !== 'string' || !info.label.trim() || info.label.length > 128) {
+            || typeof info.label !== 'string' || !info.label.trim() || info.label.length > 128
+            || (info.platform !== undefined && !['windows', 'macos', 'linux'].includes(info.platform))) {
             ack({ error: 'Invalid Desktop relay registration' })
             return
         }
@@ -103,7 +104,7 @@ export function registerDesktopRelaySocket(socket: CliSocketWithData, namespace:
                         () => channels.delete(id))
                     channels.set(id, channel)
                     return channel
-                })), info.socketKey)
+                })), info.socketKey, info.platform)
             if (!socket.connected) {
                 result.unregister()
                 return

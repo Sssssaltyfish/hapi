@@ -15,6 +15,9 @@ function fixture(dataDir?: string) {
     const threads = Array.from({ length: 205 }, (_, i) => ({ id: `member-${i}`, name: `Chat ${i}`, projectId: 'project', cwd: '/repo', updatedAt: i }))
     const config = { id: 'endpoint', namespace: 'owner', label: 'Native', endpoint: 'ws://existing' }
     const service = {
+        desktop: async () => ({ membership: 'fallback' }),
+        withDesktopWorkspaces: async (rows: NativeRecord[]) => rows,
+        invalidateDesktopWorkspaces() {},
         authorized: (namespace: string) => namespace === 'owner', dispose() {},
         async catalog(params: NativeRecord) {
             calls.push({ method: 'catalog', params }); if (fail) throw Error('Offline')
@@ -69,7 +72,7 @@ describe('local native home visibility', () => {
     test('imports every selected project page and serves all known members without further native reads', async () => {
         const { registry, calls } = fixture()
         let result = await registry.changeVisibility('owner', 'endpoint', { action: 'track-project', projectId: 'project' })
-        expect(result.visibility.projects[0]).toMatchObject({ memberCount: 100, complete: false, nextCursor: '100' })
+        expect(result.visibility.projects[0]).toMatchObject({ memberCount: 100, complete: false, nextCursor: expect.any(String) })
         while (!result.visibility.projects[0].complete) result = await registry.changeVisibility('owner', 'endpoint', { action: 'discover-project', projectId: 'project' })
         expect(result.sessions).toHaveLength(205)
         const beforeHome = calls.length

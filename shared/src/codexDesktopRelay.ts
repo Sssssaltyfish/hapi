@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer'
 
 // A connector exposes one locally selected daemon. Channel IDs only have
 // meaning on the authenticated Socket.IO connection that opened them.
-export type RelayRegistration = { label: string; socketKey: string }
+export type RelayRegistration = { label: string; socketKey: string; platform?: 'windows' | 'macos' | 'linux' }
 export type RelayRegistrationResult = { endpointId: string; active: boolean } | { error: string }
 export type RelayChunk = { id: string; data: Uint8Array | ArrayBuffer; final: boolean }
 type DataEvent = (chunk: RelayChunk, received: (ok: boolean) => void) => void

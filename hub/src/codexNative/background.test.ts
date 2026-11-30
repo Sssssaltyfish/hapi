@@ -18,6 +18,8 @@ function fixture(legacyRows: NativeRecord[] = []) {
     ]
     const calls: Array<{ method: string; params: NativeRecord }> = []
     const service = {
+        desktop: async () => ({ membership: 'fallback' }),
+        withDesktopWorkspaces: async (rows: NativeRecord[]) => rows,
         authorized: (namespace: string) => namespace === 'owner',
         async readThread(threadId: string) { calls.push({ method: 'thread/read', params: { threadId } }); return { thread: rows.find(row => row.id === threadId) } },
         async call(method: string, raw: unknown) {
