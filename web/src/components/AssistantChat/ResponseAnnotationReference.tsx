@@ -8,7 +8,13 @@ import { useResponseAnnotationSession } from './ResponseAnnotationSession'
 const ResponseAnnotationsContext = createContext<readonly ResponseAnnotation[] | { annotations: readonly ResponseAnnotation[]; partId?: string } | undefined>(undefined)
 export const ResponseAnnotationsProvider = ResponseAnnotationsContext.Provider
 
-export function ResponseAnnotationReference({ index, children }: { index: number; children: ReactNode }) {
+function findAnnotation(annotations: readonly ResponseAnnotation[] | null | undefined, index: number, id?: string) {
+    const positional = annotations?.[index - 1]
+    if (!id) return positional
+    return annotations?.find(annotation => annotation.id === id) ?? (positional?.id ? undefined : positional)
+}
+
+export function ResponseAnnotationReference({ index, annotationId, children }: { index: number; annotationId?: string; children: ReactNode }) {
     const context = useContext(ResponseAnnotationsContext)
     const session = useResponseAnnotationSession()
     const annotations = context && 'annotations' in context ? context.annotations : context
@@ -24,7 +30,7 @@ export function ResponseAnnotationReference({ index, children }: { index: number
     useEffect(() => {
         setResolved(null); setFailed(false); setLoading(false); setOpen(false)
         return () => { openIntent.current++; request.current?.abort() }
-    }, [partId])
+    }, [partId, index, annotationId])
     const cancelOpening = useCallback(() => {
         openIntent.current++
         request.current?.abort()
@@ -43,8 +49,9 @@ export function ResponseAnnotationReference({ index, children }: { index: number
             document.removeEventListener('focusin', cancelOutside, true)
         }
     }, [loading, cancelOpening])
+    const annotation = findAnnotation(annotations, index, annotationId) ?? findAnnotation(resolved, index, annotationId)
     const load = async () => {
-        if (!session || !partId || annotations?.[index - 1] || resolved?.[index - 1]) return
+        if (!session || !partId || annotation) return
         request.current?.abort()
         const controller = new AbortController()
         request.current = controller
@@ -70,7 +77,6 @@ export function ResponseAnnotationReference({ index, children }: { index: number
     const { t } = useTranslation()
     // Documents and user-authored examples outside an assistant reply remain literal.
     if (!context) return <>{children}</>
-    const annotation = annotations?.[index - 1] ?? resolved?.[index - 1]
     return <Popover.Root open={open} onOpenChange={value => { void changeOpen(value) }}>
         <Popover.Trigger asChild>
             <button ref={trigger} type="button" aria-label={t('message.quoteReference', { index })} aria-busy={loading}

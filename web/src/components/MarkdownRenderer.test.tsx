@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { I18nProvider } from '@/lib/i18n-context'
+import { serializeResponseAnnotations, splitResponseAnnotations } from '@/lib/responseAnnotations'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ResponseAnnotationsProvider } from './AssistantChat/ResponseAnnotationReference'
 
@@ -62,21 +63,23 @@ describe('MarkdownRenderer', () => {
     })
 
     it('renders reply annotation references and opens the matching quote and note', async () => {
-        const { container } = render(<I18nProvider><ResponseAnnotationsProvider value={[
-            { text: 'First selection', annotation: 'First note' },
+        const id = '00000000-0000-4000-8000-000000000001'
+        const prompt = serializeResponseAnnotations('', [
+            { id, text: 'First selection', annotation: 'First note' },
             { text: 'Second selection', annotation: 'Second note' },
-        ]}>
-            <MarkdownRenderer content={'Fixed. :codex-annotation{index="1"}:codex-annotation{index="2"}'} />
+        ])
+        const { container } = render(<I18nProvider><ResponseAnnotationsProvider value={splitResponseAnnotations(prompt).annotations}>
+            <MarkdownRenderer content={`Fixed. :codex-annotation{index="1"}:codex-annotation{index="2" id="${id}"}`} />
         </ResponseAnnotationsProvider></I18nProvider>)
         expect(container.textContent).not.toContain(':codex-annotation')
         fireEvent.click(screen.getByRole('button', { name: 'Quote 2' }))
-        expect(await screen.findByText('Second selection')).toBeTruthy()
-        expect(screen.getByText('Second note')).toBeTruthy()
-        expect(screen.queryByText('First selection')).toBeNull()
+        expect(await screen.findByText('First selection')).toBeTruthy()
+        expect(screen.getByText('First note')).toBeTruthy()
+        expect(screen.queryByText('Second selection')).toBeNull()
     })
 
     it('keeps examples literal and shows an unavailable reference when earlier context is absent', async () => {
-        const marker = ':codex-annotation{index="6"}'
+        const marker = ':codex-annotation{index="6" id="00000000-0000-4000-8000-000000000001"}'
         const { container, rerender } = render(<I18nProvider><MarkdownRenderer standalone content={marker} /></I18nProvider>)
         expect(container.textContent).toBe(marker)
         rerender(<I18nProvider><ResponseAnnotationsProvider value={[]}>

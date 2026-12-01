@@ -40,7 +40,7 @@ import { remarkSessionPathLinks } from '@/lib/remark-session-path-links'
 import { buildSessionReferencePath, parseSessionPathHref } from '@/lib/sessionReference'
 import { UriConfirmDialog } from '@/components/UriConfirmDialog'
 import { DEFAULT_OPEN_EXTERNAL_LINKS_IN_NEW_TAB, useOpenExternalLinksInNewTab } from '@/hooks/useOpenExternalLinksInNewTab'
-import { remarkResponseAnnotations, responseAnnotationIndex } from '@/lib/remark-response-annotations'
+import { parseResponseAnnotationHref, remarkResponseAnnotations } from '@/lib/remark-response-annotations'
 import { ChatMarkdownImage } from '@/components/assistant-ui/markdown-image'
 import { classifyScheme, denyOnlyTransform, hasScheme, isDeniedScheme, isExternalHttpHref, normalizedScheme } from '@/lib/markdown-uri-policy'
 export { classifyScheme, denyOnlyTransform, isExternalHttpHref } from '@/lib/markdown-uri-policy'
@@ -776,11 +776,11 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
     const targetSessionId = typeof props.href === 'string' ? parseSessionPathHref(props.href) : null
     const fileBase = useContext(MarkdownFileBaseContext)
     const rel = props.target === '_blank' ? (props.rel ?? 'noreferrer') : props.rel
-    const annotationIndex = responseAnnotationIndex(props.href)
+    const annotation = parseResponseAnnotationHref(props.href)
     const nativeThread = typeof props.href === 'string' ? parseNativeThreadHref(props.href) : null
 
-    if (annotationIndex !== null) {
-        return <ResponseAnnotationReference index={annotationIndex}>{props.children}</ResponseAnnotationReference>
+    if (annotation) {
+        return <ResponseAnnotationReference {...annotation}>{props.children}</ResponseAnnotationReference>
     }
 
     if (nativeThread) return <NativeThreadAnchor {...props} reference={nativeThread} />
