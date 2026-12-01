@@ -5,10 +5,11 @@ type MarkdownNode = {
     children?: MarkdownNode[]
 }
 
-export function responseAnnotationIndex(href: string | undefined): number | null {
-    const match = /^hapi-annotation:([1-9]\d*)$/.exec(href ?? '')
-    const index = match ? Number(match[1]) : NaN
-    return Number.isSafeInteger(index) ? index : null
+export function parseResponseAnnotationHref(href: string | undefined) {
+    const match = /^hapi-annotation:([1-9]\d*)(?:\/([\w-]+))?$/.exec(href ?? '')
+    if (!match) return null
+    const index = Number(match[1])
+    return Number.isSafeInteger(index) ? { index, annotationId: match[2] } : null
 }
 
 /** Interpret Codex's inline references only in prose, preserving code and links. */
@@ -21,12 +22,14 @@ export function remarkResponseAnnotations() {
                 const value = child.value ?? ''
                 const parts: MarkdownNode[] = []
                 let offset = 0
-                for (const match of value.matchAll(/:codex-annotation\{\s*index\s*=\s*(?:"([1-9]\d*)"|'([1-9]\d*)')\s*\}/g)) {
+                const directive = /:codex-annotation\{\s*index\s*=\s*(["'])([1-9]\d*)\1(?:\s+id\s*=\s*(["'])([\w-]+)\3)?\s*\}/g
+                for (const match of value.matchAll(directive)) {
                     const start = match.index!
-                    const index = Number(match[1] ?? match[2])
+                    const index = Number(match[2])
                     if (value[start - 1] === ':' || !Number.isSafeInteger(index)) continue
                     if (start > offset) parts.push({ type: 'text', value: value.slice(offset, start) })
-                    parts.push({ type: 'link', url: `hapi-annotation:${index}`, children: [{ type: 'text', value: match[0] }] })
+                    const url = `hapi-annotation:${index}${match[4] ? '/' + match[4] : ''}`
+                    parts.push({ type: 'link', url, children: [{ type: 'text', value: match[0] }] })
                     offset = start + match[0].length
                 }
                 if (!parts.length) return [child]

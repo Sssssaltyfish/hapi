@@ -11,6 +11,7 @@ export type ResponseAnnotationSource = {
 }
 
 export type ResponseAnnotation = {
+    id?: string
     text: string
     annotation?: string
     source?: ResponseAnnotationSource
@@ -166,6 +167,7 @@ function parseAnnotation(value: unknown): ResponseAnnotation | null {
         } satisfies ResponseAnnotationSource : undefined
     return {
         text: entry.text,
+        ...(typeof entry.id === 'string' && entry.id ? { id: entry.id } : {}),
         ...(typeof entry.annotation === 'string' && entry.annotation ? { annotation: entry.annotation } : {}),
         ...(source ? { source } : {}),
     }
