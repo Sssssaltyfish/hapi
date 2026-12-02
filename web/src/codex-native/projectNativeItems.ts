@@ -6,6 +6,7 @@ import { nativeReasoningMessageId, nativeReasoningParts } from './nativeReasonin
 import { getInlineMediaMimeType } from '@/lib/generatedInlineMedia'
 import { projectNativeUserText } from './skillReferences'
 import { COMPUTER_USE_APPROVAL, computerUseApproval } from './computerUseApproval'
+import { NATIVE_REQUEST_PREFIX } from '@/lib/native-response-groups'
 
 function nativePatchChanges(value: unknown): NativeRecord {
     if (!Array.isArray(value)) return record(value)
@@ -283,7 +284,7 @@ export function projectNativeItems(
                   : request.method === 'item/fileChange/requestApproval'
                     ? 'CodexPatch'
                     : appApproval ? COMPUTER_USE_APPROVAL : 'native_request_unsupported'
-        const toolId = appApproval ? `native:approval:${id}` : source ? `native:${source.item.id}` : id
+        const toolId = source ? `native:${source.item.id}` : name === 'native_request_unsupported' ? id : NATIVE_REQUEST_PREFIX + id
         const args = appApproval ?? request.params
         if (!source && at !== undefined)
             tool(

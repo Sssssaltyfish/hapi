@@ -2,8 +2,23 @@ import { expect, it } from 'vitest'
 import { normalizeDecryptedMessage } from '@/chat/normalize'
 import { reduceChatBlocks } from '@/chat/reducer'
 import type { NormalizedMessage } from '@/chat/types'
+import { buildMaterializedTimelineRows } from '@/lib/assistant-runtime'
+import { StableChatTimeline } from '@/lib/stable-chat-timeline'
 import { createNativeItemProjector, projectNativeItems } from './projectNativeItems'
-import type { NativeItemEntry } from './types'
+import type { NativeItemEntry, NativeRequest } from './types'
+
+it('removes a resolved server request from the timeline while retaining its neighboring history', () => {
+    const timeline = new StableChatTimeline()
+    const show = (requests: NativeRequest[]) => {
+        const projection = projectNativeItems([{ startedAtMs: 10, item: { id: 'text', type: 'agentMessage', text: 'Checking' } }], requests)
+        const messages = projection.messages.map(normalizeDecryptedMessage).filter((m): m is NormalizedMessage => m !== null)
+        const { blocks } = reduceChatBlocks(messages, { requests: projection.requests })
+        return timeline.update(buildMaterializedTimelineRows(blocks))
+    }
+    const initial = show([])
+    expect(show([{ id: 7, receivedAt: 20, method: 'item/commandExecution/requestApproval', params: {} }])).toHaveLength(2)
+    expect(show([]).map(row => row.message.id)).toEqual(initial.map(row => row.message.id))
+})
 
 it('keeps daemon reasoning parts separate and marks only the latest visible part of the active turn', () => {
     const entries: NativeItemEntry[] = [

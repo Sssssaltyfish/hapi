@@ -19,7 +19,7 @@ import { orderItemsById } from '@/lib/attachmentOrder'
 import { type ResponseAnnotation, type ResponseAnnotationTarget } from '@/lib/responseAnnotations'
 import { splitCodexInputContext } from '@/lib/codexInputContext'
 import { parseNativeQuestionReply } from '@/lib/nativeQuestionReply'
-import { getNativeResponseGroupingKey } from '@/lib/native-response-groups'
+import { getNativeResponseGroupingKey, isTransientNativeRequest } from '@/lib/native-response-groups'
 import {
     StableChatTimeline,
     convertTimelineProjection,
@@ -627,8 +627,8 @@ export function buildMaterializedTimelineRows(blocks: readonly VisibleChatBlock[
             createdAt: Math.min(...group.map(block => block.createdAt)),
             metadataKey: JSON.stringify([timestamp, derived, toolGroupsCollapsed]),
             toolGroupsCollapsed,
-            transient: first.kind === 'user-text' && first.status !== undefined &&
-                (first.status !== 'sent' || first.id === first.localId),
+            transient: isTransientNativeRequest(first) || (first.kind === 'user-text' && first.status !== undefined &&
+                (first.status !== 'sent' || first.id === first.localId)),
             project(id, materialized, previous) {
                 const materializedTimestamp = role === 'assistant'
                     ? Math.max(...materialized.map(getBlockPresentationTimestamp))
