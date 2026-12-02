@@ -53,6 +53,32 @@ it('checks current pending requests through a previously captured approval handl
     expect(codexNativeAction).toHaveBeenCalledTimes(1)
 })
 
+it('projects a Computer Use consent form and answers only the scope offered by the card', async () => {
+    const request = { id: 7, method: 'mcpServer/elicitation/request', receivedAt: 100, params: {
+        serverName: 'node_repl', mode: 'form', message: 'Allow Codex to use Task Manager?',
+        _meta: { connector_id: 'computer-use', codex_approval_kind: 'mcp_tool_call', tool_params: { app: 'Taskmgr.exe' } },
+        requestedSchema: { type: 'object', properties: {} },
+    } }
+    const state = () => projectNativeItems([], [request]).requests
+    expect(state()['7']).toMatchObject({ tool: 'Computer Use', arguments: { app: 'Taskmgr.exe', message: request.params.message } })
+    const codexNativeAction = vi.fn().mockResolvedValue({ resolved: true })
+    const adapter = createNativeSessionApiAdapter({ codexNativeAction } as unknown as ApiClient, {
+        sessionId: 'session', threadId: 'thread', setSettingsError: vi.fn(),
+        getState: () => ({ model: null, projectedRequests: state(), thread: {
+            requests: [request], detail: {}, refreshDetail: vi.fn(), applySettings: vi.fn(),
+        } }),
+    })
+    await adapter.approvePermission('session', '7')
+    expect(codexNativeAction).toHaveBeenLastCalledWith('thread', 'requests/7', { result: { action: 'accept', content: {} } })
+    await adapter.denyPermission('session', '7')
+    expect(codexNativeAction).toHaveBeenLastCalledWith('thread', 'requests/7', { result: { action: 'decline', content: null } })
+    await expect(adapter.approvePermission('session', '7', { decision: 'approved_for_session' })).rejects.toThrow()
+    request.params.requestedSchema.properties = { choice: { type: 'string' } }
+    expect(state()['7']).toBeUndefined()
+    await expect(adapter.approvePermission('session', '7')).rejects.toThrow('mcpServer/elicitation/request')
+    expect(codexNativeAction).toHaveBeenCalledTimes(2)
+})
+
 it('dismisses a Native async question with an empty reply and lets the current turn continue', async () => {
     const questionItem = { item: { id: 'question', type: 'agentMessage', questions: [{ title: 'Continue?', options: ['Yes'] }] } }
     const projected = projectNativeItems([questionItem], [])

@@ -8,6 +8,7 @@ import { getPermissionReplyStyle } from '@hapi/protocol'
 import { getInputStringAny } from '@/lib/toolInputUtils'
 import { useTranslation } from '@/lib/use-translation'
 import { isAsyncRequestUserInput } from '@/components/ToolCard/requestUserInput'
+import { COMPUTER_USE_APPROVAL } from '@/codex-native/computerUseApproval'
 
 function isToolAllowedForSession(toolName: string, toolInput: unknown, allowedTools: string[] | undefined): boolean {
     if (!allowedTools || allowedTools.length === 0) return false
@@ -120,7 +121,8 @@ export function PermissionFooter(props: {
         () => getPermissionReplyStyle(props.metadata?.flavor, props.tool.name),
         [props.metadata, props.tool.name]
     )
-    const decision = replyStyle === 'decision'
+    const computerUse = props.tool.name === COMPUTER_USE_APPROVAL
+    const decision = replyStyle === 'decision' && !computerUse
     const allowTools = replyStyle === 'allowTools'
 
     if (!permission) return null
@@ -154,7 +156,7 @@ export function PermissionFooter(props: {
         || toolName === 'ExitPlanMode'
         || toolName === 'CursorCreatePlan'
 
-    const canAllowForSession = !decision && isPending && !hideAllowForSession
+    const canAllowForSession = !computerUse && !decision && isPending && !hideAllowForSession
     const canAllowAllEdits = allowTools && isPending && isEditTool
 
     const approve = async () => {
@@ -225,6 +227,10 @@ export function PermissionFooter(props: {
     return (
         <div className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-bg)] p-3">
             <div className="text-xs font-medium text-[var(--app-hint)]">{summary}</div>
+            {computerUse ? <div className="mt-2 break-words text-sm">
+                <div>{getInputStringAny(props.tool.input, ['message'])}</div>
+                <div className="text-xs text-[var(--app-hint)]">{getInputStringAny(props.tool.input, ['app'])}</div>
+            </div> : null}
 
             {error ? (
                 <div className="mt-2 rounded-xl border border-[var(--app-badge-error-border)] bg-[var(--app-badge-error-bg)] px-3 py-2 text-xs text-[var(--app-badge-error-text)]">

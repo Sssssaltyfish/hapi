@@ -5,6 +5,7 @@ import { nativeCollaborationTool, nativeSubagentEvent } from './nativeCollaborat
 import { nativeReasoningMessageId, nativeReasoningParts } from './nativeReasoning'
 import { getInlineMediaMimeType } from '@/lib/generatedInlineMedia'
 import { projectNativeUserText } from './skillReferences'
+import { COMPUTER_USE_APPROVAL, computerUseApproval } from './computerUseApproval'
 
 function nativePatchChanges(value: unknown): NativeRecord {
     if (!Array.isArray(value)) return record(value)
@@ -266,7 +267,8 @@ export function projectNativeItems(
     }
     for (const request of requests) {
         const id = String(request.id)
-        const source = entries.find((entry) => entry.item.id === request.params.itemId)
+        const appApproval = computerUseApproval(request)
+        const source = !appApproval && request.params.itemId ? entries.find((entry) => entry.item.id === request.params.itemId) : undefined
         const at =
             source?.startedAtMs ??
             source?.completedAtMs ??
@@ -280,16 +282,17 @@ export function projectNativeItems(
                   ? 'CodexBash'
                   : request.method === 'item/fileChange/requestApproval'
                     ? 'CodexPatch'
-                    : 'native_request_unsupported'
-        const toolId = source ? `native:${source.item.id}` : id
+                    : appApproval ? COMPUTER_USE_APPROVAL : 'native_request_unsupported'
+        const toolId = appApproval ? `native:approval:${id}` : source ? `native:${source.item.id}` : id
+        const args = appApproval ?? request.params
         if (!source && at !== undefined)
             tool(
                 toolId,
                 at,
                 name,
-                { ...request.params, nativeRequestReceivedAt: request.receivedAt },
+                { ...args, nativeRequestReceivedAt: request.receivedAt },
                 name === 'native_request_unsupported'
-                    ? 'This request requires Codex Desktop'
+                    ? `HAPI cannot handle this request: ${request.method}`
                     : null,
                 name === 'native_request_unsupported'
             )
@@ -297,7 +300,7 @@ export function projectNativeItems(
             pending[id] = {
                 tool: name,
                 toolCallId: toolId,
-                arguments: request.params,
+                arguments: args,
                 createdAt: at,
             }
     }
