@@ -7,6 +7,7 @@ import { nativeModelSummaries } from './nativeModels'
 import { toAppServerServiceTier } from '@hapi/protocol/codexNativeModels'
 import { nativeAsyncReplyTurn, record } from './presentation'
 import { isNativeAsyncQuestionRequest } from '@/lib/nativeQuestionReply'
+import { computerUseApproval } from './computerUseApproval'
 import type { useNativeThread } from './useNativeThread'
 import type { projectNativeItems } from './projectNativeItems'
 
@@ -202,12 +203,22 @@ export function createNativeSessionApiAdapter(
         }
         const request = thread.requests.find((value) => String(value.id) === requestId)
         if (!request) return
+        if (computerUseApproval(request)) {
+            const allow = property === 'approvePermission'
+            const decision = record(options).decision
+            if (decision !== undefined && decision !== (allow ? 'approved' : 'denied'))
+                throw new Error('This Computer Use prompt accepts only Allow or Deny')
+            await nativeAction(`requests/${encodeURIComponent(requestId)}`, {
+                result: { action: allow ? 'accept' : 'decline', content: allow ? {} : null },
+            })
+            return
+        }
         const isQuestion = request.method === 'item/tool/requestUserInput'
         const isApproval =
             request.method === 'item/commandExecution/requestApproval' ||
             request.method === 'item/fileChange/requestApproval'
         if (!isQuestion && !isApproval)
-            throw new Error('This native request requires Codex Desktop')
+            throw new Error(`HAPI cannot handle this request: ${request.method}`)
         const supplied = record(options)
         if (isQuestion) {
             const answers = Object.fromEntries(
