@@ -3149,6 +3149,27 @@ describe('gap recovery', () => {
         return state.messages.find(message => message.id === 'call-row')?.content
     }
 
+    it('keeps work emitted between the opening snapshot and the live subscription', async () => {
+        const id = sessionId('open-during-tool-call')
+        const prompt = makeUserMessage({ id: 'prompt', seq: 1, invokedAt: 1000, createdAt: 1000 })
+        const call = toolCallRow('call-row', 2, 2000, 'in_progress')
+        const openingPage = deferred<MessagesResponse>()
+        const subscribedPage = deferred<MessagesResponse>()
+        const getMessages = vi.fn()
+            .mockReturnValueOnce(openingPage.promise)
+            .mockReturnValueOnce(subscribedPage.promise)
+        const api = createApi(getMessages)
+
+        const opening = syncTailMessages(api, id)
+        const connected = recoverWindowAfterGapResume(api, id)
+        ingestIncomingMessages(id, [makeAgentMessage({ id: 'result', seq: 3, at: 3000 })])
+        subscribedPage.resolve(latestResponse([prompt, call], { epoch: 1 }))
+        openingPage.resolve(latestResponse([prompt], { epoch: 1 }))
+        await Promise.all([opening, connected])
+
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual(['prompt', 'call-row', 'result'])
+    })
+
     it('replaces a merged row with its current content after a gap resume', async () => {
         const id = sessionId('gap-recovery')
         const stale = toolCallRow('call-row', 10, 1_000, 'in_progress')

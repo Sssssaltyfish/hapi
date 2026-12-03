@@ -331,10 +331,7 @@ function AppInner() {
             ...invalidationKeys.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
             refreshAllAgyCatalogs(queryClient)
         ]
-        const refreshMessages = (selectedSessionId && api)
-            ? recoverWindowAfterGapResume(api, selectedSessionId)
-            : Promise.resolve()
-        Promise.all([...invalidations, refreshMessages])
+        Promise.all(invalidations)
             .catch((error) => {
                 console.error('Failed to invalidate queries on SSE connect:', error)
             })
@@ -344,7 +341,7 @@ function AppInner() {
                     endSync()
                 }
             })
-    }, [api, queryClient, selectedSessionId, startSync, endSync, reportSseConnect])
+    }, [queryClient, startSync, endSync, reportSseConnect])
 
     const handleSseDisconnect = useCallback((reason: string) => {
         // Only show reconnecting banner if we've already connected once
@@ -384,12 +381,11 @@ function AppInner() {
         // from an authoritative latest page (applied by id, keeping loaded
         // history) so in-place row updates (merged tool-call ticks) the replay
         // cannot deliver are recovered too.
-        recoverWindowAfterGapResume(api, selectedSessionId).catch((error) => {
-            console.error('Failed to recover the message window after an SSE gap:', error)
-        })
-        void reconcileQueuedStateAfterConnect(api, selectedSessionId).catch((error) => {
-            console.error('Failed to reconcile queued state after SSE connect:', error)
-        })
+        void recoverWindowAfterGapResume(api, selectedSessionId)
+            .then(() => reconcileQueuedStateAfterConnect(api, selectedSessionId, { syncTail: false }))
+            .catch((error) => {
+                console.error('Failed to reconcile the session after SSE connect:', error)
+            })
     }, [api, selectedSessionId])
 
     const translateIncomingToast = useCallback((title: string, body: string): { title: string; body: string } => {
