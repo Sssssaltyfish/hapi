@@ -1059,6 +1059,7 @@ export function useHappyRuntime(props: {
     historyLocators?: ReadonlyMap<string, TimelineHistoryLocator>
     nativeHistoryDirection?: 'older' | 'newer'
     cacheResetRevision?: string | number
+    hiddenBlockKeys?: ReadonlySet<string>
     toolGroupsCollapsed?: boolean
     grouping?: ToolGroupingPreferences
     viewMode?: 'tail' | 'history'
@@ -1192,7 +1193,8 @@ export function useHappyRuntime(props: {
         props.toolGroupsCollapsed,
         props.nativeHistoryDirection,
         props.grouping,
-    ), [timeline, props.blocks, props.historyLocators, props.toolGroupsCollapsed, props.nativeHistoryDirection, props.grouping])
+        props.hiddenBlockKeys,
+    ), [timeline, props.blocks, props.historyLocators, props.toolGroupsCollapsed, props.nativeHistoryDirection, props.grouping, props.hiddenBlockKeys])
     const timelineRows = timeline.getRows()
     const convertedMessages = useExternalMessageConverter({
         callback: convertTimelineProjection,

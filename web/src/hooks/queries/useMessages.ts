@@ -113,7 +113,11 @@ export function useMessages(
                 setMessageWindowTargetLock(sessionId, false)
             }
         }
-        if (getMessageWindowState(sessionId).viewMode === 'history') {
+        const window = getMessageWindowState(sessionId)
+        // A saved scroll position may still be in a window that reached the
+        // previous tail. Read forward from its cursor to pick up work done
+        // while away. Only a detached page needs to stay on historical paging.
+        if (window.viewMode === 'history' && window.requiresLatestReset) {
             setInitialSyncReadyKey(sessionId)
             return
         }

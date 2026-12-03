@@ -1350,9 +1350,6 @@ export function HappyThread(props: {
         }
 
         const setAtBottomMode = (atBottom: boolean) => {
-            if (atBottom === atBottomRef.current) {
-                return
-            }
             if (atBottom && (searchTargetHistoryLockRef.current || hasMoreNewerRef.current)) {
                 // A clamped/programmatic scroll can look like the bottom was
                 // reached while the historical search window is being mounted.
@@ -1365,8 +1362,18 @@ export function HappyThread(props: {
                 requestForwardPageRef.current()
                 return
             }
+            if (atBottom === atBottomRef.current) return
             atBottomRef.current = atBottom
             onViewModeChangeRef.current(atBottom ? 'tail' : 'history')
+        }
+
+        // Touching the end of a restored page need not move the viewport.
+        // Dispatch the gesture to whichever forward cursor owns the page.
+        const requestForwardAtEdge = () => {
+            if (hasMoreNewerRef.current) requestForwardPageRef.current()
+            else if (hasNewerMessagesRef.current) void requestNewerRef.current('user')
+            else return false
+            return true
         }
 
         let pointerResumeActive = false
@@ -1605,7 +1612,7 @@ export function HappyThread(props: {
                 && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
                 && !(event.target instanceof HTMLInputElement) && !(event.target instanceof HTMLTextAreaElement)
                 && !(event.target instanceof HTMLElement && event.target.isContentEditable)
-                && hasNewerMessagesRef.current && needsNewerCoverageRef.current()) void requestNewerRef.current('user')
+                && needsNewerCoverageRef.current()) requestForwardAtEdge()
             if (!UPWARD_SCROLL_KEYS.has(event.key)) {
                 keyboardResumeActive = false
             }
@@ -1708,8 +1715,7 @@ export function HappyThread(props: {
                 wheelIntentUntil = 0
                 if (event.deltaY > 0 && !outlineSeekPendingRef.current && !tailScrollInProgressRef.current && needsNewerCoverageRef.current()) {
                     if (historyLoaderRef.current.direction !== 'newer') cancelActiveHistoryLoad()
-                    if (hasNewerMessagesRef.current) void requestNewerRef.current('user')
-                    else if (viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= AUTO_SCROLL_RESUME_THRESHOLD_PX) {
+                    if (!requestForwardAtEdge() && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= AUTO_SCROLL_RESUME_THRESHOLD_PX) {
                         setAutoScrollMode(true)
                         setAtBottomMode(true)
                     }
@@ -1744,7 +1750,7 @@ export function HappyThread(props: {
         const handleTouchMove = (event: TouchEvent) => {
             if (isNestedScrollEvent(event)) return
             const y = event.touches[0]?.clientY
-            if (y !== undefined && lastTouchY !== null && y < lastTouchY - 1 && hasNewerMessagesRef.current && needsNewerCoverageRef.current()) void requestNewerRef.current('user')
+            if (y !== undefined && lastTouchY !== null && y < lastTouchY - 1 && needsNewerCoverageRef.current()) requestForwardAtEdge()
             if (y !== undefined && lastTouchY !== null && y > lastTouchY + 1 && needsViewportCoverageRef.current()) void requestOlderRef.current('user')
             lastTouchY = y ?? null
         }
@@ -3222,7 +3228,7 @@ export function HappyThread(props: {
                 </ThreadPrimitive.Viewport>
                 <SelectedTextQuote scope={contentRef} />
                 <NewMessagesIndicator count={props.unseenCount} onClick={scrollToBottom} />
-                {shouldRenderScrollToBottomButton(showScrollToBottom, props.unseenCount) ? (
+                {shouldRenderScrollToBottomButton(showScrollToBottom || Boolean(props.hasMoreNewerMessages || props.hasNewerMessages), props.unseenCount) ? (
                     <ScrollToBottomButton onClick={scrollToBottom} />
                 ) : null}
                 {props.outlineOpen ? (

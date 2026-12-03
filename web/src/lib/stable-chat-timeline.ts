@@ -171,10 +171,17 @@ export class StableChatTimeline {
     // A live block can change role or move to another response as its phase,
     // parent tool or neighbors arrive. Only retain cached fragments that the
     // current source window has not replaced.
-    private reconcileWindow(incoming: readonly MaterializedTimelineRow[], locators?: ReadonlyMap<string, TimelineHistoryLocator>, grouping?: ToolGroupingPreferences): void {
+    private reconcileWindow(incoming: readonly MaterializedTimelineRow[], locators?: ReadonlyMap<string, TimelineHistoryLocator>, grouping?: ToolGroupingPreferences, hiddenBlockKeys?: ReadonlySet<string>): void {
         const owner = new Map<string, MaterializedTimelineRow | null>()
         const represented = new Set<string>()
         const candidates = new Set(this.rows.filter(row => row.current).map(row => row.id))
+        // Intentionally hidden work must leave its cached row when a round
+        // finishes. A block merely outside the loaded page keeps its place.
+        for (const key of hiddenBlockKeys ?? []) {
+            owner.set(key, null)
+            const previous = this.aliases.get(key)
+            if (previous) candidates.add(previous)
+        }
         const claim = (block: ChatBlock, source: MaterializedTimelineRow | null) => {
             const key = `${block.kind}:${block.id}`
             owner.set(key, source)
@@ -240,6 +247,7 @@ export class StableChatTimeline {
         toolGroupsCollapsed?: boolean,
         continuousDirection?: HistoryDirection,
         grouping?: ToolGroupingPreferences,
+        hiddenBlockKeys?: ReadonlySet<string>,
     ): TimelineProjection[] {
         const locatableAliases = incoming.flatMap(source => source.sourceIds.filter(alias => locators?.has(alias)))
         const hasKnownHistory = [...this.known.values()].some(row => row.locators.size > 0)
@@ -263,7 +271,7 @@ export class StableChatTimeline {
             this.clock = 0
             this.ordinal = 0
         }
-        this.reconcileWindow(incoming, locators, grouping)
+        this.reconcileWindow(incoming, locators, grouping, hiddenBlockKeys)
         const current: string[] = []
         const pinned = new Set<string>()
         for (const source of incoming) {
@@ -311,7 +319,7 @@ export class StableChatTimeline {
             for (const key of atomicKeys(source.blocks)) row.requiredKeys.add(key)
             row.createdAt = Math.min(row.createdAt, source.createdAt)
             row.transient = source.transient
-            if (!current.includes(row.id)) current.push(row.id)
+            if (!pinned.has(row.id)) current.push(row.id)
             pinned.add(row.id)
             const previous = this.payloads.get(row.id)
             if (previous && mergedPayloads.length === 0 && previous.metadataKey === source.metadataKey && sameBlocks(source.blocks, previous.blocks)) {
@@ -374,19 +382,29 @@ export class StableChatTimeline {
             this.order.splice(boundary, 0, ...incomingHistory)
         }
 
-        // Insert around observed neighbors. Existing rows keep their relative
-        // order even when their payload was trimmed from the source window.
+        // A delivery acknowledgement or a history refresh can reorder rows
+        // already on screen. Use the reducer's order in their existing slots,
+        // keeping off-window history and stable row identities in place.
+        const indexed = new Set(this.order)
+        const observed = current.filter(id => indexed.has(id))
+        let nextObserved = 0
+        for (let index = 0; index < this.order.length; index++) {
+            if (pinned.has(this.order[index])) this.order[index] = observed[nextObserved++]
+        }
+
+        // Place new rows beside their observed neighbors.
         for (let index = 0; index < current.length; index++) {
             const id = current[index]
-            if (this.order.includes(id)) continue
-            const following = current.slice(index + 1).find(candidate => this.order.includes(candidate))
-            const preceding = current.slice(0, index).findLast(candidate => this.order.includes(candidate))
+            if (indexed.has(id)) continue
+            const following = current.slice(index + 1).find(candidate => indexed.has(candidate))
+            const preceding = current.slice(0, index).findLast(candidate => indexed.has(candidate))
             if (following) this.order.splice(this.order.indexOf(following), 0, id)
             else if (preceding) this.order.splice(this.order.indexOf(preceding) + 1, 0, id)
             else {
                 const at = this.order.findIndex(candidate => this.known.get(candidate)!.createdAt > this.known.get(id)!.createdAt)
                 this.order.splice(at < 0 ? this.order.length : at, 0, id)
             }
+            indexed.add(id)
         }
 
         // The active bounded reducer window is pinned. Finished projections
