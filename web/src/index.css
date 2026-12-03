@@ -814,6 +814,16 @@ mark.hapi-message-search-target {
     padding-bottom: 0.15rem;
 }
 
+.aui-md p .katex {
+    font-size: 1.05em;
+}
+
+/* KaTeX breaks at operators. A single indivisible expression can still
+   exceed a mobile viewport; keep that overflow within its paragraph. */
+.aui-md p:has(.katex) {
+    overflow-x: auto;
+}
+
 .aui-md :where(pre) {
     white-space: pre;
 }

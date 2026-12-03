@@ -227,35 +227,25 @@ function stripLinePrefix(value: string, prefix: string): string {
 
 function findBracketMathMatches(source: string, mask: ProtectedMask): BracketMathMatch[] {
     const matches: BracketMathMatch[] = []
-    let cursor = 0
+    const openings = /\\(?:\[|\()|\$+/g
+    let opening: RegExpExecArray | null
+    while ((opening = openings.exec(source))) {
+        const [delimiter] = opening
+        const start = opening.index
+        if (delimiter.startsWith('$$') || mask[start] || !isUnescapedDelimiter(source, start)) continue
+        const kind: MathKind = delimiter === '\\[' ? 'display' : 'inline'
+        const from = openings.lastIndex
+        const dollar = delimiter === '$'
+        if (dollar && (!source[from] || /\s/.test(source[from]))) continue
+        const closingDelimiter = dollar ? '$' : kind === 'display' ? '\\]' : '\\)'
+        const closingStart = findClosingDelimiter(source, closingDelimiter, from, mask)
+        if (closingStart <= from) continue
+        if (dollar && (/\s/.test(source[closingStart - 1]) || /[$\d]/.test(source[closingStart + 1] ?? '')
+            || /[\r\n]/.test(source.slice(from, closingStart)))) continue
 
-    while (cursor < source.length) {
-        const displayStart = findNextDelimiter(source, '\\[', cursor, mask)
-        const inlineStart = findNextDelimiter(source, '\\(', cursor, mask)
-
-        let start = -1
-        let kind: MathKind | null = null
-        if (displayStart >= 0 && (inlineStart < 0 || displayStart < inlineStart)) {
-            start = displayStart
-            kind = 'display'
-        } else if (inlineStart >= 0) {
-            start = inlineStart
-            kind = 'inline'
-        }
-
-        if (start < 0 || kind === null) break
-
-        const openingLength = 2
-        const closingDelimiter = kind === 'display' ? '\\]' : '\\)'
-        const closingStart = findClosingDelimiter(source, closingDelimiter, start + openingLength, mask)
-        if (closingStart < 0) {
-            cursor = start + openingLength
-            continue
-        }
-
-        const continuationPrefix = getMarkdownContainerPrefix(source, start)
+        const continuationPrefix = dollar ? '' : getMarkdownContainerPrefix(source, start)
         const value = stripLinePrefix(
-            source.slice(start + openingLength, closingStart),
+            source.slice(from, closingStart),
             continuationPrefix
         ).trim()
         if (value.length > 0) {
@@ -266,10 +256,8 @@ function findBracketMathMatches(source: string, mask: ProtectedMask): BracketMat
                 start,
                 value,
             })
-            cursor = closingStart + closingDelimiter.length
-        } else {
-            cursor = closingStart + closingDelimiter.length
         }
+        openings.lastIndex = closingStart + closingDelimiter.length
     }
 
     return matches
@@ -501,6 +489,7 @@ export default function remarkLatexBracketMath(this: Processor) {
     const processor = this
     return (tree: MarkdownNode, file: MarkdownFile): void => {
         if (typeof file.value !== 'string') return
+        if (!/\\(?:\[|\()|\$/.test(file.value)) return
 
         // Markdown parses `K^*` as emphasis and a line containing only `=` as
         // a setext heading before a normal transformer can inspect the source.
