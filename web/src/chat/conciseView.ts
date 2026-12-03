@@ -18,18 +18,12 @@ function isUserRoundBoundary(block: ChatBlock): boolean {
         || (block.kind === 'cli-output' && block.source === 'user')
 }
 
-function hasPendingPermission(block: ToolCallBlock): boolean {
-    if (block.tool.permission?.status === 'pending') return true
-    return block.children.some((child) => child.kind === 'tool-call' && hasPendingPermission(child))
-}
-
 function isConciseVisibleTool(block: ToolCallBlock): boolean {
     if (isInteractiveToolBlock(block)) return true
     if (PLAN_PROPOSAL_TOOL_NAMES.has(normalizeToolName(block.tool.name))) return true
     // User-initiated Codex shell commands are user input, not agent activity.
     if (getInputStringAny(block.tool.input, ['command_source', 'commandSource'])?.toLowerCase() === 'usershell') return true
-    // A subagent waiting on approval must stay reachable from the main thread.
-    return hasPendingPermission(block)
+    return false
 }
 
 function isConciseVisibleEvent(event: AgentEvent): boolean {

@@ -141,7 +141,10 @@ describe('isEligibleForToolGrouping', () => {
         expect(isEligibleForToolGrouping(makeToolBlock('todo-1', 'todowrite'))).toBe(false)
     })
 
-    it('keeps Antigravity lifecycle markers standalone', () => {
+    it('groups runner subagent activity with adjacent tools in grouped view', () => {
+        const entries = ['Read', 'Task', 'AgyTaskLog', 'Run manage_subagents', 'AgyAsyncTask'].map(name => makeToolBlock(name, name))
+        expect(buildVisibleChatBlocks(entries, { hasMoreMessages: false, groupingMode: 'grouped' }))
+            .toMatchObject([{ kind: 'tool-group', tools: entries }])
         expect(isEligibleForToolGrouping(makeToolBlock('log-1', 'AgyTaskLog'))).toBe(false)
         expect(isEligibleForToolGrouping(makeToolBlock('task-1', 'AgyAsyncTask'))).toBe(false)
         expect(isEligibleForToolGrouping(makeToolBlock('error-1', 'AgyError'))).toBe(false)
