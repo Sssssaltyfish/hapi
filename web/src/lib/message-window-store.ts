@@ -1707,15 +1707,18 @@ export function recoverWindowAfterGapResume(api: ApiClient, sessionId: string): 
         return Promise.resolve()
     }
     const previous = states.get(sessionId)
-    if (
-        !previous
-        || previous.requiresLatestReset
-        || getNewestCursor(previous) === null
-        || previous.epoch === null
-    ) {
-        return syncTailMessages(api, sessionId)
+    if (previous && !previous.requiresLatestReset && getNewestCursor(previous) !== null && previous.epoch !== null) {
+        updateState(sessionId, (current) => buildState(current, { pendingGapRecovery: true }))
     }
-    updateState(sessionId, (current) => buildState(current, { pendingGapRecovery: true }))
+    // A snapshot taken before this subscription can miss the start of a tool
+    // call. Its live result can then advance the cursor past the missing rows.
+    // Only a request started after the handshake covers the gap.
+    const controller = tailSyncControllers.get(sessionId)
+    if (controller?.running) {
+        controller.api = api
+        controller.trailingRequested = false
+        return startTailSync(sessionId, controller)
+    }
     return syncTailMessages(api, sessionId)
 }
 
