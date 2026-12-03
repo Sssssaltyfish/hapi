@@ -58,6 +58,11 @@ type KnownRow = {
     groupingKey?: string
 }
 
+function canShareRow(row: KnownRow, source: MaterializedTimelineRow): boolean {
+    return row.role === source.role && (row.groupingKey === source.groupingKey
+        || (row.groupingKey?.includes(':unclassified:') === true && source.groupingKey !== undefined))
+}
+
 function atomicKeys(blocks: readonly VisibleChatBlock[]): string[] {
     return flattenGroups(blocks).map(block => `${block.kind}:${block.id}`)
 }
@@ -163,6 +168,72 @@ export class StableChatTimeline {
 
     getRows(): readonly TimelineRow[] { return this.rows }
 
+    // A live block can change role or move to another response as its phase,
+    // parent tool or neighbors arrive. Only retain cached fragments that the
+    // current source window has not replaced.
+    private reconcileWindow(incoming: readonly MaterializedTimelineRow[], locators?: ReadonlyMap<string, TimelineHistoryLocator>, grouping?: ToolGroupingPreferences): void {
+        const owner = new Map<string, MaterializedTimelineRow | null>()
+        const represented = new Set<string>()
+        const candidates = new Set(this.rows.filter(row => row.current).map(row => row.id))
+        const claim = (block: ChatBlock, source: MaterializedTimelineRow | null) => {
+            const key = `${block.kind}:${block.id}`
+            owner.set(key, source)
+            const previous = this.aliases.get(key)
+            if (previous) candidates.add(previous)
+            if (block.kind === 'tool-call') for (const child of block.children) claim(child, null)
+        }
+        for (const source of incoming) {
+            for (const alias of source.sourceIds) represented.add(alias)
+            for (const block of flattenGroups(source.blocks)) claim(block, source)
+        }
+        for (const id of candidates) {
+            const row = this.known.get(id)
+            if (!row) continue
+            const payload = this.payloads.get(id)
+            const retainedOwner = [id, ...row.requiredKeys].map(key => owner.get(key))
+                .find(source => source && canShareRow(row, source))
+            const moved = new Set<string>()
+            for (const key of row.requiredKeys) {
+                const next = owner.get(key)
+                const bare = key.slice(key.indexOf(':') + 1)
+                const previousLocator = row.locators.get(bare)
+                const rawId = previousLocator?.kind === 'runner' ? previousLocator.targetMessageId
+                    : previousLocator ? `native:${previousLocator.itemId}` : undefined
+                if (next !== undefined ? next !== retainedOwner : rawId && represented.has(rawId) && locators?.has(rawId)) moved.add(key)
+            }
+            if (!moved.size) continue
+            for (const key of moved) {
+                row.requiredKeys.delete(key)
+                for (const alias of [key, key.slice(key.indexOf(':') + 1)]) {
+                    row.sourceIds.delete(alias)
+                    row.locators.delete(alias)
+                    if (this.aliases.get(alias) === id) this.aliases.delete(alias)
+                }
+            }
+            row.sourceOrder = row.sourceOrder.filter(key => !moved.has(key))
+            const retainedAliases = new Set(retainedOwner?.sourceIds)
+            for (const alias of row.sourceIds) {
+                if (!represented.has(alias) || retainedAliases.has(alias)) continue
+                row.sourceIds.delete(alias)
+                row.locators.delete(alias)
+                if (this.aliases.get(alias) === id) this.aliases.delete(alias)
+            }
+            if (!row.requiredKeys.size) {
+                this.known.delete(id)
+                this.payloads.delete(id)
+                this.order = this.order.filter(candidate => candidate !== id)
+                for (const alias of [id, ...row.sourceIds]) if (this.aliases.get(alias) === id) this.aliases.delete(alias)
+            } else if (payload) {
+                const kept = flattenGroups(payload.blocks).filter(block => !moved.has(`${block.kind}:${block.id}`))
+                if (!kept.length) { this.payloads.delete(id); continue }
+                const blocks = buildVisibleChatBlocks(kept, { ...grouping, hasMoreMessages: false, toolGroupsCollapsed: this.toolGroupsCollapsed })
+                const message = payload.project(id, blocks)
+                this.payloads.set(id, { ...payload, blocks, projection: { message }, bytes: JSON.stringify(message).length * 2,
+                    complete: kept.length === row.requiredKeys.size })
+            }
+        }
+    }
+
     update(
         incoming: readonly MaterializedTimelineRow[],
         locators?: ReadonlyMap<string, TimelineHistoryLocator>,
@@ -192,15 +263,14 @@ export class StableChatTimeline {
             this.clock = 0
             this.ordinal = 0
         }
+        this.reconcileWindow(incoming, locators, grouping)
         const current: string[] = []
         const pinned = new Set<string>()
         for (const source of incoming) {
             const matches = [...new Set(source.sourceIds.flatMap(alias => {
                 const id = this.aliases.get(alias)
                 const known = id ? this.known.get(id) : undefined
-                const sameGroup = known?.groupingKey === source.groupingKey
-                    || (known?.groupingKey?.includes(':unclassified:') && source.groupingKey !== undefined)
-                return known?.role === source.role && sameGroup ? [known.id] : []
+                return known && !pinned.has(known.id) && canShareRow(known, source) ? [known.id] : []
             }))].sort((a, b) => this.known.get(a)!.ordinal - this.known.get(b)!.ordinal)
             let row = matches.length ? this.known.get(matches[0])! : undefined
             if (!row) {

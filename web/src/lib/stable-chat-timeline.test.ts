@@ -16,6 +16,18 @@ function contents(message: { content?: unknown }): string[] {
 }
 
 describe('stable logical chat timeline', () => {
+    it('moves a live item out of the work row when Codex identifies the final answer', () => {
+        const meta = { nativeCodexRecord: true, codexTurnId: 'turn', nativeCodexMessagePhase: 'commentary' }
+        const work = text('work', 1, { meta })
+        const answer = text('answer', 2, { meta })
+        const timeline = new StableChatTimeline()
+        timeline.update(buildMaterializedTimelineRows([work, answer]))
+        const rows = timeline.update(buildMaterializedTimelineRows([work, {
+            ...answer, meta: { ...meta, nativeCodexMessagePhase: 'final_answer' },
+        }]))
+        expect(rows.map(row => contents(row.message))).toEqual([['work'], ['answer']])
+    })
+
     it('keeps ordinary tools separate in classified mode as a response streams', () => {
         const tool = (id: string): ToolCallBlock => ({
             kind: 'tool-call', id, localId: null, createdAt: 1, children: [],
@@ -25,8 +37,11 @@ describe('stable logical chat timeline', () => {
         const timeline = new StableChatTimeline()
         const first = tool('first')
         timeline.update(buildMaterializedTimelineRows([first]), undefined, undefined, undefined, { groupingMode: 'classified' })
-        const [row] = timeline.update(buildMaterializedTimelineRows([first, tool('second')]), undefined, undefined, undefined, { groupingMode: 'classified' })
+        const second = tool('second')
+        const [row] = timeline.update(buildMaterializedTimelineRows([first, second]), undefined, undefined, undefined, { groupingMode: 'classified' })
         expect(row.message.content).toMatchObject([{ toolName: 'Bash' }, { toolName: 'Bash' }])
+        const [nested] = timeline.update(buildMaterializedTimelineRows([{ ...first, children: [second] }]))
+        expect(nested.message.content).toHaveLength(1)
     })
 
     it('replaces disjoint history segments instead of implying adjacency across an unread seek gap', () => {
