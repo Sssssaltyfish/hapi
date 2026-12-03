@@ -104,7 +104,7 @@ function render(markdown: string, plugins: PluggableList = MARKDOWN_PLUGINS): st
         .use(plugins)
         .use(remarkRehype)
         .use(MARKDOWN_REHYPE_PLUGINS)
-    const tree = processor.runSync(processor.parse(markdown))
+    const tree = processor.runSync(processor.parse(markdown), markdown)
     return toHtml(tree as never)
 }
 
@@ -131,9 +131,12 @@ describe('MARKDOWN_PLUGINS — GFM strikethrough', () => {
 })
 
 describe('MARKDOWN_PLUGINS — currency prose vs KaTeX', () => {
-    // Regression: prose with multiple "$N" amounts must NOT be eaten by KaTeX.
-    // remarkMath is configured with `singleDollarTextMath: false` so single
-    // dollar signs are treated as literal text, matching GitHub markdown.
+    it('renders only the delimited inline expression amid prices, code and an unfinished formula', () => {
+        const html = render('价 $20 和 $30。取 $x_i^2$，`$code$`，然后 $unfinished')
+        expect(html.match(/class="katex"/g)).toHaveLength(1)
+        expect(html).not.toContain('katex-display')
+        for (const literal of ['$20', '$30', '$code$', '$unfinished']) expect(html).toContain(literal)
+    })
 
     it('does not render single-$ currency amounts as KaTeX math', () => {
         const md = "The plan is $200/mo and the bill is $80 — total $400 saved."
