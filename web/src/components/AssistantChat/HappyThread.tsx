@@ -1814,7 +1814,8 @@ export function HappyThread(props: {
         const viewport = viewportRef.current
         setShowScrollToBottom(false)
         if (viewport) {
-            virtualThreadRef.current?.scrollToEnd('instant')
+            if (virtualThreadRef.current) virtualThreadRef.current.scrollToEnd('instant')
+            else viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'instant' })
             lastScrollTopRef.current = viewport.scrollTop
             checkVisibleReceipt()
         }
@@ -1937,7 +1938,20 @@ export function HappyThread(props: {
         if (!viewport) return
         let timer: number | null = null
         const save = () => {
-            if (pendingReadingPositionRef.current) return
+            if (pendingReadingPositionRef.current || !viewport.isConnected || !viewport.clientHeight) return
+            if (initialScrollSessionRef.current !== props.sessionId && !userCancelledInitialTailRef.current
+                && !searchTargetHistoryLockRef.current) return
+            // Nested panels can suspend following without moving the reader.
+            // Also sample the viewport: navigation can precede its last scroll event.
+            const distance = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop
+            const atBottom = !searchTargetHistoryLockRef.current && !outlineSeekPendingRef.current
+                && !hasMoreNewerRef.current && !hasNewerMessagesRef.current
+                && (distance <= MANUAL_SCROLL_EPSILON_PX || tailScrollInProgressRef.current
+                    || (atBottomRef.current && autoScrollEnabledRef.current && viewport.scrollTop >= lastScrollTopRef.current - MANUAL_SCROLL_EPSILON_PX))
+            if (atBottom) {
+                saveConversationReadingPosition(props.sessionId, { anchor: null, scrollTop: viewport.scrollTop, atBottom: true })
+                return
+            }
             const anchor = captureScrollAnchor(viewport)
             const extras = readingExtrasRef.current
             const historyLocator = (anchor ? [anchor, ...(anchor.alternatives ?? [])] : []).flatMap(point => {
@@ -1950,7 +1964,7 @@ export function HappyThread(props: {
                 anchor,
                 historyLocator,
                 scrollTop: viewport.scrollTop,
-                atBottom: atBottomRef.current && autoScrollEnabledRef.current,
+                atBottom: false,
             })
         }
         const scheduleSave = () => {
