@@ -81,18 +81,17 @@ const PLAN_TOOL_NAMES = new Set([
 ])
 
 const MILESTONE_TOOL_NAMES = new Set([
-    'task',
-    'agent',
+    'skill',
+    'agyerror',
+])
+
+const AGENT_TOOL_NAMES = new Set([
     'codexagent',
     'teamcreate',
     'teamdelete',
     'sendmessage',
-    // agy's transitional task-log chip — keep it standalone (like SendMessage)
-    // so it reads as a thin marker instead of being folded into a tool group.
     'agytasklog',
     'agyasynctask',
-    'agyerror',
-    'skill',
     'spawnagent',
     'sendinput',
     'resumeagent',
@@ -323,15 +322,18 @@ export function isInteractiveToolBlock(block: ToolCallBlock): boolean {
         || hasTerminalPermissionReason
         || isAskUserQuestionToolName(block.tool.name)
         || isRequestUserInputToolName(block.tool.name)
+        || block.children.some(child => child.kind === 'tool-call' && isInteractiveToolBlock(child))
 }
 
 export function isEligibleForToolGrouping(block: ToolCallBlock, groupingMode?: ToolGroupingMode): boolean {
     const normalizedName = normalizeToolIdentifier(block.tool.name)
-    if (isSubagentToolName(block.tool.name)) return false
     if (PLAN_TOOL_NAMES.has(normalizedName)) return false
-    if (MILESTONE_TOOL_NAMES.has(normalizedName)
-        && !(groupingMode && blockMetadata(block)?.nativeCodexRecord === true && NATIVE_ROUTINE_AGENT_TOOL_NAMES.has(normalizedName))) return false
+    if (MILESTONE_TOOL_NAMES.has(normalizedName)) return false
     if (isInteractiveToolBlock(block)) return false
+    if (isSubagentToolName(block.tool.name) || AGENT_TOOL_NAMES.has(normalizedName)) {
+        return groupingMode === 'grouped' || (groupingMode !== undefined
+            && blockMetadata(block)?.nativeCodexRecord === true && NATIVE_ROUTINE_AGENT_TOOL_NAMES.has(normalizedName))
+    }
     // User-initiated Codex shell commands are audit boundaries rather than
     // agent activity; keep them standalone in every display mode.
     if (block.tool.name === 'CodexBash'
