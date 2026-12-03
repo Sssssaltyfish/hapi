@@ -100,11 +100,10 @@ function filterRound(round: readonly ChatBlock[], output: ChatBlock[]): void {
  * status events). Blocks that need the user's attention — pending
  * permissions, questions, plan proposals, errors — always stay visible.
  *
- * A round is everything between two user inputs; while a round is still
- * running, its latest trailing text reads as live progress and is replaced
- * once the agent moves on to the next tool call.
+ * Completed rounds keep their trailing reply. At the live tail, the current
+ * round keeps its work so the reader can inspect it until the agent finishes.
  */
-export function filterConciseChatBlocks(blocks: readonly ChatBlock[]): ChatBlock[] {
+export function filterConciseChatBlocks(blocks: readonly ChatBlock[], showWorkingRound = false): ChatBlock[] {
     const output: ChatBlock[] = []
     let round: ChatBlock[] = []
 
@@ -117,7 +116,8 @@ export function filterConciseChatBlocks(blocks: readonly ChatBlock[]): ChatBlock
         }
         round.push(block)
     }
-    filterRound(round, output)
+    if (showWorkingRound) output.push(...round)
+    else filterRound(round, output)
 
     return output
 }

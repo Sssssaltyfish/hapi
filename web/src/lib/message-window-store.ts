@@ -1482,7 +1482,12 @@ export function activateMessageWindow(sessionId: string): void {
     // A file preview remounts the conversation. Preserve the bounded history
     // window while its saved anchor is being read instead of replacing it.
     if (getState(sessionId).viewMode === 'history'
-        && getConversationReadingPosition(sessionId)?.atBottom === false) return
+        && getConversationReadingPosition(sessionId)?.atBottom === false) {
+        // An exhausted forward page is only valid while we observe the tail.
+        // Revalidate it on demand after returning from another route.
+        updateState(sessionId, previous => buildState(previous, { tailRevision: previous.tailRevision + 1 }))
+        return
+    }
     let requestedLatest = false
     updateState(sessionId, (previous) => {
         const { kept } = trimPreservingQueued(previous.messages, VISIBLE_WINDOW_SIZE, 'append')

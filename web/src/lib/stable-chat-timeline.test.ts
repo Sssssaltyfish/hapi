@@ -16,6 +16,16 @@ function contents(message: { content?: unknown }): string[] {
 }
 
 describe('stable logical chat timeline', () => {
+    it('places work after its prompt once their server order is known', () => {
+        const timeline = new StableChatTimeline()
+        const earlier = user('earlier', 1)
+        const work = text('working', 3)
+        const prompt = user('prompt', 4)
+        timeline.update(buildMaterializedTimelineRows([earlier, work, prompt]))
+        const rows = timeline.update(buildMaterializedTimelineRows([{ ...prompt, createdAt: 2 }, work]))
+        expect(rows.map(row => row.message.id)).toEqual(['user-text:earlier', 'user-text:prompt', 'agent-text:working'])
+    })
+
     it('moves a live item out of the work row when Codex identifies the final answer', () => {
         const meta = { nativeCodexRecord: true, codexTurnId: 'turn', nativeCodexMessagePhase: 'commentary' }
         const work = text('work', 1, { meta })

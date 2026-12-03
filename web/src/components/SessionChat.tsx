@@ -1962,10 +1962,18 @@ function SessionChatInner(props: SessionChatProps) {
     const conciseViewActive = conciseChatMode
         && !pendingMessageTarget
         && !(props.initialTargetMessageId && props.initialTargetMessageQuery)
+    const showWorkingRound = (props.session.thinking || hasRunningChildAgent)
+        && !props.isCatchingUpFromCache && !props.hasMoreNewerMessages && !hasNewerMessages
     const threadBlocks = useMemo(
-        () => conciseViewActive ? filterConciseChatBlocks(reconciled.blocks) : reconciled.blocks,
-        [conciseViewActive, reconciled.blocks]
+        () => conciseViewActive ? filterConciseChatBlocks(reconciled.blocks, showWorkingRound) : reconciled.blocks,
+        [conciseViewActive, reconciled.blocks, showWorkingRound]
     )
+    const hiddenBlockKeys = useMemo(() => {
+        if (!conciseViewActive) return undefined
+        const keys = new Set(reconciled.blocks.map(block => `${block.kind}:${block.id}`))
+        for (const block of threadBlocks) keys.delete(`${block.kind}:${block.id}`)
+        return keys
+    }, [conciseViewActive, reconciled.blocks, threadBlocks])
 
     const visibleBlocks = useMemo(
         () => buildVisibleChatBlocks(threadBlocks, {
@@ -2432,6 +2440,7 @@ function SessionChatInner(props: SessionChatProps) {
         toolGroupsCollapsed,
         grouping,
         historyLocators,
+        hiddenBlockKeys,
         nativeHistoryDirection: props.nativeHistoryDirection,
         cacheResetRevision: JSON.stringify([native ? props.conversationHistoryRevision : historyEpoch, rewindRevision, conciseViewActive, toolGroupingMode, groupReasoning]),
         messagesVersion: props.messagesVersion,
