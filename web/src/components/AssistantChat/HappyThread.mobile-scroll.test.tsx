@@ -515,6 +515,19 @@ describe('mobile initial scroll settling', () => {
         expect(container.querySelector('button[aria-label="Scroll to bottom"]')).not.toBeNull()
     })
 
+    it('reopens at the tail when leaving before the last scroll event is delivered', () => {
+        const first = renderThread()
+        act(() => { vi.advanceTimersByTime(2000) })
+        first.viewport.scrollTop = 300
+        fireEvent.scroll(first.viewport)
+        first.viewport.scrollTop = first.viewport.scrollHeight - first.viewport.clientHeight
+        first.unmount()
+        const reopened = renderThread()
+        act(() => { vi.advanceTimersByTime(2000) })
+        expect(reopened.onViewModeChange).toHaveBeenCalledWith('tail')
+        expect(reopened.viewport.scrollTop).toBe(reopened.viewport.scrollHeight - reopened.viewport.clientHeight)
+    })
+
     it('checks the final keyboard position before clearing intent at scrollend', () => {
         const { container, viewport } = renderThread()
         const sentinel = container.querySelector('.chat-scroll-content > [aria-hidden="true"]')!
