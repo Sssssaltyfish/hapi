@@ -175,7 +175,7 @@ export class AcpSdkBackend implements AgentBackend {
     private lastSessionUpdateAt = 0;
     private latestUsageUpdate: AcpUsageUpdate | null = null;
     private promptUsageCallback: ((msg: AgentMessage) => void) | null = null;
-    private usageUpdateListener: ((msg: AgentMessage) => void) | null = null;
+    private usageUpdateListener: { callback: (msg: AgentMessage) => void; scope: 'idle' | 'session' } | null = null;
     private sessionInfoUpdateListener: ((update: AcpSessionInfoUpdate) => void) | null = null;
     private userMessageChunkListener: ((text: string) => void) | null = null;
     /** Fired on foreground ACP state / permission so launchers can bump hub thinking (#1470). */
@@ -764,9 +764,9 @@ export class AcpSdkBackend implements AgentBackend {
         this.availableCommandsUpdateListener = listener;
     }
 
-    /** Forwards ACP `usage_update` to the web status bar when no prompt is active (e.g. session resume). */
-    setUsageUpdateListener(listener: ((msg: AgentMessage) => void) | null): void {
-        this.usageUpdateListener = listener;
+    /** Session scope delivers context snapshots here even while a prompt is collecting its own usage. */
+    setUsageUpdateListener(listener: ((msg: AgentMessage) => void) | null, scope: 'idle' | 'session' = 'idle'): void {
+        this.usageUpdateListener = listener ? { callback: listener, scope } : null;
     }
 
     /** Forwards stable ACP session metadata updates independently of prompt streaming. */
@@ -1786,10 +1786,10 @@ export class AcpSdkBackend implements AgentBackend {
             contextWindow: update.contextWindow
         };
 
-        if (this.promptUsageCallback) {
-            this.promptUsageCallback(message);
-        } else if (this.usageUpdateListener) {
-            this.usageUpdateListener(message);
+        if (this.usageUpdateListener && (!this.promptUsageCallback || this.usageUpdateListener.scope === 'session')) {
+            this.usageUpdateListener.callback(message);
+        } else {
+            this.promptUsageCallback?.(message);
         }
     }
 
