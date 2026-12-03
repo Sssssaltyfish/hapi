@@ -173,6 +173,10 @@ class FakeAgyBackend {
     }
     async refreshSessionInfo(): Promise<void> {}
     setSessionInfoUpdateListener(): void {}
+    contextListener: ((message: AgentMessage) => void) | null = null;
+    setUsageUpdateListener(listener: ((message: AgentMessage) => void) | null): void {
+        this.contextListener = listener;
+    }
     availableCommands: Array<{ name: string; description?: string }> = [];
     availableCommandsListener: ((sessionId: string | null, commands: Array<{ name: string; description?: string }>) => void) | null = null;
     getAvailableCommands(): Array<{ name: string; description?: string }> {
@@ -501,6 +505,7 @@ describe('AgyAcpRemoteLauncher', () => {
         const backend = new FakeAgyBackend();
         backend.promptScripts.push(async (onUpdate) => {
             onUpdate({ type: 'text', text: 'done' });
+            backend.contextListener?.({ type: 'usage', inputTokens: 0, outputTokens: 0, contextTokens: 52, contextWindow: 1000 });
             onUpdate({ type: 'usage', inputTokens: 100, outputTokens: 5, totalTokens: 105, cacheReadTokens: 10 });
             onUpdate({ type: 'usage', inputTokens: 50, outputTokens: 2, totalTokens: 52 });
             onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
@@ -511,9 +516,9 @@ describe('AgyAcpRemoteLauncher', () => {
         await launch(session, [backend]).run;
 
         const sent = client.sendAgentMessage.mock.calls.map(([message]) => message as { type: string });
-        // No token_count: agy's usage is not a context size.
-        expect(sent.map((message) => message.type)).toEqual(['message', 'round-summary']);
-        expect(sent[1]).toMatchObject({
+        expect(sent.map((message) => message.type)).toEqual(['message', 'token_count', 'round-summary']);
+        expect(sent[1]).toMatchObject({ info: { contextTokens: 52, modelContextWindow: 1000 } });
+        expect(sent[2]).toMatchObject({
             type: 'round-summary',
             summary: {
                 provider: 'agy',

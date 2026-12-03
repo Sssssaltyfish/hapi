@@ -139,6 +139,7 @@ class WakeupTestBackend {
     abortSoftSteers(): void {}
     async refreshSessionInfo(): Promise<void> {}
     setSessionInfoUpdateListener(): void {}
+    setUsageUpdateListener(): void {}
     setUserMessageChunkListener(): void {}
     onStderrError(): void {}
     onFormElicitation(): void {}

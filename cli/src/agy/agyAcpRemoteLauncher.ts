@@ -902,6 +902,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         try {
             const titleSync = createAcpSessionTitleSync(session.client, normalizeAgySessionTitle);
             registerAcpSessionTitleSync(backend, session.client, titleSync);
+            backend.setUsageUpdateListener((message) => this.forwardAgentMessage(message), 'session');
             backend.setAvailableCommandsUpdateListener?.((_sessionId, commands) => {
                 this.recordAvailableCommands(commands);
             });
@@ -1012,6 +1013,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
     /** Stops a backend for good: late permission requests are cancelled, not approved. */
     private async retireBackend(backend: AcpSdkBackend): Promise<void> {
+        backend.setUsageUpdateListener(null);
         backend.setAvailableCommandsUpdateListener?.(null);
         backend.onPermissionRequest((request) => {
             void backend.respondToPermission(request.sessionId, request, { outcome: 'cancelled' });
@@ -1292,9 +1294,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (this.turn === turn) this.turn = null;
             session.client.updateAgentState((state) => ({ ...state, steeringActive: false }));
             this.turnPermissionMode = undefined;
-            // agy's usage adds up every model call of a request, so it is not a
-            // context size: it goes to the response footer, not the context
-            // indicator (no token_count).
+            // Prompt usage totals all model calls. The context meter uses ACP's separate session updates.
             if (turn.usage) {
                 // agy's own time: HAPI's waits before sending and for late
                 // output are not part of it.
