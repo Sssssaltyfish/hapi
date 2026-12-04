@@ -1551,6 +1551,8 @@ export type SlashCommand = {
 export type SlashCommandsResponse = {
     success: boolean
     commands?: SlashCommand[]
+    /** Read-only AGY rule catalog from the active runner's documented scopes. */
+    rules?: Array<{ name: string; path: string; scope: 'workspace' | 'global' }>
     error?: string
 }
 

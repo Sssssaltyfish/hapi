@@ -30,8 +30,7 @@ export function SideQuestionPanel({ sideQuestion, disabled }: {
 
     const submit = () => {
         if (disabled || result?.pending || !draft.trim()) return
-        sideQuestion.ask(draft)
-        setDraft('')
+        if (sideQuestion.ask(draft, sideQuestion.selection)) setDraft('')
     }
     const iconButton = 'inline-flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] disabled:opacity-40'
     return <section aria-label={t('sideQuestion.title')} className="mx-auto mb-2 w-full max-w-content rounded-xl bg-[var(--app-secondary-bg)] px-3 py-2">
@@ -45,10 +44,15 @@ export function SideQuestionPanel({ sideQuestion, disabled }: {
             <button type="button" className={iconButton} aria-label={t('button.close')} onClick={sideQuestion.close}><CloseIcon className="size-4" /></button>
         </div>
         {result && <div className="max-h-[min(35dvh,20rem)] overflow-y-auto overscroll-contain py-1 text-sm">
+            {result.quote && <blockquote className="mb-1 line-clamp-2 whitespace-pre-wrap break-words border-l-2 border-[var(--app-link)] pl-2 text-xs text-[var(--app-hint)]">{result.quote}</blockquote>}
             <p className="mb-2 whitespace-pre-wrap break-words text-[var(--app-hint)]">{result.question}</p>
             {result.pending && <span role="status" aria-label={t('sideQuestion.pending')}><LoaderIcon className="size-4 animate-spin text-[var(--app-hint)]" /></span>}
             {result.text && <MarkdownRenderer content={result.text} standalone />}
             {result.error && <p role="alert" className="whitespace-pre-wrap break-words text-[var(--app-hint)]">{result.error}</p>}
+        </div>}
+        {sideQuestion.selection && <div className="mt-1 flex items-start gap-2 border-l-2 border-[var(--app-link)] pl-2">
+            <span className="line-clamp-2 min-w-0 flex-1 whitespace-pre-wrap break-words text-xs text-[var(--app-hint)]">{sideQuestion.selection}</span>
+            <button type="button" aria-label={t('message.removeQuote')} className={iconButton} onClick={sideQuestion.clearSelection}><CloseIcon className="size-3.5" /></button>
         </div>}
         {!result?.pending && <form className="mt-1 flex items-end gap-2" onSubmit={event => { event.preventDefault(); submit() }}>
             <textarea ref={input} rows={1} value={draft} onChange={event => setDraft(event.target.value)}

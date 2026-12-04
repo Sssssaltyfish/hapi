@@ -1,10 +1,15 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useAui } from '@assistant-ui/react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { useAgentTerminalSocket } from '@/hooks/useAgentTerminalSocket'
 import { useQuickKeyInput, QuickKeyRows } from '@/components/QuickKeys/QuickKeys'
 import { useAppContext } from '@/lib/app-context'
+import { extractTerminalExcerpt, terminalSelectionAnnotation } from '@/lib/terminal-composer'
+import { appendSelectionQuote, resolveQuoteInputCapability } from '@/lib/quoteInputCapabilities'
+import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
+import { useTranslation } from '@/lib/use-translation'
 
 function resolveThemeColors(): { background: string; foreground: string; selectionBackground: string } {
     const styles = getComputedStyle(document.documentElement)
@@ -27,6 +32,10 @@ type AgentTerminalViewProps = {
 export function AgentTerminalView(props: AgentTerminalViewProps) {
     const { sessionId, visible, className } = props
     const { token, baseUrl } = useAppContext()
+    const assistant = useAui()
+    const chat = useOptionalHappyChatContext()
+    const { t } = useTranslation()
+    const [hasSelection, setHasSelection] = useState(false)
     const containerRef = useRef<HTMLDivElement | null>(null)
     const terminalRef = useRef<Terminal | null>(null)
     const fitAddonRef = useRef<FitAddon | null>(null)
@@ -114,10 +123,12 @@ export function AgentTerminalView(props: AgentTerminalViewProps) {
         const inputDisposable = terminal.onData((data) => {
             dispatchRef.current(data)
         })
+        const selectionDisposable = terminal.onSelectionChange(() => setHasSelection(terminal.hasSelection() && Boolean(terminal.getSelection().trim())))
 
         abortController.signal.addEventListener('abort', () => {
             observer.disconnect()
             inputDisposable.dispose()
+            selectionDisposable.dispose()
             fitAddon.dispose()
             terminal.dispose()
         })
@@ -170,6 +181,17 @@ export function AgentTerminalView(props: AgentTerminalViewProps) {
                      state.status === 'error' ? `Error: ${state.error}` :
                      'Disconnected'}
                 </span>
+                {hasSelection ? <button type="button" className="ml-auto rounded-md border border-[var(--app-border)] px-2 py-1 text-xs"
+                    onPointerDown={event => event.preventDefault()}
+                    onClick={() => {
+                        const terminal = terminalRef.current
+                        if (!terminal?.hasSelection()) return
+                        const excerpt = extractTerminalExcerpt(terminal)
+                        if (excerpt?.kind !== 'selection') return
+                        assistant.composer().setText(appendSelectionQuote(assistant.composer().getState().text,
+                            terminalSelectionAnnotation(excerpt, 'Agent terminal selection'), resolveQuoteInputCapability(chat?.metadata)))
+                        terminal.clearSelection()
+                    }}>{t('message.quoteSelection')}</button> : null}
             </div>
 
             <div ref={containerRef} className="flex-1 min-h-0 p-2 bg-[var(--app-bg)]" />

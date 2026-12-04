@@ -22,6 +22,7 @@ import {
 } from './agyAcpRemoteLauncher';
 import { generationTimeMs } from '@/agent/generationClock';
 import * as queuedSkills from '@/utils/queuedSkillReference';
+import { serializeResponseAnnotations } from '@hapi/protocol/codexInputContext';
 
 vi.mock('@/ui/ink/RemoteModeDisplay', () => ({ RemoteModeDisplay: () => null }));
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
@@ -57,6 +58,10 @@ class FakeAgyBackend {
     supportsSessionResume(): boolean {
         return true;
     }
+    supportsSideQuestions(): boolean {
+        return true;
+    }
+    askSideQuestion = vi.fn(async (_id: string, _cwd: string, _question: string, _signal: AbortSignal) => 'answer');
     newSessionError: Error | null = null;
     async newSession(): Promise<string> {
         this.calls.push('newSession');
@@ -305,6 +310,37 @@ function roundSummaries(client: ReturnType<typeof makeClient>): Array<Record<str
 }
 
 describe('AgyAcpRemoteLauncher', () => {
+    it('keeps every selection in a batched send while forwarding provider-readable text', async () => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        queue.push(serializeResponseAnnotations('First request', [{ text: 'First quote', annotation: 'First note' }]), REVIEW, 'quote-1');
+        queue.push(serializeResponseAnnotations('Second request', [{ text: 'Second quote', annotation: 'Second note' }]), REVIEW, 'quote-2');
+        queue.close();
+        await launch(session, [backend]).run;
+        const prompt = JSON.stringify(backend.prompts);
+        expect(prompt).toContain('First quote');
+        expect(prompt).toContain('First note');
+        expect(prompt).toContain('Second quote');
+        expect(prompt).toContain('Second note');
+        expect(prompt).not.toMatch(/codex-annotation|response-annotations/);
+    });
+    it('serves a side question and its cancellation independently of the main message queue', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+        const ask = client.rpcHandlerManager.handlers.get(RPC_METHODS.SideQuestion)!;
+        const cancel = client.rpcHandlerManager.handlers.get(RPC_METHODS.CancelSideQuestion)!;
+        const payload = { clientId: 'test', question: 'Which word?' };
+        expect(await ask(payload)).toEqual({ text: 'answer' });
+        expect(await ask(payload)).toEqual({ text: 'answer' });
+        expect(backend.askSideQuestion.mock.calls).toEqual([['agy-conv-new', session.path, payload.question, expect.any(AbortSignal)]]);
+        expect(await cancel({ clientId: 'late' })).toEqual({ canceled: true });
+        await expect(ask({ ...payload, clientId: 'late' })).rejects.toThrow('canceled');
+        expect(backend.prompts).toEqual([]);
+        queue.close();
+        await run;
+    });
     beforeEach(() => {
         process.stdin.isTTY = false;
         process.stdout.isTTY = false;
@@ -831,6 +867,21 @@ describe('AgyAcpRemoteLauncher steer', () => {
         const handlers = client.rpcHandlerManager.handlers as Handlers;
         return { session, queue, client, run, created, handlers, releaseFirst: () => releaseFirst() };
     }
+
+    it('transforms selected context for steering and consumes its provider echo once', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, handlers, releaseFirst } = await startHeldTurn(backend);
+        queue.push(serializeResponseAnnotations('Adjust this', [{ text: 'Exact excerpt', annotation: 'Check this detail' }]), REVIEW, 'quote-steer');
+        expect(await handlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'quote-steer' })).toEqual({ steered: true });
+        expect(JSON.stringify(backend.steerPrompts)).toContain('Exact excerpt');
+        expect(JSON.stringify(backend.steerPrompts)).toContain('User note: Check this detail');
+        expect(JSON.stringify(backend.steerPrompts)).not.toMatch(/codex-annotation|response-annotations/);
+        releaseFirst();
+        backend.steerCompletions[0]!.resolve('end_turn');
+        await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['quote-steer'], { steered: true }));
+        queue.close();
+        await run;
+    });
 
     it('injects a queued message into the running turn and ends the turn with the steer', async () => {
         const backend = new FakeAgyBackend();

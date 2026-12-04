@@ -4,6 +4,7 @@ import { randomId } from '@/lib/randomId'
 
 type SideQuestion = {
     question: string
+    quote?: string
     text?: string
     error?: string
     pending: boolean
@@ -20,6 +21,7 @@ export function useSideQuestion(api: ApiClient, sessionId: string) {
     const [open, setOpen] = useState(false)
     const [visible, setVisible] = useState(true)
     const [result, setResult] = useState<SideQuestion | null>(null)
+    const [selection, setSelection] = useState('')
     const active = useRef<SideRequest | null>(null)
     const scope = `${api.getConversationCacheScope().key}:${sessionId}`
 
@@ -27,6 +29,7 @@ export function useSideQuestion(api: ApiClient, sessionId: string) {
         setOpen(false)
         setVisible(true)
         setResult(null)
+        setSelection('')
         return () => {
             const previous = active.current
             active.current = null
@@ -34,28 +37,31 @@ export function useSideQuestion(api: ApiClient, sessionId: string) {
         }
     }, [scope])
 
-    const ask = useCallback((question: string) => {
-        const text = question.trim()
+    const ask = useCallback((question: string, quote?: string) => {
+        const followup = question.trim()
         setOpen(true)
         setVisible(true)
-        if (!text) return true
+        if (!followup) return true
         // A second /btw opens the existing request and keeps the new composer
         // draft intact. The provider may allow only one helper per source.
         if (active.current) return false
+        const text = quote ? `${quote.split('\n').map(line => `> ${line}`).join('\n')}\n\n${followup}` : followup
+        setSelection('')
         const clientId = randomId()
         const request: SideRequest = { clientId, cancel: () => api.cancelSideQuestion(sessionId, clientId) }
         active.current = request
-        setResult({ question: text, pending: true, canceling: false })
+        const prompt = { question: followup, quote: quote || undefined }
+        setResult({ ...prompt, pending: true, canceling: false })
         void api.askSideQuestion(sessionId, { clientId, question: text }).then(async answer => {
             await request.cancelResult?.catch(() => {})
             if (active.current !== request) return
             active.current = null
-            setResult({ question: text, text: answer.text, pending: false, canceling: false })
+            setResult({ ...prompt, text: answer.text, pending: false, canceling: false })
         }, async error => {
             await request.cancelResult?.catch(() => {})
             if (active.current !== request) return
             active.current = null
-            setResult({ question: text, error: error instanceof Error ? error.message : String(error), pending: false, canceling: false })
+            setResult({ ...prompt, error: error instanceof Error ? error.message : String(error), pending: false, canceling: false })
         })
         return true
     }, [api, sessionId])
@@ -87,8 +93,17 @@ export function useSideQuestion(api: ApiClient, sessionId: string) {
 
     const close = useCallback(() => {
         if (active.current) setVisible(false)
-        else { setOpen(false); setResult(null) }
+        else { setOpen(false); setResult(null); setSelection('') }
     }, [])
 
-    return { open, visible, result, ask, cancel, close, show: () => setVisible(true), hide: () => setVisible(false) }
+    const openWithSelection = useCallback((text: string) => {
+        if (active.current) return
+        setSelection(text)
+        setResult(null)
+        setOpen(true)
+        setVisible(true)
+    }, [])
+
+    return { open, visible, result, selection, ask, openWithSelection, clearSelection: () => setSelection(''),
+        cancel, close, show: () => setVisible(true), hide: () => setVisible(false) }
 }

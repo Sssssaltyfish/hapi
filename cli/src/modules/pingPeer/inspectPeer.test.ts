@@ -36,6 +36,23 @@ describe('inspectPeer', () => {
         vi.clearAllMocks()
     })
 
+    it('checks an expected provider before fetching any messages', async () => {
+        const id = '7d55ed21-8a9f-4309-b4f8-30069df36b4b'
+        const session = { id, active: false, metadata: { flavor: 'claude' } }
+        const http = createHttpMock({
+            post: () => ({ status: 200, data: { token: 'jwt' } }),
+            get: url => url.endsWith('/api/sessions')
+                ? { status: 200, data: { sessions: [session] } }
+                : url.endsWith(`/api/sessions/${id}`)
+                    ? { status: 200, data: { session } }
+                    : (() => { throw new Error(`Conversation must not be requested: ${url}`) })(),
+        })
+        await expect(inspectPeer({ sessionIdPrefix: id, expectedFlavor: 'agy',
+            accessToken: 'tok', apiUrl: 'http://hub.test', http: http as never,
+        })).rejects.toMatchObject({ name: 'PeerFlavorMismatchError' })
+        expect(http.get.mock.calls.some(([url]) => url.endsWith('/messages'))).toBe(false)
+    })
+
     it('loads metadata and recent messages without calling resume', async () => {
         const sessionId = '7d55ed21-8a9f-4309-b4f8-30069df36b4b'
         const http = createHttpMock({

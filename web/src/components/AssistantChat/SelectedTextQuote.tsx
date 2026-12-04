@@ -6,10 +6,12 @@ import { useOptionalHappyChatContext } from './context'
 import { responseAnnotationFromRange, type ResponseAnnotation } from '@/lib/responseAnnotations'
 import { appendSelectionQuote, resolveQuoteInputCapability } from '@/lib/quoteInputCapabilities'
 import { usePlatform } from '@/hooks/usePlatform'
+import { subscribeSelectionChange } from '@/lib/selection-events'
+import { resourceAnnotationFromRange } from '@/lib/resource-selection'
 
 type QuoteSelection = { annotation: ResponseAnnotation; position?: { left: number; top: number } }
 
-export function SelectedTextQuote({ scope }: { scope: RefObject<HTMLElement | null> }) {
+export function SelectedTextQuote({ scope, onSideQuestion }: { scope: RefObject<HTMLElement | null>; onSideQuestion?: (text: string) => void }) {
     const api = useAui()
     const draft = useAuiState(state => state.composer.text)
     const ctx = useOptionalHappyChatContext()
@@ -22,6 +24,10 @@ export function SelectedTextQuote({ scope }: { scope: RefObject<HTMLElement | nu
             const element = (node: Node | null) => node instanceof Element ? node : node?.parentElement
             const start = element(selection?.anchorNode ?? null)?.closest('[data-hapi-message-role="assistant"]')
             const end = element(selection?.focusNode ?? null)?.closest('[data-hapi-message-role="assistant"]')
+            if (element(selection?.anchorNode ?? null)?.closest('[data-hapi-resource-quote]')) {
+                setSelected(null)
+                return
+            }
             if (!selection || selection.isCollapsed || !start || start !== end || !scope.current?.contains(start)
                 || selection.rangeCount !== 1) {
                 setSelected(null)
@@ -30,7 +36,11 @@ export function SelectedTextQuote({ scope }: { scope: RefObject<HTMLElement | nu
             const text = selection.toString().trim()
             if (!text) { setSelected(null); return }
             const range = selection.getRangeAt(0)
-            const annotation = responseAnnotationFromRange(range, text)
+            const code = element(range.startContainer)?.closest<HTMLElement>('[data-hapi-code-block]')
+            const tool = code?.closest('[data-hapi-source-message-id^="tool-call:"]')
+            const annotation = code && tool
+                ? resourceAnnotationFromRange(code, range, `Tool output: ${code.dataset.hapiCodeLabel ?? 'code'}`) ?? responseAnnotationFromRange(range, text)
+                : responseAnnotationFromRange(range, text)
             // Native touch selection menus have no exposed bounds. Keep our
             // action in the chat/composer boundary instead of guessing where
             // that menu appears or interfering with its default behavior.
@@ -40,37 +50,37 @@ export function SelectedTextQuote({ scope }: { scope: RefObject<HTMLElement | nu
             }
             const rects = typeof range.getClientRects === 'function' ? Array.from(range.getClientRects()) : []
             const rect = rects.at(-1) ?? (typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : start.getBoundingClientRect())
-            const left = Math.max(8, Math.min(rect.left, window.innerWidth - 150))
+            const left = Math.max(8, Math.min(rect.left, window.innerWidth - (onSideQuestion ? 200 : 150)))
             const top = rect.top >= 40 ? rect.top - 34 : Math.min(window.innerHeight - 36, rect.bottom + 6)
             setSelected({ annotation, position: { left, top } })
         }
-        document.addEventListener('selectionchange', update)
+        const unsubscribe = subscribeSelectionChange(update)
         document.addEventListener('scroll', update, true)
         window.addEventListener('resize', update)
         return () => {
-            document.removeEventListener('selectionchange', update)
+            unsubscribe()
             document.removeEventListener('scroll', update, true)
             window.removeEventListener('resize', update)
         }
-    }, [scope, isTouch])
+    }, [scope, isTouch, onSideQuestion])
     if (!selected || ctx?.disabled) return null
-    const button = <button type="button"
-        className={`${isTouch ? '' : 'fixed z-50 shadow-md '}rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs`}
-        style={selected.position}
-        onPointerDown={event => event.preventDefault()}
-        onMouseDown={event => event.preventDefault()}
-        onClick={() => {
+    const clear = () => {
+        window.getSelection()?.removeAllRanges()
+        setSelected(null)
+    }
+    const actions = <div role="toolbar" aria-label={t('message.quoteSelection')}
+        data-hapi-selection-actions="true" style={selected.position}
+        className={isTouch ? 'flex shrink-0 select-none items-center gap-1 px-3 py-1' : 'fixed z-50 flex select-none rounded-md bg-[var(--app-bg)] shadow-md'}
+        onPointerDown={event => event.preventDefault()} onMouseDown={event => event.preventDefault()}>
+        <button type="button" className="rounded-md px-2 py-1 text-xs hover:bg-[var(--app-secondary-bg)]" onClick={() => {
             api.composer().setText(appendSelectionQuote(draft, selected.annotation, resolveQuoteInputCapability(ctx?.metadata)))
-            window.getSelection()?.removeAllRanges()
-            setSelected(null)
-        }}>
-        {t('message.quoteSelection')}
-    </button>
+            clear()
+        }}>{t('message.quoteSelection')}</button>
+        {onSideQuestion && <button type="button" className="rounded-md px-2 py-1 text-xs hover:bg-[var(--app-secondary-bg)]"
+            onClick={() => { onSideQuestion(selected.annotation.text); clear() }}>/btw</button>}
+    </div>
     // This component is mounted immediately after the transcript viewport.
     // The touch action stays outside the selectable content and reserves its
     // own compact row, avoiding a second popup beside the native selection UI.
-    return isTouch
-        ? <div role="toolbar" aria-label={t('message.quoteSelection')}
-            data-hapi-selection-actions="true" className="flex shrink-0 select-none items-center px-3 py-1">{button}</div>
-        : createPortal(button, document.body)
+    return isTouch ? actions : createPortal(actions, document.body)
 }

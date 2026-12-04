@@ -12,6 +12,7 @@ const files: Record<string, string> = {
 }
 
 vi.mock('@tanstack/react-router', () => ({
+    useNavigate: () => vi.fn(),
     useParams: () => ({ sessionId: 'session-1' }),
     useSearch: () => ({ path: encodeBase64('designs/index.html'), staged: undefined })
 }))

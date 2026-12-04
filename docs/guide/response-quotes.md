@@ -2,7 +2,7 @@
 
 Select text in an assistant response and choose **Quote selected text**. The button follows the selection. HAPI chooses an input format for the integration carrying that conversation.
 
-For Codex and Codex Native, the selection appears as a quote card above the message body. Each card has its own **Notes for quote** field. Add a question or comment to that selection, edit the main message separately, or remove individual cards. Notes use Desktop's existing `annotation` field. The complete serialized draft retains each selection's text, notes, and verified native source through draft persistence, queueing, and failed-send recovery. Sent cards display the same notes.
+In Codex, Codex Native and Antigravity sessions, each selection appears above the message body with its own **Notes for quote** field. You can edit or remove each quote independently. The draft and the sent message retain the selected text and notes. Select a passage in an answer and choose **/btw** to ask about it separately when the session supports side questions.
 
 ## Input protocols and evidence
 
@@ -19,7 +19,7 @@ Checked on 2026-11-01 against HAPI's integration code and the official sources b
 | OpenCode | ACP supports structured text, images and resources. OpenCode documents how each block is passed to the model; generic resource context does not by itself identify a selected range in an earlier response. [OpenCode ACP prompt content](https://opencode.ai/v2/docs/cli/acp/#prompt-content). | Plain text blockquote through HAPI's current text prompt adapter. |
 | DeepSeek Harness | HAPI uses the `dsh --profile acp` automation profile. The inspected installed ACP adapter accepts text/resource links, validates images, and rejects embedded resources. No selection-reference input was verified. [Official project](https://github.com/deepseek-ai/deepseek-harness). | Plain text blockquote. |
 | Pi | HAPI uses RPC `prompt`/`steer`/`follow_up` with a string `message` and optional images. The checked command surface does not establish a selected-response source/range field. [Pi RPC commands](https://pi.dev/docs/latest/rpc-commands#prompt). | Plain text blockquote. |
-| Antigravity | The App explicitly supports selection quote chips, while the same official comparison lists selected text as unavailable in the CLI. HAPI uses the documented `agy -p` headless text path. [Mentions and quoting](https://antigravity.google/docs/at-mentions/#quote-a-selection), [headless input](https://antigravity.google/docs/cli/headless/). | Plain text blockquote in the CLI integration. The App's quote capability is acknowledged separately. |
+| Antigravity | The runner sends each selected passage and its user note as text in the ACP prompt. HAPI keeps the original message location when available for navigation. [Desktop mentions and quoting](https://antigravity.google/docs/at-mentions/#quote-a-selection). | HAPI quote cards with per-selection notes. |
 
 ACP does have content `annotations`, but these are MCP metadata hints about content usage/display. They are distinct from Codex's response-selection records. ACP also provides resource links and capability-dependent embedded resources for general context. HAPI's common `PromptContent` adapter currently admits text, so sending a new resource block would require an explicit transport change and the agent's advertised support. HAPI does not fabricate resource URIs or reinterpret MCP annotations as response message IDs. [ACP v1 content specification](https://agentclientprotocol.com/protocol/v1/content).
 

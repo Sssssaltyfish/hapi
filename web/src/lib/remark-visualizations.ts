@@ -5,6 +5,7 @@ const END = 0xE201
 const TOKEN = 'hapiVisualization'
 const DIRECTIVE = '::codex-inline-vis{'
 const DIRECTIVE_TOKEN = 'hapiVisualizationDirective'
+const AGENT_EMBED = '<agent-embed'
 const MAX_MARKER_LENGTH = 16 * 1024
 
 export type VisualizationReference = { path: string; mode?: 'wide'; title?: string }
@@ -37,6 +38,29 @@ function parseDirective(value: string): VisualizationReference | null {
     if (!match) return null
     const attributes = Object.fromEntries([...match[2].matchAll(/([a-z]+)="([^"]*)"/g)].map(([, key, value]) => [key, value]))
     return validateReference({ path: match[1], title: attributes.title, mode: attributes.mode === 'wide' ? 'wide' : undefined })
+}
+
+// Read the attributes of a single empty Antigravity widget. Template content
+// stays inert; only the validated path reaches the existing file reader.
+function parseAgentEmbed(value: string): VisualizationReference | null {
+    if (!value.startsWith(AGENT_EMBED) || value.length > MAX_MARKER_LENGTH || typeof document === 'undefined') return null
+    if (!/^<agent-embed\s+[^<>]+(?:\/\s*>|>\s*<\/agent-embed\s*>)\s*$/.test(value)) return null
+    const template = document.createElement('template')
+    template.innerHTML = value
+    const element = template.content.firstElementChild
+    const src = element?.getAttribute('src')?.trim()
+    if (!src) return null
+    let path = src
+    if (/^file:/i.test(src)) {
+        try {
+            const url = new URL(src)
+            if (url.host || /%2f|%5c/i.test(url.pathname)) return null
+            path = decodeURIComponent(url.pathname).replace(/^\/(?=[a-z]:\/)/i, '')
+        } catch {
+            return null
+        }
+    }
+    return validateReference({ path, title: element?.getAttribute('title') ?? undefined })
 }
 
 type Code = number | null
@@ -110,9 +134,11 @@ function tokenize(this: { sliceSerialize(token: Token): string }, effects: Effec
 function tokenizeDirective(this: { sliceSerialize(token: Token): string }, effects: Effects, ok: State, nok: State): State {
     const serialize = this.sliceSerialize.bind(this)
     let length = 0
+    let prefix = DIRECTIVE
     return start
 
     function start(code: Code) {
+        if (code === 60) prefix = AGENT_EMBED
         effects.enter(DIRECTIVE_TOKEN)
         return line(code)
     }
@@ -120,9 +146,10 @@ function tokenizeDirective(this: { sliceSerialize(token: Token): string }, effec
     function line(code: Code): State | undefined {
         if (code === null || code < -2) {
             const token = effects.exit(DIRECTIVE_TOKEN)
-            return parseDirective(serialize(token)) ? ok(code) : nok(code)
+            const value = serialize(token)
+            return (prefix === AGENT_EMBED ? parseAgentEmbed(value) : parseDirective(value)) ? ok(code) : nok(code)
         }
-        if (length < DIRECTIVE.length && code !== DIRECTIVE.charCodeAt(length)) return nok(code)
+        if (length < prefix.length && code !== prefix.charCodeAt(length)) return nok(code)
         if (++length > MAX_MARKER_LENGTH) return nok(code)
         effects.consume(code)
         return line
@@ -135,7 +162,10 @@ export function remarkVisualizations(this: Processor) {
     const compiler = (data.fromMarkdownExtensions ??= []) as unknown[]
     syntax.push({
         text: { [PREFIX.charCodeAt(0)]: { tokenize } },
-        flow: { [DIRECTIVE.charCodeAt(0)]: { tokenize: tokenizeDirective } },
+        flow: {
+            [DIRECTIVE.charCodeAt(0)]: { tokenize: tokenizeDirective },
+            [AGENT_EMBED.charCodeAt(0)]: { tokenize: tokenizeDirective },
+        },
     })
     compiler.push({
         enter: {
@@ -146,7 +176,7 @@ export function remarkVisualizations(this: Processor) {
             },
             [DIRECTIVE_TOKEN](this: CompileContext, token: Token) {
                 const value = this.sliceSerialize(token)
-                this.enter(visualizationNode(value, parseDirective(value)!), token)
+                this.enter(visualizationNode(value, (value.startsWith(AGENT_EMBED) ? parseAgentEmbed(value) : parseDirective(value))!), token)
             },
         },
         exit: {
@@ -172,6 +202,17 @@ export function remarkVisualizations(this: Processor) {
         function visit(node: MarkdownNode, literal: boolean) {
             if (!node.children) return
             const childrenAreLiteral = literal || node.type === 'link' || node.type === 'linkReference'
+            if (!childrenAreLiteral) {
+                for (let i = 0; i < node.children.length; i++) {
+                    const child = node.children[i]
+                    if (child.type !== 'html' || !child.value?.startsWith(AGENT_EMBED)) continue
+                    const next = node.children[i + 1]
+                    const paired = next?.type === 'html' && next.value === '</agent-embed>'
+                    const value = child.value + (paired ? next.value : '')
+                    const reference = parseAgentEmbed(value)
+                    if (reference) node.children.splice(i, paired ? 2 : 1, visualizationNode(value, reference))
+                }
+            }
             node.children = node.children.map(child => {
                 if (childrenAreLiteral && child.type === TOKEN) return { type: 'text', value: child.value }
                 visit(child, childrenAreLiteral)

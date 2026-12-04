@@ -1,8 +1,8 @@
 import { appendBlockquote, appendResponseAnnotation, type ResponseAnnotation } from './responseAnnotations'
 
 export type QuoteInputCapability = {
-    format: 'codex-response-annotations' | 'plain-text'
-    inputSurface: 'codex-desktop-text' | 'acp-prompt' | 'claude-sdk' | 'pi-rpc' | 'agy-print' | 'unverified'
+    format: 'codex-response-annotations' | 'hapi-response-annotations' | 'plain-text'
+    inputSurface: 'codex-desktop-text' | 'acp-prompt' | 'claude-sdk' | 'pi-rpc' | 'unverified'
 }
 
 /**
@@ -11,7 +11,9 @@ export type QuoteInputCapability = {
  * verified on that surface; it is not a claim that the provider lacks quoting.
  * Evidence and scope: docs/guide/response-quotes.md.
  */
-export function resolveQuoteInputCapability(metadata?: { flavor?: string | null; nativeCodex?: unknown } | null): QuoteInputCapability {
+export type QuoteInputMetadata = { flavor?: string | null; nativeCodex?: unknown; capabilities?: { responseAnnotations?: boolean } | null }
+
+export function resolveQuoteInputCapability(metadata?: QuoteInputMetadata | null): QuoteInputCapability {
     if (metadata?.nativeCodex || metadata?.flavor === 'codex')
         return { format: 'codex-response-annotations', inputSurface: 'codex-desktop-text' }
     switch (metadata?.flavor) {
@@ -27,14 +29,14 @@ export function resolveQuoteInputCapability(metadata?: { flavor?: string | null;
         case 'pi':
             return { format: 'plain-text', inputSurface: 'pi-rpc' }
         case 'agy':
-            return { format: 'plain-text', inputSurface: 'agy-print' }
+            return { format: metadata.capabilities?.responseAnnotations ? 'hapi-response-annotations' : 'plain-text', inputSurface: 'acp-prompt' }
         default:
             return { format: 'plain-text', inputSurface: 'unverified' }
     }
 }
 
 export function appendSelectionQuote(draft: string, selection: ResponseAnnotation, capability: QuoteInputCapability): string {
-    return capability.format === 'codex-response-annotations'
+    return capability.format !== 'plain-text'
         ? appendResponseAnnotation(draft, selection)
         : appendBlockquote(draft, selection.text)
 }

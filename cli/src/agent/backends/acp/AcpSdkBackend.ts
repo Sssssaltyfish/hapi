@@ -3,6 +3,7 @@ import type { AgentBackend, AgentMessage, AgentSessionConfig, FormElicitationReq
 import { asString, isObject } from '@hapi/protocol';
 import { AcpStdioTransport, isAcpIndeterminateError, type AcpStderrError } from './AcpStdioTransport';
 import { AcpMessageHandler, type AcpTextChunkMode } from './AcpMessageHandler';
+import { AcpSideQuestions } from './AcpSideQuestions';
 import { ACP_SESSION_UPDATE_TYPES, OPENCODE_CHILD_SESSION_UPDATES, OPENCODE_CHILD_UPDATE_METHOD } from './constants';
 import { thinkingHintFromSessionUpdate } from './shouldBumpThinkingFromSessionUpdate';
 import {
@@ -156,6 +157,7 @@ export class AcpSdkBackend implements AgentBackend {
     private autoPermissionModeEnabled: boolean | null = null;
     private messageHandler: AcpMessageHandler | null = null;
     private activeSessionId: string | null = null;
+    private sideQuestions: AcpSideQuestions | null = null;
     private initializeResult: AcpInitializeResult | null = null;
     private initializeInFlight: Promise<void> | null = null;
     private initializeRetryAbort: AbortController | null = null;
@@ -427,6 +429,19 @@ export class AcpSdkBackend implements AgentBackend {
     supportsSessionResume(): boolean {
         const capabilities = this.initializeResult?.agentCapabilities?.sessionCapabilities;
         return Boolean(capabilities && Object.prototype.hasOwnProperty.call(capabilities, 'resume'));
+    }
+
+    supportsSideQuestions(): boolean {
+        const capabilities = this.initializeResult?.agentCapabilities?.sessionCapabilities;
+        return this.options.flavor === 'agy' && isObject(capabilities?.fork) && isObject(capabilities?.close);
+    }
+
+    async askSideQuestion(sourceId: string, cwd: string, question: string, signal: AbortSignal): Promise<string> {
+        if (!this.transport || this.activeSessionId !== sourceId || !this.supportsSideQuestions()) {
+            throw new Error('This AGY session does not support side questions.');
+        }
+        this.sideQuestions ??= new AcpSideQuestions(this.transport);
+        return this.sideQuestions.ask(sourceId, cwd, question, signal);
     }
 
     /**
@@ -1171,7 +1186,7 @@ export class AcpSdkBackend implements AgentBackend {
             return cancel;
         }
         const sessionId = asString(params.sessionId);
-        if (!sessionId || !isObject(params.requestedSchema)) {
+        if (!sessionId || !isObject(params.requestedSchema) || this.isOtherAgySession(sessionId)) {
             return cancel;
         }
 
@@ -1349,6 +1364,7 @@ export class AcpSdkBackend implements AgentBackend {
             }
         }
         if (!this.transport) return;
+        await this.sideQuestions?.close();
         for (const timer of this.sessionInfoRefreshTimers.values()) {
             clearTimeout(timer);
         }
@@ -1379,6 +1395,7 @@ export class AcpSdkBackend implements AgentBackend {
             agentEnded = (await this.transport.close()) === true;
         } finally {
             this.transport = null;
+            this.sideQuestions = null;
             // Delete transition: only once the agent process tree is confirmed
             // gone can no call of this session report any more. Otherwise
             // (kill unverified, close threw, or this process dies first) the
@@ -1616,6 +1633,7 @@ export class AcpSdkBackend implements AgentBackend {
         if (!isObject(params)) return;
         const sessionId = asString(params.sessionId);
         if (this.activeSessionId && sessionId && sessionId !== this.activeSessionId) {
+            this.sideQuestions?.update(sessionId, params.update);
             return;
         }
         this.lastSessionUpdateAt = Date.now();
@@ -1846,8 +1864,13 @@ export class AcpSdkBackend implements AgentBackend {
         }
     }
 
+    /** Forks never inherit HAPI's approval rules or open questions in the main chat. */
+    private isOtherAgySession(sessionId: string | null): boolean {
+        return this.options.flavor === 'agy' && this.activeSessionId !== null && sessionId !== this.activeSessionId;
+    }
+
     private async handlePermissionRequest(params: unknown, requestId: string | number | null): Promise<unknown> {
-        if (!isObject(params)) {
+        if (!isObject(params) || this.isOtherAgySession(asString(params.sessionId))) {
             return { outcome: { outcome: 'cancelled' } };
         }
 

@@ -166,6 +166,7 @@ export default {
   'suggestions.group.threads': 'Чаты',
   'suggestions.title': 'Упоминания и подсказки',
   'suggestions.group.files': 'Файлы',
+  'suggestions.group.rules': 'Правила',
   'suggestions.group.folders': 'Папки',
   'suggestions.group.skills': 'Навыки',
   'suggestions.group.apps': 'Приложения',
