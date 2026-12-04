@@ -3,9 +3,10 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { SelectedTextQuote } from './SelectedTextQuote'
 import { splitResponseAnnotations } from '@/lib/responseAnnotations'
+import type { QuoteInputMetadata } from '@/lib/quoteInputCapabilities'
 
 const { setText } = vi.hoisted(() => ({ setText: vi.fn() }))
-const context = vi.hoisted(() => ({ metadata: null as null | { flavor?: string; nativeCodex?: object } }))
+const context = vi.hoisted(() => ({ metadata: null as QuoteInputMetadata | null }))
 const platform = vi.hoisted(() => ({ isTouch: false }))
 vi.mock('@/hooks/usePlatform', () => ({ usePlatform: () => platform }))
 vi.mock('./context', () => ({ useOptionalHappyChatContext: () => ({ metadata: context.metadata, disabled: false }) }))
@@ -77,7 +78,7 @@ it('keeps source navigation and side questions for a code block in an ordinary r
 })
 
 it.each(['codex', 'agy'])('keeps source-free selection cards for runner %s without inventing item IDs', (flavor) => {
-    context.metadata = { flavor }
+    context.metadata = { flavor, capabilities: { responseAnnotations: flavor === 'agy' } }
     const scope = createRef<HTMLDivElement>()
     render(<><div ref={scope}><div data-hapi-message-role="assistant">Runner response</div></div><SelectedTextQuote scope={scope} /></>)
     const range = document.createRange()
