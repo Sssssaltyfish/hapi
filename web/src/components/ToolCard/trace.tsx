@@ -15,6 +15,7 @@ import { formatDuration, getEventPresentation } from '@/chat/presentation'
 import { useTranslation } from '@/lib/use-translation'
 import { isSubagentToolName } from '@/chat/subagentTool'
 import { DisclosureChevron, DisclosureContent } from '@/components/ui/disclosure'
+import { isAgyPtcToolName } from '@/components/ToolCard/agyPtc'
 
 // ---------------------------------------------------------------------------
 // Result type narrowing (trace.tsx-internal; do NOT move to shared protocol)
@@ -61,6 +62,10 @@ export function getTaskTraceChildren(block: ToolCallBlock): ToolCallBlock[] | nu
 }
 
 function getTraceChildren(block: ToolCallBlock): ChatBlock[] | null {
+    if (isAgyPtcToolName(block.tool.name)) {
+        const calls = block.children.filter((child): child is ToolCallBlock => child.kind === 'tool-call')
+        return calls.length > 0 ? calls : null
+    }
     if (block.tool.name === 'CodexAgent') {
         return block.children.length === 0 ? null : block.children
     }
@@ -111,8 +116,10 @@ export function TraceSection({ block, metadata }: TraceSectionProps) {
     const fixedHeight = isCodexAgentTrace
     const mode = isCodexAgentTrace ? 'session' : 'trace'
 
-    // Extract summary metadata from result using typed helper
-    const { totalTokens, totalDurationMs, totalToolUseCount } = readSummaryFields(block.tool.result)
+    // A PTC return value is arbitrary program data, not Task trace metadata.
+    const { totalTokens, totalDurationMs, totalToolUseCount } = readSummaryFields(
+        isAgyPtcToolName(block.tool.name) ? null : block.tool.result
+    )
     const callCount = totalToolUseCount !== null ? totalToolUseCount : children.length
 
     const summaryText = getTraceSummaryText(callCount, totalTokens, totalDurationMs, t('tool.trace.callsSuffix'))

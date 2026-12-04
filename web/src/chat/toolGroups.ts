@@ -6,6 +6,7 @@ import { isSubagentToolName } from '@/chat/subagentTool'
 import { isAskUserQuestionToolName } from '@/components/ToolCard/askUserQuestion'
 import { isRequestUserInputToolName } from '@/components/ToolCard/requestUserInput'
 import { getInputStringAny } from '@/lib/toolInputUtils'
+import { isAgyPtcToolName } from '@/components/ToolCard/agyPtc'
 
 export type ToolGroupActionKind = 'read' | 'search' | 'command' | 'mutation' | 'web' | 'other'
 export type ToolGroupingMode = 'grouped' | 'classified' | 'legacy'
@@ -191,6 +192,7 @@ function normalizeCommandInput(input: unknown): string | null {
 }
 
 export function getToolGroupActionKind(block: ToolCallBlock): ToolGroupActionKind {
+    if (isAgyPtcToolName(block.tool.name)) return 'other'
     const codexActions = getCodexCommandActions(block)
     if (codexActions.length > 0) {
         if (codexActions.some((action) => action.type === 'unknown')) return 'command'
@@ -233,6 +235,9 @@ function getPrimaryUrlTarget(block: ToolCallBlock): string | null {
 }
 
 function getPrimaryOtherTarget(block: ToolCallBlock): string | null {
+    if (isAgyPtcToolName(block.tool.name)) {
+        return getInputStringAny(block.tool.input, ['title', 'toolSummary']) ?? 'PTC'
+    }
     const fileTarget = getPrimaryFileTarget(block)
     if (fileTarget) return fileTarget
 
