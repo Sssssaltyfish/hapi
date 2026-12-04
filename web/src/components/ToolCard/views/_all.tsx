@@ -13,6 +13,8 @@ import { TodoWriteView } from '@/components/ToolCard/views/TodoWriteView'
 import { UpdatePlanView } from '@/components/ToolCard/views/UpdatePlanView'
 import { WriteView } from '@/components/ToolCard/views/WriteView'
 import { GoalView } from '@/components/ToolCard/views/GoalView'
+import { AgyPtcView } from '@/components/ToolCard/views/AgyPtcView'
+import { isAgyPtcToolName } from '@/components/ToolCard/agyPtc'
 import { canShowGoalPreview, isGoalToolName } from '@/components/ToolCard/goalTools'
 import { getInputStringAny } from '@/lib/toolInputUtils'
 import {
@@ -129,10 +131,12 @@ export const toolFullViewRegistry: Record<string, ToolViewComponent> = {
 }
 
 export function getToolViewComponent(toolName: string, tool?: Pick<ChatToolCall, 'input' | 'result' | 'state'>): ToolViewComponent | null {
+    if (isAgyPtcToolName(toolName)) return AgyPtcView
     if (isGoalToolName(toolName)) return tool && canShowGoalPreview(tool) ? GoalView : null
     return toolViewRegistry[toolName] ?? null
 }
 
 export function getToolFullViewComponent(toolName: string): ToolViewComponent | null {
+    if (isAgyPtcToolName(toolName)) return AgyPtcView
     return toolFullViewRegistry[toolName] ?? null
 }

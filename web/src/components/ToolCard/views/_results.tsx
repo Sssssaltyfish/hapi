@@ -1078,7 +1078,25 @@ const GenericResultView: ToolViewComponent = (props: ToolViewProps) => {
     return <CodeBlock code={safeStringify(result)} language="json" title="JSON" {...resultCodeBlockProps(props.surface, props.surface === 'inline')} />
 }
 
+const AgyPtcResultView: ToolViewComponent = (props) => {
+    const result = props.block.tool.result
+    if (result === undefined || result === null) return <ResultStatusPill text={placeholderForState(props.block)} />
+    // PTC print()/return output is program output, not assistant Markdown.
+    // Keep error text, JSON and paging instructions exactly as received.
+    const text = extractTextFromResult(result)
+    const hasStructured = isObject(result) && Object.hasOwn(result, 'structuredContent')
+    const structured = isObject(result) ? result.structuredContent : undefined
+    return <div className="flex min-w-0 flex-col gap-2">
+        {text !== null ? <CodeBlock code={text} language="text" showCopyButton={props.surface === 'dialog'}
+            {...resultCodeBlockProps(props.surface, props.surface === 'inline')} /> : null}
+        {hasStructured || text === null ? <CodeBlock code={safeStringify(hasStructured ? structured : result)} language="json"
+            showCopyButton={props.surface === 'dialog'}
+            {...resultCodeBlockProps(props.surface, props.surface === 'inline')} /> : null}
+    </div>
+}
+
 export const toolResultViewRegistry: Record<string, ToolViewComponent> = {
+    AgyPTC: AgyPtcResultView,
     Task: MarkdownResultView,
     Bash: BashResultView,
     Glob: LineListResultView,
@@ -1125,6 +1143,7 @@ const GoalResultView: ToolViewComponent = (props) => {
 // dedicated views read Claude-shaped input or result fields.
 export function getToolResultViewComponent(toolName: string, block?: ToolCallBlock): ToolViewComponent {
     if (isGoalToolName(toolName)) return GoalResultView
+    if (resolveToolNameAlias(toolName) === 'AgyPTC') return AgyPtcResultView
     if (toolName.startsWith('mcp__')) {
         return GenericResultView
     }

@@ -208,6 +208,12 @@ export const knownTools: Record<string, {
     subtitle?: (opts: ToolOpts) => string | null
     minimal?: boolean | ((opts: ToolOpts) => boolean)
 }> = {
+    AgyPTC: {
+        icon: () => <PuzzleIcon className={DEFAULT_ICON_CLASS} />,
+        title: (opts) => getInputStringAny(opts.input, ['title', 'toolSummary']) ?? 'PTC',
+        subtitle: (opts) => getInputStringAny(opts.input, ['cwd']),
+        minimal: false
+    },
     create_goal: {
         icon: () => <BulbIcon className={DEFAULT_ICON_CLASS} />,
         title: () => 'Create goal'
@@ -716,7 +722,8 @@ export function getToolPresentation(
     opts: Omit<ToolOpts, 'metadata'> & { metadata: SessionMetadataSummary | null },
     t?: Translator
 ): ToolPresentation {
-    if (opts.toolName.startsWith('mcp__')) {
+    const canonicalName = resolveToolNameAlias(opts.toolName)
+    if (opts.toolName.startsWith('mcp__') && canonicalName !== 'AgyPTC') {
         return {
             icon: <PuzzleIcon className={DEFAULT_ICON_CLASS} />,
             title: formatMCPTitle(opts.toolName),
@@ -726,7 +733,6 @@ export function getToolPresentation(
     }
 
     // Exact names resolve to themselves, so other flavors' cards are untouched.
-    const canonicalName = resolveToolNameAlias(opts.toolName)
     const goalName = getGoalToolName(canonicalName)
     const known = knownTools[goalName ?? canonicalName]
     if (known) {
