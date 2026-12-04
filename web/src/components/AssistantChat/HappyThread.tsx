@@ -687,6 +687,7 @@ export function ConversationOutlinePanel(props: {
 
 export function HappyThread(props: {
     api: ApiClient
+    onSideQuestionSelection?: (text: string) => void
     session: Session
     liveRunnerReasoningId?: string | null
     serviceTier?: string | null
@@ -3226,7 +3227,7 @@ export function HappyThread(props: {
                         </div>
                     </div>
                 </ThreadPrimitive.Viewport>
-                <SelectedTextQuote scope={contentRef} />
+                <SelectedTextQuote scope={contentRef} onSideQuestion={props.onSideQuestionSelection} />
                 <NewMessagesIndicator count={props.unseenCount} onClick={scrollToBottom} />
                 {shouldRenderScrollToBottomButton(showScrollToBottom || Boolean(props.hasMoreNewerMessages || props.hasNewerMessages), props.unseenCount) ? (
                     <ScrollToBottomButton onClick={scrollToBottom} />

@@ -48,6 +48,7 @@ import { buildSessionMentionSuggestions } from '@/lib/sessionMentionSuggestions'
 import { createDeferredSuggestions } from '@/lib/deferredSuggestions'
 import type { SuggestionRequestContext } from '@/hooks/useActiveSuggestions'
 import { getRunnerWorkspaceSuggestions } from '@/hooks/queries/runnerWorkspaceSuggestions'
+import { agyRuleSuggestions } from '@/lib/agyRuleSuggestions'
 import { useSendMessage, type SendErrorInfo } from '@/hooks/mutations/useSendMessage'
 import type { ComposerSendError } from '@/components/AssistantChat/HappyComposer'
 import { ApiError } from '@/api/client'
@@ -851,7 +852,8 @@ function HapiSessionPage() {
             // v2: segmented rich composer with inline session tokens — #1215.
             // Match via sessionMatchesQuery (share/sidebar).
             const sessionHits = buildSessionMentionSuggestions({
-                sessions: allSessions.filter(session => !session.metadata?.nativeCodex && !parseCodexNativeSessionId(session.id)),
+                sessions: allSessions.filter(session => !session.metadata?.nativeCodex && !parseCodexNativeSessionId(session.id)
+                    && (agentType !== 'agy' || session.metadata?.flavor === 'agy')),
                 query: search,
                 excludeId: sessionId,
                 resolveMachineLabel: resolveMentionMachineLabel,
@@ -862,7 +864,17 @@ function HapiSessionPage() {
 
             if (api && sessionId && (workspacePath || agentType === 'codex' || agentType === 'copilot')) {
                 return fileSuggestions(JSON.stringify([sessionId, agentType, workspacePath, search]), sessionHits,
-                    () => getRunnerWorkspaceSuggestions(api, queryClient, sessionId, workspacePath, agentType, search, context.signal),
+                    async () => {
+                        const [files, rules] = await Promise.all([
+                            getRunnerWorkspaceSuggestions(api, queryClient, sessionId, workspacePath, agentType, search, context.signal),
+                            agentType === 'agy' ? queryClient.fetchQuery({
+                                queryKey: ['agy-rule-mentions', api.getConversationCacheScope().key, sessionId],
+                                queryFn: () => api.getSlashCommands(sessionId),
+                                staleTime: 30_000,
+                            }).then(response => agyRuleSuggestions(response, search), () => []) : Promise.resolve([]),
+                        ])
+                        return [...rules, ...files]
+                    },
                     context)
             }
             return sessionHits

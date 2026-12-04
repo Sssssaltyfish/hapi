@@ -92,6 +92,7 @@ export const BUILTIN_SLASH_COMMANDS = {
     // ACP `available_commands_update`; keep its core built-ins here as the
     // offline fallback before the session's first ACP update arrives.
     agy: [
+        { name: 'generative_ui', description: 'Create an interactive HTML visualization in chat', source: 'builtin' },
         { name: 'usage', description: 'Show the latest reported session usage (account limits unavailable)', source: 'builtin' },
         { name: 'goal', description: 'Run until the specified goal is completely finished.', source: 'builtin' },
         { name: 'compact', description: 'Compact the conversation now (summarize history to free up the context window).', source: 'builtin' },

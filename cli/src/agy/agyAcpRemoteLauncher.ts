@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { RawJSONLines } from '@/claude/types';
 import { statSync, watch, type BigIntStats, type FSWatcher } from 'node:fs';
 import { RPC_METHODS, splitAgyModelSelection } from '@hapi/protocol';
+import { SideQuestionCancelRequestSchema, SideQuestionRequestSchema, SideQuestions } from '@hapi/protocol/sideQuestion';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
 import { logger } from '@/ui/logger';
 import { RemoteModeDisplay } from '@/ui/ink/RemoteModeDisplay';
@@ -47,7 +48,8 @@ import {
 } from './agyReactiveWakeup';
 import type { AgyMode, PermissionMode } from './types';
 import { createAgyAcpBackend } from './utils/agyAcpBackend';
-import { resolveAgySkillPrompt } from './utils/agySkillPrompt';
+import { prepareAgyReferencePrompt } from './utils/agyReferencePrompt';
+import { listAgyRules } from './utils/agyRules';
 import { applyAgySessionTitleFallback, normalizeAgySessionTitle } from './agySessionTitle';
 import { readAgyConversationTitle } from './agyNativeTitle';
 import { AgySteerReceipts } from './agySteerReceipts';
@@ -258,6 +260,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     // Option labels each question card showed, by agy tool call id.
     private readonly questionLabels = new Map<string, string[][]>();
     private backend: AcpSdkBackend | null = null;
+    private readonly sideQuestions = new SideQuestions();
     private permissionHandler: AcpPermissionHandler | null = null;
     // agy's own tool name by call id, to map results of the calls it started.
     private readonly nativeToolNames = new Map<string, string>();
@@ -378,6 +381,21 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             RPC_METHODS.ListSlashCommands,
             async () => await this.handleListSlashCommands()
         );
+        session.client.rpcHandlerManager.registerHandler(RPC_METHODS.SideQuestion, async (raw: unknown) => {
+            const request = SideQuestionRequestSchema.parse(raw);
+            return this.sideQuestions.ask(session.client.sessionId, request, async signal => {
+                const backend = this.backend;
+                const sourceId = this.acpSessionId;
+                if (!backend || !sourceId || this.backendLost || !backend.isTransportAlive()) {
+                    throw new Error('Start an AGY conversation before asking a side question.');
+                }
+                return { text: await backend.askSideQuestion(sourceId, session.path, request.question, signal) };
+            });
+        });
+        session.client.rpcHandlerManager.registerHandler(RPC_METHODS.CancelSideQuestion, async (raw: unknown) => {
+            const { clientId } = SideQuestionCancelRequestSchema.parse(raw);
+            return this.sideQuestions.cancel(session.client.sessionId, clientId);
+        });
         try {
             await this.startBackend(session.sessionId);
         } catch (error) {
@@ -414,7 +432,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             const localIds = batch.items
                 .map((item) => item.localId)
                 .filter((localId): localId is string => Boolean(localId));
-            const turnRun = this.runTurn(batch.message, batch.mode, batch.hash, localIds);
+            const turnRun = this.runTurn(batch.message, batch.mode, batch.hash, localIds, {
+                messages: batch.items?.map(item => item.message),
+            });
             this.turnSettled = turnRun.then(() => {}, () => {});
             await turnRun;
         }
@@ -878,7 +898,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }));
         return {
             success: true,
-            commands: mergeSlashCommands([...baseCommands, ...negotiated])
+            commands: mergeSlashCommands([...baseCommands, ...negotiated]),
+            rules: await listAgyRules(this.session.path)
         };
     }
 
@@ -955,6 +976,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
             this.syncTranscriptCursor();
             session.onSessionFound(acpSessionId);
+            session.client.updateMetadata(metadata => ({
+                ...metadata, capabilities: { ...metadata.capabilities, responseAnnotations: true, sideQuestion: backend.supportsSideQuestions() }
+            }));
             session.client.emitSessionReady();
             if (resumeSessionId === acpSessionId) {
                 const existingTitle = await readAgyConversationTitle(acpSessionId);
@@ -1061,7 +1085,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         mode: AgyMode,
         modeHash: string,
         localIds: string[],
-        opts: { internalWakeup?: boolean; replayAfterStepIndex?: number } = {}
+        opts: { internalWakeup?: boolean; replayAfterStepIndex?: number; messages?: string[] } = {}
     ): Promise<void> {
         const internalWakeup = opts.internalWakeup === true;
         const swarmBoardCommand = !internalWakeup ? parseAgySwarmBoardCommand(message) : null;
@@ -1153,9 +1177,18 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.forwardAgentMessage({ type: 'text', text: boardMarkdown });
                 return;
             }
-            const providerPrompt = !internalWakeup && mode.skillReference
-                ? await resolveAgySkillPrompt(message, mode.skillReference, session.path)
-                : message;
+            let providerPrompt = message;
+            if (!internalWakeup) {
+                const prepared: string[] = [];
+                for (const input of opts.messages ?? [message]) {
+                    if (turn.aborted) { restoreIfUserTurn(); return; }
+                    prepared.push(await prepareAgyReferencePrompt(input, {
+                        directory: session.path, sessionId: session.client.sessionId,
+                        skillReference: mode.skillReference, commands: this.cachedAvailableCommands,
+                    }));
+                }
+                providerPrompt = prepared.join('\n');
+            }
             turn.promptEcho.text = normalizeEcho(providerPrompt);
             let relaunched = false;
             if (this.backendLost || !this.backend || !this.backend.isTransportAlive()) {
@@ -1478,6 +1511,16 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             session.queue.restoreReservation(taken);
             return { steered: false, error: 'Queued message mode differs from the active turn' };
         }
+        let providerSteer: string;
+        try {
+            providerSteer = await prepareAgyReferencePrompt(taken.item.message, {
+                directory: session.path, sessionId: session.client.sessionId,
+                skillReference: taken.item.mode.skillReference, commands: this.cachedAvailableCommands,
+            });
+        } catch (error) {
+            session.queue.restoreReservation(taken);
+            return { steered: false, error: errorMessage(error) };
+        }
         if (!session.queue.beginReservationDispatch(taken)) {
             return { steered: false, error: 'Steer cancelled' };
         }
@@ -1540,7 +1583,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         try {
             steer = backend.beginSoftSteerPrompt(
                 acpSessionId,
-                [{ type: 'text', text: taken.item.message }],
+                [{ type: 'text', text: providerSteer }],
                 {
                     onUsage: (usage) => {
                         // Answered after its turn ended: the turn's summary is already
@@ -1590,9 +1633,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         forgetEcho = () => {
             turn.unechoedSteers = turn.unechoedSteers.filter((entry) => entry.accept !== acceptEcho);
         };
-        turn.unechoedSteers.push({ text: normalizeEcho(taken.item.message), echo: '', accept: acceptEcho });
+        turn.unechoedSteers.push({ text: normalizeEcho(providerSteer), echo: '', accept: acceptEcho });
         turn.abandonSteers.push(markIndeterminate);
-        stopReceipt = turn.steerReceipts?.track(taken.item.message, beforeSteer, accept);
+        stopReceipt = turn.steerReceipts?.track(providerSteer, beforeSteer, accept);
 
         try {
             await steer.dispatched;
@@ -2215,6 +2258,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     protected async cleanup(): Promise<void> {
+        this.sideQuestions.dispose();
         this.clearAbortHandlers(this.session.client.rpcHandlerManager);
         this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.SteerQueuedMessage, async () => ({
             steered: false,

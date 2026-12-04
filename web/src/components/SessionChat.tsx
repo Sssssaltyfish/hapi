@@ -2627,6 +2627,7 @@ function SessionChatInner(props: SessionChatProps) {
                         }}
                     /> : null}
                     <HappyThread
+                        onSideQuestionSelection={sideQuestionAvailable && !sideQuestion.result?.pending ? sideQuestion.openWithSelection : undefined}
                         // Key with prefix: different components under the same session
                         // (thread, scratchlist, composer) must have distinct keys to avoid
                         // React reconciliation issues when switching sessions rapidly.

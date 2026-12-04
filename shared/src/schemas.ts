@@ -57,6 +57,7 @@ const SessionCapabilitiesSchema = z.object({
     concurrentClients: z.boolean().optional(),
     terminal: z.boolean().optional(),
     sideQuestion: z.boolean().optional(),
+    responseAnnotations: z.boolean().optional(),
     permissionModes: z.array(PermissionModeSchema).optional(),
     conversationHistory: ConversationHistoryCapabilitiesSchema.optional()
 })

@@ -8,6 +8,7 @@ import {
     type TerminalTextSource,
 } from './terminal-composer'
 import { getDraft, saveDraft } from '@/lib/composer-drafts'
+import { splitResponseAnnotations } from '@/lib/responseAnnotations'
 
 function makeTerminal(options: {
     selection?: string
@@ -56,14 +57,14 @@ describe('terminal-composer', () => {
         expect(excerpt).toEqual({ kind: 'selection', text: 'selected line' })
     })
 
-    it('falls back to the buffer when selection is whitespace-only', () => {
+    it('does not replace a whitespace-only selection with unrelated buffer output', () => {
         const excerpt = extractTerminalExcerpt(
             makeTerminal({
                 selection: '   \n',
                 lines: ['hello', 'world', ''],
             })
         )
-        expect(excerpt).toEqual({ kind: 'buffer', text: 'hello\nworld' })
+        expect(excerpt).toBeNull()
     })
 
     it('returns null for an empty buffer', () => {
@@ -124,9 +125,20 @@ describe('terminal-composer', () => {
         appendTerminalExcerptToComposerDraft('term-composer-empty', {
             kind: 'selection',
             text: 'REFUSE: lane B',
-        })
-        expect(getDraft('term-composer-empty')).toBe(
-            '### Terminal selection\n\n```text\nREFUSE: lane B\n```'
-        )
+        }, { flavor: 'agy', capabilities: { responseAnnotations: true } })
+        expect(splitResponseAnnotations(getDraft('term-composer-empty')).annotations).toEqual([
+            { text: 'Terminal selection\n\nREFUSE: lane B' },
+        ])
+    })
+
+    it('keeps the actual terminal selection and buffer row coordinates', () => {
+        const terminal = { ...makeTerminal({ selection: ' selected  \n', lines: ['unselected output'] }),
+            getSelectionPosition: () => ({ start: { y: 4 }, end: { y: 5 } }),
+        }
+        const selection = extractTerminalExcerpt(terminal)!
+        expect(selection).toEqual({ kind: 'selection', text: ' selected  \n', startLine: 5, endLine: 6 })
+        appendTerminalExcerptToComposerDraft('exact-terminal-selection', selection, { flavor: 'agy', capabilities: { responseAnnotations: true } })
+        expect(splitResponseAnnotations(getDraft('exact-terminal-selection')).annotations[0]?.text)
+            .toBe('Terminal selection · buffer rows 5–6\n\n selected  \n')
     })
 })

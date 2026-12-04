@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@tanstack/react-router', () => ({
+    useNavigate: () => vi.fn(),
     useRouter: () => undefined,
     useParams: () => ({ sessionId: 'native-alias' }),
     useSearch: () => ({ path: encodeBase64(mocks.path) }),

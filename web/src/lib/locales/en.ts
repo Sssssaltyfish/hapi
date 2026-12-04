@@ -175,6 +175,7 @@ export default {
   'suggestions.group.threads': 'Chats',
   'suggestions.title': 'Mentions and suggestions',
   'suggestions.group.files': 'Files',
+  'suggestions.group.rules': 'Rules',
   'suggestions.group.folders': 'Folders',
   'suggestions.group.skills': 'Skills',
   'suggestions.group.apps': 'Apps',

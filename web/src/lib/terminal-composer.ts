@@ -1,9 +1,11 @@
 import { getDraft, saveDraft } from '@/lib/composer-drafts'
+import { appendSelectionQuote, resolveQuoteInputCapability, type QuoteInputMetadata } from '@/lib/quoteInputCapabilities'
 
 /** Minimal xterm surface needed to extract plain text for the composer. */
 export type TerminalTextSource = {
     hasSelection: () => boolean
     getSelection: () => string
+    getSelectionPosition?: () => { start: { y: number }; end: { y: number } } | undefined
     buffer: {
         active: {
             length: number
@@ -20,6 +22,8 @@ export type TerminalExcerptKind = 'selection' | 'buffer'
 export type TerminalExcerpt = {
     kind: TerminalExcerptKind
     text: string
+    startLine?: number
+    endLine?: number
 }
 
 type BufferLine = {
@@ -59,13 +63,13 @@ export function extractActiveBufferText(buffer: {
     return logical.join('\n')
 }
 
-/** Prefer a nonempty selection; otherwise the active buffer including scrollback. */
+/** An existing selection never falls back to unrelated buffer content. */
 export function extractTerminalExcerpt(terminal: TerminalTextSource): TerminalExcerpt | null {
     if (terminal.hasSelection()) {
-        const selection = terminal.getSelection().replace(/\s+$/u, '')
-        if (selection.trim().length > 0) {
-            return { kind: 'selection', text: selection }
-        }
+        const selection = terminal.getSelection()
+        if (!selection.trim()) return null
+        const position = terminal.getSelectionPosition?.()
+        return { kind: 'selection', text: selection, ...(position ? { startLine: position.start.y + 1, endLine: position.end.y + 1 } : {}) }
     }
 
     const text = extractActiveBufferText(terminal.buffer.active)
@@ -91,13 +95,22 @@ export function formatTerminalExcerpt(excerpt: TerminalExcerpt): string {
     return `### ${label}\n\n${fence}text\n${excerpt.text}\n${fence}`
 }
 
+export function terminalSelectionAnnotation(excerpt: TerminalExcerpt, source = 'Terminal selection'): { text: string } {
+    const location = excerpt.startLine ? ` · buffer rows ${excerpt.startLine}–${excerpt.endLine}` : ''
+    return { text: `${source}${location}\n\n${excerpt.text}` }
+}
+
 /**
  * Append a terminal excerpt to a session's composer draft.
  *
  * The composer is unmounted on the terminal route, so callers persist here and
  * navigate back to chat; `useComposerDraft` restores the draft on mount.
  */
-export function appendTerminalExcerptToComposerDraft(sessionId: string, excerpt: TerminalExcerpt): void {
+export function appendTerminalExcerptToComposerDraft(sessionId: string, excerpt: TerminalExcerpt, metadata?: QuoteInputMetadata | null): void {
+    if (excerpt.kind === 'selection') {
+        saveDraft(sessionId, appendSelectionQuote(getDraft(sessionId), terminalSelectionAnnotation(excerpt), resolveQuoteInputCapability(metadata)))
+        return
+    }
     const block = formatTerminalExcerpt(excerpt)
     const existing = getDraft(sessionId).replace(/[ \t\r\n]+$/u, '')
     saveDraft(sessionId, existing.length > 0 ? `${existing}\n\n${block}` : block)

@@ -8,6 +8,7 @@ import { useCodeWrap } from '@/hooks/useCodeWrap'
 import { WrapIcon } from '@/components/icons'
 import { cn } from '@/lib/utils'
 import { useTranslation } from '@/lib/use-translation'
+import { ChatResourceQuote } from './ResourceSelectionQuote'
 
 type DiffSection = {
     oldStart: number
@@ -283,7 +284,7 @@ function DiffInlineView(props: {
                                             codeWrap ? 'min-w-0 whitespace-pre-wrap break-words' : 'whitespace-pre'
                                         )}>
                                             <span className="mr-2 inline-block w-3 text-[var(--app-hint)]/90">{prefix}</span>
-                                            <span>{line.slice(1)}</span>
+                                            <span data-hapi-resource-text="true" data-hapi-old-line={leftNumber || undefined} data-hapi-new-line={rightNumber || undefined}>{line.slice(1)}</span>
                                         </div>
                                     </div>
                                 )
@@ -296,6 +297,7 @@ function DiffInlineView(props: {
     )
 
     return (
+        <ChatResourceQuote source={`Diff: ${props.filePath ?? 'changes'}`}>
         <div className={cn('overflow-hidden bg-[var(--app-code-bg)]', props.showHeader ? 'rounded-2xl' : 'rounded-none')}>
             {props.showHeader ? (
                 <div className="flex items-center justify-between gap-3 bg-[var(--app-code-header-bg)] px-3 py-2">
@@ -309,5 +311,6 @@ function DiffInlineView(props: {
             ) : null}
             {body}
         </div>
+        </ChatResourceQuote>
     )
 }

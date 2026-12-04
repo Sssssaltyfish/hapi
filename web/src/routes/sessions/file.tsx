@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useParams, useSearch } from '@tanstack/react-router'
+import { useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import type { GitCommandResponse } from '@/types/api'
 import { FileIcon } from '@/components/FileIcon'
 import { CopyIcon, CheckIcon, WrapIcon } from '@/components/icons'
@@ -29,6 +29,9 @@ import { downloadBase64File } from '@/lib/file-download'
 import { useCodeWrap } from '@/hooks/useCodeWrap'
 import { parseCodexNativeSessionId } from '@/codex-native/session-key'
 import { useSession } from '@/hooks/queries/useSession'
+import { ResourceSelectionQuote } from '@/components/ResourceSelectionQuote'
+import { appendSelectionQuote, resolveQuoteInputCapability } from '@/lib/quoteInputCapabilities'
+import { getDraft, saveDraft } from '@/lib/composer-drafts'
 
 const MAX_COPYABLE_FILE_BYTES = 1_000_000
 const FILE_SCROLL_KEY_PREFIX = 'hapi-file-scroll-'
@@ -85,6 +88,8 @@ function BackIcon(props: { className?: string }) {
 
 function DiffDisplay(props: { diffContent: string }) {
     const lines = props.diffContent.split('\n')
+    let oldLine = 0
+    let newLine = 0
 
     return (
         <div className="overflow-hidden rounded-md border border-[var(--app-border)] bg-[var(--app-bg)]">
@@ -93,6 +98,11 @@ function DiffDisplay(props: { diffContent: string }) {
                 const isRemove = line.startsWith('-') && !line.startsWith('---')
                 const isHunk = line.startsWith('@@')
                 const isHeader = line.startsWith('+++') || line.startsWith('---')
+                const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line)
+                if (hunk) { oldLine = Number(hunk[1]); newLine = Number(hunk[2]) }
+                const contentLine = !isHunk && !isHeader && (line.startsWith(' ') || isAdd || isRemove)
+                const left = contentLine && !isAdd ? oldLine++ : undefined
+                const right = contentLine && !isRemove ? newLine++ : undefined
 
                 const className = [
                     'whitespace-pre-wrap px-3 py-0.5 text-xs font-mono',
@@ -110,7 +120,7 @@ function DiffDisplay(props: { diffContent: string }) {
 
                 return (
                     <div key={`${index}-${line}`} className={className} style={style}>
-                        {line || ' '}
+                        {contentLine ? <><span className="select-none">{line[0]}</span><span data-hapi-resource-text="true" data-hapi-old-line={left} data-hapi-new-line={right}>{line.slice(1) || ' '}</span></> : line || ' '}
                     </div>
                 )
             })}
@@ -223,6 +233,8 @@ export default function FilePage() {
     const { copied: contentCopied, copy: copyContent } = useCopyToClipboard()
     const goBack = useAppGoBack()
     const { sessionId } = useParams({ from: '/sessions/$sessionId/file' })
+    const navigate = useNavigate()
+    const returnToComposer = () => { void navigate({ to: '/sessions/$sessionId', params: { sessionId } }) }
     const keyedNativeIdentity = parseCodexNativeSessionId(sessionId)
     const sessionQuery = useSession(api, keyedNativeIdentity ? null : sessionId)
     const nativeIdentity = keyedNativeIdentity ?? sessionQuery.session?.metadata?.nativeCodex ?? null
@@ -548,6 +560,10 @@ export default function FilePage() {
                             className="mb-3 rounded-md bg-amber-500/10 p-2 text-xs text-[var(--app-hint)]"
                         />
                     ) : null}
+                    <ResourceSelectionQuote source={`${displayMode === 'diff' ? 'Diff' : 'File'}: ${filePath}`} onQuote={annotation => {
+                        saveDraft(sessionId, appendSelectionQuote(getDraft(sessionId), annotation, resolveQuoteInputCapability(session?.metadata)))
+                        returnToComposer()
+                    }}>
                     {missingPath ? (
                         <div className="text-sm text-[var(--app-hint)]">{t('file.page.missingPath')}</div>
                     ) : loading ? (
@@ -578,7 +594,7 @@ export default function FilePage() {
                         ) : (
                             decodedContent ? (
                                 htmlFile && !showMarkdownSource ? (
-                                    <HtmlFilePreview sessionId={sessionId} filePath={filePath} html={decodedContent} />
+                                    <HtmlFilePreview sessionId={sessionId} filePath={filePath} html={decodedContent} metadata={session?.metadata} onQuoted={returnToComposer} />
                                 ) : markdownFile && !showMarkdownSource ? (
                                     <div className="markdown-content">
                                         {canCopyContent ? (
@@ -622,7 +638,7 @@ export default function FilePage() {
                                                 ...(codeWrap ? { wordBreak: 'break-word' as const } : {})
                                             }}
                                         >
-                                            <code>{highlighted ?? decodedContent}</code>
+                                            <code data-hapi-resource-text="true">{highlighted ?? decodedContent}</code>
                                         </pre>
                                     </div>
                                 )
@@ -633,6 +649,7 @@ export default function FilePage() {
                     ) : (
                         <div className="text-sm text-[var(--app-hint)]">{t('file.page.noChanges')}</div>
                     )}
+                    </ResourceSelectionQuote>
                 </div>
             </div>
         </div>

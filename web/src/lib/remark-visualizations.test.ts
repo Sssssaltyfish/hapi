@@ -14,6 +14,18 @@ function render(markdown: string, plugins: PluggableList = MARKDOWN_PLUGINS_WITH
 }
 
 describe('assistant visualization references', () => {
+    it('uses the same widget for Antigravity HTML references in blocks and inline prose', () => {
+        const block = '<agent-embed width="100%" src="file:///C:/work/a%20b.html"></agent-embed>'
+        const inline = "<agent-embed src='/work/x&amp;y.htm' />"
+        const doc = new DOMParser().parseFromString(render(`Before\n${block}\nSee ${inline} here.`), 'text/html')
+        expect([...doc.querySelectorAll('hapi-visualization')].map(node => node.getAttribute('data-path')))
+            .toEqual(['C:/work/a b.html', '/work/x&y.htm'])
+        expect(doc.body.textContent).toContain('here.')
+        for (const sample of [`\`${block}\``, `[${inline}](https://example.test)`, block.replace('file:///', 'https://')]) {
+            expect(render(sample)).not.toContain('<hapi-visualization')
+        }
+    })
+
     it('renders Desktop directives as blocks alongside prose without changing path characters', () => {
         const html = render('Before\n::codex-inline-vis{path="C:\\work\\x_y_[1].html" title="*Title* `label`" mode="wide"}\n::codex-inline-vis{file="/work/a b/demo.htm"}\nAfter')
         const document = new DOMParser().parseFromString(html, 'text/html')

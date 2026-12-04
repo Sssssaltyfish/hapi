@@ -1,6 +1,6 @@
 import type { Suggestion, SuggestionGroup } from '@/hooks/useActiveSuggestions'
 
-export const SUGGESTION_GROUP_ORDER: readonly SuggestionGroup[] = ['threads', 'files', 'folders', 'skills', 'apps', 'plugins']
+export const SUGGESTION_GROUP_ORDER: readonly SuggestionGroup[] = ['threads', 'files', 'folders', 'rules', 'skills', 'apps', 'plugins']
 export const INITIAL_SUGGESTIONS_PER_GROUP = 3
 
 /** Expansion rows participate in the same keyboard selection list as suggestions. */

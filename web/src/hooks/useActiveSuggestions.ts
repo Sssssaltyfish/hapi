@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { groupSuggestions } from '@/utils/groupSuggestions'
 
-export type SuggestionGroup = 'threads' | 'files' | 'folders' | 'skills' | 'apps' | 'plugins'
+export type SuggestionGroup = 'threads' | 'files' | 'folders' | 'rules' | 'skills' | 'apps' | 'plugins'
 
 export interface Suggestion {
     key: string

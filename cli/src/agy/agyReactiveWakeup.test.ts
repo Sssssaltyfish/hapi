@@ -86,6 +86,7 @@ class WakeupTestBackend {
         return this.agentVersion;
     }
     async flushPendingMessageBuffers(): Promise<void> {}
+    supportsSideQuestions(): boolean { return false; }
     supportsSessionResume(): boolean {
         return true;
     }

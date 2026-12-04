@@ -53,11 +53,11 @@ it('keeps touch quoting in a transient chat action row while preserving native m
     expect(screen.queryByRole('toolbar')).toBeNull()
 })
 
-it('uses Desktop annotations and a verified native item with selection-relative positioning', () => {
+it('keeps source navigation and side questions for a code block in an ordinary reply', () => {
     context.metadata = { flavor: 'codex', nativeCodex: {} }
     const scope = createRef<HTMLDivElement>()
-    render(<><div ref={scope}><div data-hapi-message-role="assistant"><div data-hapi-response-item-id="real-native-id">Before selected after</div></div></div><SelectedTextQuote scope={scope} /></>)
-    const node = scope.current!.querySelector('[data-hapi-response-item-id]')!.firstChild!
+    render(<><div ref={scope}><div data-hapi-message-role="assistant"><div data-hapi-response-item-id="real-native-id"><pre data-hapi-code-block="true">Before selected after</pre></div></div></div><SelectedTextQuote scope={scope} onSideQuestion={vi.fn()} /></>)
+    const node = scope.current!.querySelector('pre')!.firstChild!
     const range = document.createRange()
     range.setStart(node, 7)
     range.setEnd(node, 15)
@@ -65,8 +65,9 @@ it('uses Desktop annotations and a verified native item with selection-relative 
     window.getSelection()!.addRange(range)
     fireEvent(document, new Event('selectionchange'))
     const button = screen.getByRole('button', { name: 'Quote selected text' })
-    expect(button.style.left).toBe('180px')
-    expect(button.style.top).toBe('186px')
+    expect(screen.getByRole('button', { name: '/btw' })).toBeInTheDocument()
+    expect(screen.getByRole('toolbar').style.left).toBe('180px')
+    expect(screen.getByRole('toolbar').style.top).toBe('186px')
     expect(button.className).toContain('text-xs')
     fireEvent.click(button)
     expect(splitResponseAnnotations(setText.mock.calls[0][0])).toEqual({
@@ -75,8 +76,8 @@ it('uses Desktop annotations and a verified native item with selection-relative 
     })
 })
 
-it('uses source-free Desktop annotations for runner Codex without inventing item IDs', () => {
-    context.metadata = { flavor: 'codex' }
+it.each(['codex', 'agy'])('keeps source-free selection cards for runner %s without inventing item IDs', (flavor) => {
+    context.metadata = { flavor }
     const scope = createRef<HTMLDivElement>()
     render(<><div ref={scope}><div data-hapi-message-role="assistant">Runner response</div></div><SelectedTextQuote scope={scope} /></>)
     const range = document.createRange()
@@ -98,6 +99,19 @@ it('quotes selected assistant text into the existing draft without submitting', 
     expect(setText).toHaveBeenCalledTimes(1)
     expect(setText.mock.calls[0][0]).toMatch(/^Existing draft\n\n> Line one/)
     expect(window.getSelection()!.isCollapsed).toBe(true)
+})
+
+it('opens a side question with the selection and leaves the main draft alone', () => {
+    const scope = createRef<HTMLDivElement>()
+    const ask = vi.fn()
+    render(<><div ref={scope}><p data-hapi-message-role="assistant">Why here?</p></div><SelectedTextQuote scope={scope} onSideQuestion={ask} /></>)
+    const range = document.createRange()
+    range.selectNodeContents(scope.current!.firstChild!)
+    window.getSelection()!.addRange(range)
+    fireEvent(document, new Event('selectionchange'))
+    fireEvent.click(screen.getByRole('button', { name: '/btw' }))
+    expect(ask).toHaveBeenCalledWith('Why here?')
+    expect(setText).not.toHaveBeenCalled()
 })
 
 it('does not quote a selection outside this conversation', () => {

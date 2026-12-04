@@ -175,6 +175,7 @@ export default {
   'suggestions.group.threads': '会话',
   'suggestions.title': '提及与建议',
   'suggestions.group.files': '文件',
+  'suggestions.group.rules': '规则',
   'suggestions.group.folders': '文件夹',
   'suggestions.group.skills': '技能',
   'suggestions.group.apps': '应用',

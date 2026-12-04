@@ -94,7 +94,7 @@ export function CodeBlock(props: {
             : { overflowY: 'hidden' as const }
 
     return (
-        <div data-hapi-code-block="true" className="aui-code-surface relative min-w-0 max-w-full overflow-hidden rounded-xl bg-[var(--app-code-bg)] shadow-none">
+        <div data-hapi-code-block="true" data-hapi-code-label={label} className="aui-code-surface relative min-w-0 max-w-full overflow-hidden rounded-xl bg-[var(--app-code-bg)] shadow-none">
             <div className="aui-code-surface-header flex items-center justify-between gap-3 bg-[var(--app-code-header-bg)] pl-[22px] pr-[10px] py-2">
                 <div className="min-w-0 flex-1 truncate font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--app-code-header-fg)]">
                     {label}
@@ -166,7 +166,7 @@ export function CodeBlock(props: {
                                 >
                                     {firstLine + index}
                                 </span>
-                                <span data-code-cell className={`pl-4 pr-8 ${rowPad}`} style={codeCellStyle}>
+                                <span data-code-cell data-hapi-resource-text="true" data-hapi-line={firstLine + index} className={`pl-4 pr-8 ${rowPad}`} style={codeCellStyle}>
                                     {line}
                                 </span>
                             </span>

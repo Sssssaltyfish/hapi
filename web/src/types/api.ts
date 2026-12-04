@@ -130,14 +130,7 @@ export type SessionMetadataSummary = {
     tools?: string[]
     flavor?: string | null
     startingMode?: 'local' | 'remote' | 'pty' | null
-    capabilities?: {
-        terminal?: boolean
-        conversationHistory?: {
-            forkCurrent?: boolean
-            forkAtMessage?: boolean
-            rewindToMessage?: boolean
-        }
-    }
+    capabilities?: Pick<NonNullable<Metadata['capabilities']>, 'terminal' | 'conversationHistory' | 'responseAnnotations'>
     conversationBranch?: NonNullable<Session['metadata']>['conversationBranch']
     conversationHistoryPoints?: Record<string, true>
     conversationHistoryIndexes?: Record<string, number>

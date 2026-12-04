@@ -48,6 +48,13 @@ export class PingPeerError extends Error {
     }
 }
 
+export class PeerFlavorMismatchError extends PingPeerError {
+    constructor(flavor: string) {
+        super('bad_args', `Referenced session must use ${flavor}`)
+        this.name = 'PeerFlavorMismatchError'
+    }
+}
+
 /**
  * Defense-in-depth gate for HAPI_DISABLE_PEER_TOOLS: the MCP server and CLI
  * surface refuse earlier, but any other caller (stale --tools bridge, shell
@@ -853,6 +860,8 @@ export function exitCodeForPingPeerError(error: PingPeerError): number {
 
 export type InspectPeerOptions = {
     sessionIdPrefix: string
+    /** Reject a different provider before requesting any conversation text. */
+    expectedFlavor?: string
     /** Recent message page size (default 30, clamped 1..100). */
     messageLimit?: number
     apiUrl?: string
@@ -1012,6 +1021,9 @@ export async function inspectPeer(options: InspectPeerOptions): Promise<InspectP
     const matched = resolveSessionByPrefix(sessions, prefix)
     const live = await getSession(apiUrl, jwt, matched.id, http)
     const meta = live.metadata ?? matched.metadata ?? null
+    if (options.expectedFlavor && meta?.flavor !== options.expectedFlavor) {
+        throw new PeerFlavorMismatchError(options.expectedFlavor)
+    }
     const [{ messages }, machineLabels] = await Promise.all([
         fetchSessionMessages(apiUrl, jwt, matched.id, messageLimit, http),
         fetchMachineLabels(apiUrl, jwt, http)
