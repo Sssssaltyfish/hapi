@@ -15,6 +15,7 @@ import type { AgentEvent, AgentReasoningBlock, ToolCallBlock } from '@/chat/type
 import type { ToolGroupBlock, ToolGroupingPreferences, VisibleChatBlock } from '@/chat/toolGroups'
 import { getToolGroupEntries, isActiveNativeCodexReasoning, isNativeCodexReasoning, visibleBlockRole } from '@/chat/toolGroups'
 import type { AttachmentMetadata, MessageStatus as HappyMessageStatus, Session } from '@/types/api'
+import type { MessageAttachment } from '@/chat/types'
 import { orderItemsById } from '@/lib/attachmentOrder'
 import { type ResponseAnnotation, type ResponseAnnotationTarget } from '@/lib/responseAnnotations'
 import { splitCodexInputContext } from '@/lib/codexInputContext'
@@ -59,7 +60,7 @@ export type HappyChatMessageMetadata = {
     toolCallId?: string
     event?: AgentEvent
     source?: CliOutputBlock['source']
-    attachments?: AttachmentMetadata[]
+    attachments?: MessageAttachment[]
     invokedAt?: number | null
     steered?: boolean
     durationMs?: number

@@ -4,7 +4,7 @@ import type { NativeItemEntry, NativeRecord, NativeRequest } from './types'
 import { nativeCollaborationTool, nativeSubagentEvent } from './nativeCollaboration'
 import { nativeReasoningMessageId, nativeReasoningParts } from './nativeReasoning'
 import { getInlineMediaMimeType } from '@/lib/generatedInlineMedia'
-import { projectNativeUserText } from './skillReferences'
+import { projectNativeUserInput } from './userAttachments'
 import { COMPUTER_USE_APPROVAL, computerUseApproval } from './computerUseApproval'
 import { NATIVE_REQUEST_PREFIX } from '@/lib/native-response-groups'
 
@@ -67,7 +67,7 @@ export function projectNativeItems(
             content: user
                 ? {
                       role: 'user',
-                      content: { type: 'text', text: body.text },
+                      content: { type: 'text', text: body.text, ...(body.attachments ? { attachments: body.attachments } : {}) },
                       meta: { sentFrom: 'cli' },
                   }
                 : {
@@ -130,8 +130,8 @@ export function projectNativeItems(
         const collaboration = item.type === 'collabAgentToolCall' ? nativeCollaborationTool(item) : null
         if (item.type === 'userMessage' || item.type === 'steeringUserMessage') {
             if (item.type === 'steeringUserMessage' && item.status !== 'accepted') continue
-            const text = projectNativeUserText(item.content ?? item.input)
-            if (text) add(id, at, { text }, true, typeof item.clientId === 'string' ? item.clientId : id)
+            const { text, attachments } = projectNativeUserInput(item.content ?? item.input)
+            if (text || attachments.length) add(id, at, { text, ...(attachments.length ? { attachments } : {}) }, true, typeof item.clientId === 'string' ? item.clientId : id)
         } else if (item.type === 'agentMessage') {
             const text = nativeText(item.text)
             if (text) add(id, at, {

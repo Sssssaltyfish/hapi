@@ -4,8 +4,10 @@ import { QueuedMessagesFrame } from '@/components/AssistantChat/QueuedMessagesFr
 import { splitCodexInputContext } from '@/lib/codexInputContext'
 import { useTranslation } from '@/lib/use-translation'
 import { record } from './presentation'
+import { projectNativeUserInput } from './userAttachments'
 import type { useNativeQueue } from './useNativeQueue'
 import { UserInputContext } from '@/components/AssistantChat/messages/UserInputContext'
+import { UserFileReferences } from '@/components/AssistantChat/messages/UserFileReferences'
 
 export function NativeQueuedMessagesBar({ api, threadId, queue, connected, activeTurnId }: {
     api: ApiClient; threadId: string; queue: ReturnType<typeof useNativeQueue>; connected: boolean; activeTurnId: string | null
@@ -50,15 +52,17 @@ export function NativeQueuedMessagesBar({ api, threadId, queue, connected, activ
         {queue.items.map(item => {
             const id = typeof item.id === 'string' ? item.id : ''
             const input = Array.isArray(item.input) ? item.input.map(record) : []
-            const text = input.filter(value => value.type === 'text').map(value => String(value.text ?? '')).join('\n')
+            const { text, attachments } = projectNativeUserInput(input)
             const annotated = splitCodexInputContext(text)
-            const attachments = input.filter(value => ['image', 'localImage', 'file'].includes(String(value.type)))
+            const otherFiles = input.filter(value => value.type === 'file' || value.type === 'image' ||
+                (value.type === 'localImage' && !attachments.some(file => file.path === value.path)))
             return <li key={id} className="flex min-w-0 items-start gap-2 rounded-lg bg-[var(--app-secondary-bg)] px-3 py-2 shadow-sm">
                 <div className="min-w-0 flex-1">
                     {annotated.sections.length > 0 && <div className="mb-1 flex min-w-0 flex-col gap-2"><UserInputContext sections={annotated.sections} /></div>}
                     <span className="whitespace-pre-wrap break-words text-[var(--app-fg)]">{annotated.body}</span>
                     {annotated.annotations.length > 0 && <div className="text-xs text-[var(--app-hint)]">{t('nativeQueue.quotes', { count: annotated.annotations.length })}</div>}
-                    {attachments.length > 0 && <div className="text-xs text-[var(--app-hint)]">{t('nativeQueue.attachments', { count: attachments.length })}</div>}
+                    {attachments.length > 0 && <UserFileReferences files={attachments.map(file => ({ label: file.filename, path: file.path }))} />}
+                    {otherFiles.length > 0 && <div className="text-xs text-[var(--app-hint)]">{t('nativeQueue.attachments', { count: otherFiles.length })}</div>}
                     {steered.has(id) && <div className="text-xs text-[var(--app-hint)]" title={t('queuedMessages.steeredBadgeTitle')}>{t('queuedMessages.steeredBadge')}</div>}
                 </div>
                 <button type="button" aria-label={t('queuedMessages.steer')} title={t('queuedMessages.steer')}
