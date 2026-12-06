@@ -14,7 +14,7 @@ import { UpdatePlanView } from '@/components/ToolCard/views/UpdatePlanView'
 import { WriteView } from '@/components/ToolCard/views/WriteView'
 import { GoalView } from '@/components/ToolCard/views/GoalView'
 import { AgyPtcView } from '@/components/ToolCard/views/AgyPtcView'
-import { isAgyPtcToolName } from '@/components/ToolCard/agyPtc'
+import { isAgyPtcToolName } from '@/chat/agyPtc'
 import { canShowGoalPreview, isGoalToolName } from '@/components/ToolCard/goalTools'
 import { getInputStringAny } from '@/lib/toolInputUtils'
 import {

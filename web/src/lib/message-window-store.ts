@@ -794,27 +794,30 @@ function dropSupersededReasoningSnapshots(messages: DecryptedMessage[]): Decrypt
         getReasoningStreamId(message.content) === null || survivors.has(message.id))
 }
 
-/** Pick the dropped Agent/Task tool calls that spawned sidechain rows still in
- *  the window. The tracer can only attach sidechain rows to their parent card,
- *  so trimming the parent away hides every row of a long subagent run and can
- *  leave the tail showing a single message. */
-function findDroppedSubagentParents(
+/** A result needs its invocation to render the tool's name and arguments.
+ *  Sidechain rows also need their parent invocation to remain visible. */
+function findRequiredToolCalls(
     kept: DecryptedMessage[],
     dropped: DecryptedMessage[]
 ): DecryptedMessage[] {
     if (dropped.length === 0) return []
-    const parentToolUseIds = new Set<string>()
+    const requiredIds = new Set<string>()
     for (const message of kept) {
         const normalized = normalizeDecryptedMessage(message)
         if (normalized?.isSidechain && normalized.parentToolUseId) {
-            parentToolUseIds.add(normalized.parentToolUseId)
+            requiredIds.add(normalized.parentToolUseId)
+        }
+        if (normalized?.role === 'agent') {
+            for (const content of normalized.content) {
+                if (content.type === 'tool-result') requiredIds.add(content.tool_use_id)
+            }
         }
     }
-    if (parentToolUseIds.size === 0) return []
+    if (requiredIds.size === 0) return []
     return dropped.filter((message) => {
         const normalized = normalizeDecryptedMessage(message)
         return normalized?.role === 'agent' && normalized.content.some((content) => (
-            content.type === 'tool-call' && parentToolUseIds.has(content.id)
+            content.type === 'tool-call' && requiredIds.has(content.id)
         ))
     })
 }
@@ -833,15 +836,15 @@ function trimPreservingQueued(
     const regularTrim = sliceForTrim(regular, Math.max(0, regularLimit - queued.length), mode)
     const agentRunTrim = sliceForTrim(agentRuns, AGENT_RUN_WINDOW_SIZE, mode)
     const kept = mergeMessages([...regularTrim.kept, ...agentRunTrim.kept], queued)
-    const parents = findDroppedSubagentParents(regularTrim.kept, regularTrim.dropped)
-    const parentIds = new Set(parents.map((message) => message.id))
+    const calls = findRequiredToolCalls(regularTrim.kept, regularTrim.dropped)
+    const callIds = new Set(calls.map((message) => message.id))
     return {
-        kept: parents.length > 0 ? mergeMessages(kept, parents) : kept,
+        kept: calls.length > 0 ? mergeMessages(kept, calls) : kept,
         dropped: [
-            ...regularTrim.dropped.filter((message) => !parentIds.has(message.id)),
+            ...regularTrim.dropped.filter((message) => !callIds.has(message.id)),
             ...agentRunTrim.dropped
         ],
-        // Pinned parents sit outside the contiguous window; paging older must
+        // Pinned calls sit outside the contiguous window; paging older must
         // resume from the window edge, not from them, or the gap is skipped.
         oldest: derivePosition(kept, 'oldest')
     }

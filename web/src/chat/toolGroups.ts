@@ -6,7 +6,7 @@ import { isSubagentToolName } from '@/chat/subagentTool'
 import { isAskUserQuestionToolName } from '@/components/ToolCard/askUserQuestion'
 import { isRequestUserInputToolName } from '@/components/ToolCard/requestUserInput'
 import { getInputStringAny } from '@/lib/toolInputUtils'
-import { isAgyPtcToolName } from '@/components/ToolCard/agyPtc'
+import { isAgyPtcToolName } from '@/chat/agyPtc'
 
 export type ToolGroupActionKind = 'read' | 'search' | 'command' | 'mutation' | 'web' | 'other'
 export type ToolGroupingMode = 'grouped' | 'classified' | 'legacy'

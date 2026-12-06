@@ -83,6 +83,27 @@ function decryptedMessage(id: string, content: unknown, createdAt: number): Decr
 }
 
 describe('reduceChatBlocks', () => {
+    it('updates an already rendered ACP card as its identity, kind and result arrive', () => {
+        const rawName = 'Run mcp_agy-ptc_vm_exec'
+        const wire = (id: string, data: Record<string, unknown>, time = 1) => normalizeDecryptedMessage(
+            decryptedMessage(id, { role: 'agent', content: { type: 'codex', data: { callId: 'ptc', ...data } } }, time)
+        )!
+        const args = { title: 'Inspect project', code: 'return 17' }
+        const call = { type: 'tool-call', name: 'other', input: args }
+        const first = reduceChatBlocks([wire('start', call)], null)
+        const named = reduceChatBlocks([wire('start', { ...call, nativeTitle: rawName })], null)
+        const updated = reconcileChatBlocks(named.blocks, new Map(first.blocks.map(block => [block.id, block])))
+        expect(updated.blocks[0]).toMatchObject({ tool: { name: rawName, state: 'running', input: args } })
+
+        const latest = wire('start', { ...call, nativeTitle: rawName, nativeKind: 'other' })
+        const classified = reduceChatBlocks([latest], null)
+        const current = reconcileChatBlocks(classified.blocks, new Map(updated.blocks.map(block => [block.id, block])))
+        expect(current.blocks[0]).toMatchObject({ tool: { name: rawName, nativeKind: 'other' } })
+        const result = wire('result', { type: 'tool-call-result', output: '17' }, 2)
+        const finished = reduceChatBlocks([latest, result], null)
+        expect(finished.blocks).toMatchObject([{ id: 'ptc', tool: { name: rawName, state: 'completed', input: args, result: '17' } }])
+    })
+
     it('renders Codex proposed plan tool messages as a completed plan card', () => {
         const plan = '# Plan\n\n1. Inspect\n2. Implement'
         const messages = [

@@ -2,7 +2,8 @@ import type { AgentEventBlock, AgentReasoningBlock, AgentTextBlock, ChatBlock, C
 import type { TracedMessage } from '@/chat/tracer'
 import { createCliOutputBlock, isCliOutputText, mergeCliOutputBlocks } from '@/chat/reducerCliOutput'
 import { parseMessageAsEvent } from '@/chat/reducerEvents'
-import { collectTitleChanges, ensureToolBlock, extractTitleFromChangeTitleInput, isChangeTitleToolName, type PermissionEntry } from '@/chat/reducerTools'
+import { collectTitleChanges, ensureToolBlock, extractTitleFromChangeTitleInput, isChangeTitleToolName, isPlaceholderToolName, type PermissionEntry } from '@/chat/reducerTools'
+import { isAgyPtcToolName } from '@/chat/agyPtc'
 import { isSubagentToolName } from '@/chat/subagentTool'
 import { asString, isObject } from '@hapi/protocol'
 
@@ -1057,6 +1058,13 @@ export function reduceTimeline(
 
                     const permissionEntry = context.permissionsById.get(c.id)
                     const permission = permissionEntry?.permission
+                    let name = c.name
+                    if (isPlaceholderToolName(name)) {
+                        if (c.nativeTitle && isAgyPtcToolName(c.nativeTitle)) name = c.nativeTitle
+                        else if (permissionEntry && !isPlaceholderToolName(permissionEntry.toolName)) name = permissionEntry.toolName
+                    }
+                    const missingArgs = c.input == null || (isAgyPtcToolName(name) && isObject(c.input) && Object.keys(c.input).length === 0)
+                    const input = missingArgs ? permissionEntry?.input ?? c.input : c.input
 
                     const block = ensureToolBlock(blocks, toolBlocksById, c.id, {
                         createdAt: msg.createdAt,
@@ -1065,8 +1073,8 @@ export function reduceTimeline(
                         model: msg.model,
                         localId: msg.localId,
                         meta: msg.meta,
-                        name: c.name,
-                        input: withRequestFreeTextFlags(c.input, permissionEntry?.input),
+                        name,
+                        input: withRequestFreeTextFlags(input, permissionEntry?.input),
                         description: c.description,
                         nativeTitle: c.nativeTitle,
                         nativeKind: c.nativeKind,
@@ -1155,7 +1163,9 @@ export function reduceTimeline(
                         model: msg.model,
                         localId: msg.localId,
                         meta: msg.meta,
-                        name: permissionEntry?.toolName ?? (c.commandExecution ? 'CodexBash' : 'Tool'),
+                        name: existing && !isPlaceholderToolName(existing.tool.name)
+                            ? existing.tool.name
+                            : permissionEntry?.toolName ?? (c.commandExecution ? 'CodexBash' : 'Tool'),
                         input: existing?.tool.input ?? permissionEntry?.input ?? c.commandExecution?.input ?? null,
                         description: null,
                         permission

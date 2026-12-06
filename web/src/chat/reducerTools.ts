@@ -50,6 +50,10 @@ export function getPermissions(agentState: AgentState | null | undefined): Map<s
     return map
 }
 
+export function isPlaceholderToolName(name: string): boolean {
+    return ['', 'tool', 'unknown', 'generic', 'other'].includes(name.trim().toLowerCase())
+}
+
 export function ensureToolBlock(
     blocks: ChatBlock[],
     toolBlocksById: Map<string, ToolCallBlock>,
@@ -75,14 +79,6 @@ export function ensureToolBlock(
 ): ToolCallBlock {
     const existing = toolBlocksById.get(id)
     if (existing) {
-        const isPlaceholderToolName = (name: string): boolean => {
-            const normalized = name.trim().toLowerCase()
-            // 'generic' is agy's non-specific result wrapper (e.g. manage_subagents
-            // surfaces its result as GENERIC); don't let it overwrite the specific
-            // tool name the permission request already set when the two merge.
-            return normalized === '' || normalized === 'tool' || normalized === 'unknown' || normalized === 'generic'
-        }
-
         // Preserve earliest createdAt for stable ordering.
         if (seed.createdAt < existing.createdAt) {
             existing.createdAt = seed.createdAt
