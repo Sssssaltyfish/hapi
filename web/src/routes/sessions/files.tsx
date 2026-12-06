@@ -27,7 +27,7 @@ import { encodeBase64 } from '@/lib/utils'
 import { queryKeys } from '@/lib/query-keys'
 import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { formatFileMetadata } from '@/lib/file-metadata'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from '@/lib/use-translation'
 import * as Popover from '@radix-ui/react-popover'
 import { CheckIcon, CloseIcon } from '@/components/icons'
@@ -74,7 +74,7 @@ function SortIcon() {
 const DIRECTORY_SORT_STORAGE_KEY = 'hapi-directory-sort'
 const FILES_TAB_STORAGE_KEY = 'hapi-files-tab'
 
-type FilesTab = 'changes' | 'directories'
+type FilesTab = 'changes' | 'directories' | 'artifacts'
 
 function readFilesTab(): FilesTab {
     try {
@@ -89,6 +89,7 @@ function readFilesTab(): FilesTab {
 }
 
 function persistFilesTab(tab: FilesTab): void {
+    if (tab === 'artifacts') return
     try {
         localStorage.setItem(FILES_TAB_STORAGE_KEY, tab)
     } catch {
@@ -346,6 +347,27 @@ function FileListSkeleton(props: { label: string; rows?: number }) {
     )
 }
 
+function ArtifactRows({ entries, query, onOpen }: {
+    entries: { name: string; path: string; summary?: string }[]
+    query: string
+    onOpen: (path: string) => void
+}) {
+    const { t } = useTranslation()
+    const term = query.trim().toLocaleLowerCase()
+    const visible = entries.filter(entry => [entry.name, entry.summary].some(text => text?.toLocaleLowerCase().includes(term)))
+    if (!visible.length) return <div className="p-6 text-sm text-[var(--app-hint)]">{t(term ? 'files.search.empty' : 'files.artifacts.empty')}</div>
+    return visible.map(entry => (
+        <button key={entry.path} type="button" onClick={() => onOpen(entry.path)}
+            className="flex w-full items-center gap-3 border-b border-[var(--app-divider)] px-3 py-2 text-left last:border-0 hover:bg-[var(--app-subtle-bg)]">
+            <FileIcon fileName={entry.name} size={22} />
+            <span className="min-w-0">
+                <span className="block truncate font-medium">{entry.name}</span>
+                {entry.summary && <span className="line-clamp-2 text-xs text-[var(--app-hint)]">{entry.summary}</span>}
+            </span>
+        </button>
+    ))
+}
+
 const SCROLL_KEY_PREFIX = 'hapi-dir-scroll-'
 
 export default function FilesPage() {
@@ -374,6 +396,12 @@ function RunnerFilesPage() {
     const [directorySort, setDirectorySort] = useState<DirectorySort>(readDirectorySort)
     const [fileMenu, setFileMenu] = useState<{ path: string; point: AnchoredMenuPoint } | null>(null)
     const searchQuery = search.query ?? ''
+    const artifactsTab = activeTab === 'artifacts' && session?.metadata?.flavor === 'agy'
+    const artifacts = useQuery({
+        queryKey: ['agy-artifacts', sessionId, session?.metadata?.agySessionId],
+        queryFn: () => api!.listAgyArtifacts(sessionId),
+        enabled: Boolean(artifactsTab && api),
+    })
 
     const openFileMenu = useCallback((path: string, point: AnchoredMenuPoint) => {
         setFileMenu({ path, point })
@@ -386,7 +414,7 @@ function RunnerFilesPage() {
             to: '/sessions/$sessionId/files',
             params: { sessionId },
             search: {
-                ...(activeTab === 'directories' ? { tab: 'directories' as const } : {}),
+                tab: activeTab,
                 ...(query ? { query } : {}),
             },
             replace: true,
@@ -434,9 +462,9 @@ function RunnerFilesPage() {
         error: gitError,
         isLoading: gitLoading,
         refetch: refetchGit
-    } = useGitStatusFiles(api, sessionId)
+    } = useGitStatusFiles(api, artifactsTab ? null : sessionId)
 
-    const shouldSearch = Boolean(searchQuery)
+    const shouldSearch = Boolean(searchQuery) && !artifactsTab
 
     const searchResults = useSessionFileSearch(api, sessionId, searchQuery, {
         enabled: shouldSearch
@@ -450,7 +478,8 @@ function RunnerFilesPage() {
         const fileSearch = {
             path: encodeBase64(path),
             ...(staged !== undefined ? { staged } : {}),
-            ...(activeTab === 'directories' ? { tab: 'directories' as const } : {}),
+            tab: activeTab,
+            ...(artifactsTab ? { artifact: true } : {}),
             ...(searchQuery ? { query: searchQuery } : {}),
         }
         navigate({
@@ -459,7 +488,7 @@ function RunnerFilesPage() {
             search: fileSearch,
             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
-    }, [activeTab, navigate, searchQuery, sessionId])
+    }, [activeTab, artifactsTab, navigate, searchQuery, sessionId])
 
     const handleAddFileToComposer = useCallback((path: string) => {
         appendFileReferenceToComposerDraft(sessionId, path)
@@ -487,6 +516,10 @@ function RunnerFilesPage() {
     }, [session?.metadata?.path, sessionId])
 
     const handleRefresh = useCallback(() => {
+        if (artifactsTab) {
+            void artifacts.refetch()
+            return
+        }
         if (searchQuery) {
             void queryClient.invalidateQueries({
                 queryKey: queryKeys.sessionFiles(sessionId, searchQuery)
@@ -502,7 +535,7 @@ function RunnerFilesPage() {
         }
 
         void refetchGit()
-    }, [activeTab, queryClient, refetchGit, searchQuery, sessionId])
+    }, [activeTab, artifactsTab, artifacts.refetch, queryClient, refetchGit, searchQuery, sessionId])
 
     const handleTabChange = useCallback((nextTab: FilesTab) => {
         setActiveTab(nextTab)
@@ -511,7 +544,7 @@ function RunnerFilesPage() {
             to: '/sessions/$sessionId/files',
             params: { sessionId },
             search: {
-                ...(nextTab === 'directories' ? { tab: nextTab } : {}),
+                tab: nextTab,
                 ...(searchQuery ? { query: searchQuery } : {}),
             },
             replace: true,
@@ -593,7 +626,7 @@ function RunnerFilesPage() {
                                 <CloseIcon className="h-3.5 w-3.5" />
                             </button>
                         ) : null}
-                        {activeTab === 'directories' || searchQuery ? (
+                        {activeTab === 'directories' || shouldSearch ? (
                             <div className="absolute inset-y-0 right-0 flex items-stretch">
                                 <DirectorySortMenu sort={directorySort} onChange={setDirectorySort} embedded />
                             </div>
@@ -613,31 +646,15 @@ function RunnerFilesPage() {
             </div>
 
             <div className="bg-[var(--app-bg)] border-b border-[var(--app-divider)]" role="tablist">
-                <div className="mx-auto w-full max-w-content grid grid-cols-2">
-                    <button
-                        type="button"
-                        role="tab"
-                        aria-selected={activeTab === 'changes'}
-                        onClick={() => handleTabChange('changes')}
-                        className={`relative py-3 text-center text-sm font-semibold transition-colors hover:bg-[var(--app-subtle-bg)] ${activeTab === 'changes' ? 'text-[var(--app-fg)]' : 'text-[var(--app-hint)]'}`}
-                    >
-                        {t('files.tab.changes')}
-                        <span
-                            className={`absolute bottom-0 left-1/2 h-0.5 w-10 -translate-x-1/2 rounded-full ${activeTab === 'changes' ? 'bg-[var(--app-link)]' : 'bg-transparent'}`}
-                        />
-                    </button>
-                    <button
-                        type="button"
-                        role="tab"
-                        aria-selected={activeTab === 'directories'}
-                        onClick={() => handleTabChange('directories')}
-                        className={`relative py-3 text-center text-sm font-semibold transition-colors hover:bg-[var(--app-subtle-bg)] ${activeTab === 'directories' ? 'text-[var(--app-fg)]' : 'text-[var(--app-hint)]'}`}
-                    >
-                        {t('files.tab.directories')}
-                        <span
-                            className={`absolute bottom-0 left-1/2 h-0.5 w-10 -translate-x-1/2 rounded-full ${activeTab === 'directories' ? 'bg-[var(--app-link)]' : 'bg-transparent'}`}
-                        />
-                    </button>
+                <div className="mx-auto flex w-full max-w-content">
+                    {(['changes', 'directories', 'artifacts'] as const).filter(tab => tab !== 'artifacts' || session.metadata?.flavor === 'agy').map(tab => (
+                        <button key={tab} type="button" role="tab" aria-selected={activeTab === tab}
+                            onClick={() => handleTabChange(tab)}
+                            className={`relative flex-1 py-3 text-center text-sm font-semibold transition-colors hover:bg-[var(--app-subtle-bg)] ${activeTab === tab ? 'text-[var(--app-fg)]' : 'text-[var(--app-hint)]'}`}>
+                            {t(`files.tab.${tab}`)}
+                            {activeTab === tab && <span className="absolute bottom-0 left-1/2 h-0.5 w-10 -translate-x-1/2 rounded-full bg-[var(--app-link)]" />}
+                        </button>
+                    ))}
                 </div>
             </div>
 
@@ -672,7 +689,11 @@ function RunnerFilesPage() {
                             className="border-b border-[var(--app-divider)] bg-amber-500/10 px-3 py-2 text-xs text-[var(--app-hint)]"
                         />
                     ) : null}
-                    {shouldSearch ? (
+                    {artifactsTab ? (
+                        artifacts.isLoading ? <FileListSkeleton label={t('loading.files')} /> :
+                        artifacts.error ? <div role="alert" className="p-6 text-sm text-[var(--app-hint)]">{artifacts.error.message}</div> :
+                        <ArtifactRows entries={artifacts.data ?? []} query={searchQuery} onOpen={handleOpenFile} />
+                    ) : shouldSearch ? (
                         searchResults.isLoading ? (
                             <FileListSkeleton label={t('loading.files')} />
                         ) : searchResults.error ? (

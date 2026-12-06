@@ -8,6 +8,7 @@
  */
 
 import { type SessionReadStateRequest, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, MACHINE_CAPABILITIES, type LocalResumeTarget, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { agyArtifacts } from './agyArtifacts'
 import { isCodexDesktopOwned } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
@@ -6775,6 +6776,10 @@ export class SyncEngine {
 
     async listMachineDirectory(machineId: string, path: string, includeHidden?: boolean): Promise<RpcListDirectoryResponse> {
         return await this.rpcGateway.listMachineDirectory(machineId, path, includeHidden)
+    }
+
+    getAgyArtifacts(machineId: string, home: string, conversationId: string) {
+        return agyArtifacts(this.rpcGateway, machineId, home, conversationId)
     }
 
     async getGitStatus(sessionId: string, cwd?: string): Promise<RpcCommandResponse> {

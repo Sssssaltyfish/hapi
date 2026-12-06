@@ -93,7 +93,10 @@ export function useSlashCommands(
             description: cmd.description ?? (cmd.source === 'builtin' ? undefined : 'Custom command'),
             content: cmd.content,
             source: cmd.source,
-            submitOnSelect: agentType === 'codex' && cmd.source === 'builtin' && (cmd.name === 'plan' || cmd.name === 'goal')
+            submitOnSelect: cmd.source === 'builtin' && (
+                (agentType === 'codex' && (cmd.name === 'plan' || cmd.name === 'goal'))
+                || (agentType === 'agy' && (cmd.name === 'artifact' || cmd.name === 'diff'))
+            )
         })
         if (!searchTerm) return commands.map(suggestion)
 

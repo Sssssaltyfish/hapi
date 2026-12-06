@@ -1351,13 +1351,9 @@ const sessionDetailRoute = createRoute({
 const sessionFilesRoute = createRoute({
     getParentRoute: () => sessionDetailRoute,
     path: 'files',
-    validateSearch: (search: Record<string, unknown>): { tab?: 'changes' | 'directories'; query?: string } => {
+    validateSearch: (search: Record<string, unknown>): { tab?: 'changes' | 'directories' | 'artifacts'; query?: string } => {
         const tabValue = typeof search.tab === 'string' ? search.tab : undefined
-        const tab = tabValue === 'directories'
-            ? 'directories'
-            : tabValue === 'changes'
-                ? 'changes'
-                : undefined
+        const tab = tabValue === 'directories' || tabValue === 'changes' || tabValue === 'artifacts' ? tabValue : undefined
         const query = typeof search.query === 'string' && search.query.length > 0
             ? search.query
             : undefined
@@ -1380,7 +1376,8 @@ type SessionFileSearch = {
     path: string
     line?: number
     staged?: boolean
-    tab?: 'changes' | 'directories'
+    tab?: 'changes' | 'directories' | 'artifacts'
+    artifact?: boolean
     query?: string
     origin?: 'chat'
 }
@@ -1397,17 +1394,14 @@ const sessionFileRoute = createRoute({
                 : undefined
 
         const tabValue = typeof search.tab === 'string' ? search.tab : undefined
-        const tab = tabValue === 'directories'
-            ? 'directories'
-            : tabValue === 'changes'
-                ? 'changes'
-                : undefined
+        const tab = tabValue === 'directories' || tabValue === 'changes' || tabValue === 'artifacts' ? tabValue : undefined
         const query = typeof search.query === 'string' && search.query.length > 0
             ? search.query
             : undefined
         const origin = search.origin === 'chat' ? 'chat' : undefined
 
         const result: SessionFileSearch = { path }
+        if (search.artifact === true || search.artifact === 'true') result.artifact = true
         const line = Number(search.line)
         if (Number.isInteger(line) && line > 0) result.line = line
         if (staged !== undefined) {

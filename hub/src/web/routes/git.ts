@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { SyncEngine } from '../../sync/syncEngine'
 import { ifNoneMatchMatches } from '../etag'
 import type { WebAppEnv } from '../middleware/auth'
-import { requireSessionFromParam, requireSyncEngine } from './guards'
+import { requireMachine, requireSessionFromParam, requireSyncEngine } from './guards'
 
 const fileSearchSchema = z.object({
     query: z.string().optional(),
@@ -181,6 +181,27 @@ const GENERATED_IMAGE_CACHE_CONTROL = 'private, max-age=31536000, immutable'
 
 export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
+
+    app.get('/sessions/:id/agy-artifacts', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const access = requireSessionFromParam(c, engine)
+        if (access instanceof Response) return access
+        const metadata = access.session.metadata
+        if (metadata?.flavor !== 'agy') return c.json({ error: 'Not an Antigravity session' }, 404)
+        const name = c.req.query('name')
+        const conversation = metadata.agySessionId
+        if (!conversation) return name === undefined ? c.json({ entries: [] }) : c.json({ error: 'Artifact not found' }, 404)
+        const machine = requireMachine(c, engine, metadata.machineId ?? '')
+        if (machine instanceof Response) return machine
+        const home = machine.metadata?.homeDir
+        if (!machine.active || !home) return c.json({ error: 'Runner unavailable' }, 503)
+        const result = await runRpc(async () => {
+            const artifacts = engine.getAgyArtifacts(machine.id, home, conversation)
+            return name === undefined ? { entries: await artifacts.list() } : await artifacts.read(name)
+        })
+        return c.json(result)
+    })
 
     app.get('/sessions/:id/git-status', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)

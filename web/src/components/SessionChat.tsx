@@ -3025,6 +3025,14 @@ function SessionChatInner(props: SessionChatProps) {
                             || agentFlavor === 'agy' || agentFlavor === 'dsh'
                         )}
                         onSubmitCommand={text => {
+                            const filesCommand = agentFlavor === 'agy' && /^\s*\/(artifact|diff)\s*$/i.exec(text)
+                            if (filesCommand && !props.availableSlashCommands?.some(command =>
+                                command.name === filesCommand[1].toLowerCase() && command.source !== 'builtin')) {
+                                void navigate({ to: '/sessions/$sessionId/files', params: { sessionId: props.session.id },
+                                    search: { tab: filesCommand[1].toLowerCase() === 'artifact' ? 'artifacts' : 'changes' },
+                                    ...PRESERVE_SESSION_SIDEBAR_SCROLL })
+                                return 'handled'
+                            }
                             const btw = /^\s*\/btw(?:\s+([\s\S]*))?$/i.exec(text)
                             const customBtw = props.availableSlashCommands?.some(command => command.name === 'btw' && command.source !== 'builtin')
                             if (btw && !customBtw) {

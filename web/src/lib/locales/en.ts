@@ -1016,6 +1016,8 @@ export default {
   'files.branch.summary': '{staged} staged, {unstaged} unstaged',
   'files.tab.changes': 'Changes',
   'files.tab.directories': 'Directories',
+  'files.tab.artifacts': 'Artifacts',
+  'files.artifacts.empty': 'No artifacts in this conversation yet.',
   'files.search.empty': 'No files match your search.',
   'files.search.emptyPath': 'No files match your search in this path.',
   'files.search.error.failed': 'Failed to search files.',
