@@ -62,7 +62,7 @@ export function shouldShowInlineToolCardBody(
 ): boolean {
     if (terminalToolDisplayMode === 'minimal') return false
     if (isSubagentToolName(toolName)) return false
-    if (terminalTool) {
+    if (terminalTool || resolveToolNameAlias(toolName) === 'AgyPTC') {
         return terminalToolDisplayMode === 'detailed'
     }
     return !presentationMinimal
