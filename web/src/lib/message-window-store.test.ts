@@ -2100,6 +2100,20 @@ describe('history view and older pagination', () => {
         expect(getMessageWindowState(id).messages.some((message) => message.id === 'root')).toBe(true)
     })
 
+    it('retains a tool invocation only while its result needs it at the window edge', () => {
+        const id = sessionId('tool-result-at-edge')
+        const rows = ['tool-call', 'tool-call-result'].map((type, i) => ({
+            ...makeAgentMessage({ id: type, seq: i + 1, at: i + 1 }),
+            content: { role: 'agent', content: { type: 'codex', data: { type, callId: 'ptc', name: 'AgyPTC', output: 'ok' } } }
+        }))
+        const later = Array.from({ length: VISIBLE_WINDOW_SIZE }, (_, i) =>
+            makeAgentMessage({ id: 'after-' + i, seq: i + 3, at: i + 3 }))
+        ingestIncomingMessages(id, [...rows, ...later.slice(0, -1)])
+        expect(getMessageWindowState(id).messages.slice(0, 2).map(row => row.id)).toEqual(rows.map(row => row.id))
+        ingestIncomingMessages(id, [later[later.length - 1]])
+        expect(getMessageWindowState(id).messages.map(row => row.id)).toEqual(later.map(row => row.id))
+    })
+
     it('keeps the Agent tool call whose sidechain rows survive the trim', async () => {
         const id = sessionId('subagent-parent')
         const claudeOutput = (msgId: string, seq: number, data: Record<string, unknown>) => ({

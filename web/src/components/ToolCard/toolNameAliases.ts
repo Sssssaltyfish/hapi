@@ -1,4 +1,4 @@
-import { isAgyPtcToolName } from './agyPtc'
+import { isAgyPtcToolName } from '@/chat/agyPtc'
 
 /**
  * Flavor-specific tool ids (OpenCode reports its built-ins by lowercase id)

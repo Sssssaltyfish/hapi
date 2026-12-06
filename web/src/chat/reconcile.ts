@@ -226,6 +226,8 @@ function areToolCallsEqual(left: ToolCallBlock, right: ToolCallBlock, childrenSa
         && left.tool.input === right.tool.input
         && left.tool.result === right.tool.result
         && left.tool.description === right.tool.description
+        && left.tool.nativeTitle === right.tool.nativeTitle
+        && left.tool.nativeKind === right.tool.nativeKind
         && left.tool.createdAt === right.tool.createdAt
         && left.tool.startedAt === right.tool.startedAt
         && left.tool.startUnavailable === right.tool.startUnavailable

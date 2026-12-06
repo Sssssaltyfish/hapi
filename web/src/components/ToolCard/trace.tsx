@@ -15,7 +15,7 @@ import { formatDuration, getEventPresentation } from '@/chat/presentation'
 import { useTranslation } from '@/lib/use-translation'
 import { isSubagentToolName } from '@/chat/subagentTool'
 import { DisclosureChevron, DisclosureContent } from '@/components/ui/disclosure'
-import { isAgyPtcToolName } from '@/components/ToolCard/agyPtc'
+import { isAgyPtcToolName } from '@/chat/agyPtc'
 
 // ---------------------------------------------------------------------------
 // Result type narrowing (trace.tsx-internal; do NOT move to shared protocol)
