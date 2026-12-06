@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getToolGroupEntries, getToolGroupEntryAnchor, isActiveNativeCodexReasoning, isNativeCodexReasoning, type ToolGroupBlock } from '@/chat/toolGroups'
 import type { ChatToolCall, ToolCallBlock } from '@/chat/types'
 import { getCodexCommandActions, type CodexCommandAction } from '@/chat/codexCommandPresentation'
@@ -9,8 +9,9 @@ import { getBrowserCompletionTitle } from '@/chat/browserCompletion'
 import { BrowserCompletion } from '@/components/AssistantChat/messages/BrowserCompletion'
 import { useResponseAnnotationSession } from '@/components/AssistantChat/ResponseAnnotationSession'
 import { NativeReasoning, NativeReasoningPreview } from '@/components/AssistantChat/messages/NativeReasoning'
-import { CompactCodexAgentToolRow, getToolTimingDetails, ToolDetailDialogContent, ToolStatusIcon, ToolTimingSummary, toolStatusColorClass } from '@/components/ToolCard/ToolCard'
+import { CompactCodexAgentToolRow, getToolTimingDetails, ToolDetailDialogContent, ToolInlinePreview, ToolStatusIcon, ToolTimingSummary, toolStatusColorClass } from '@/components/ToolCard/ToolCard'
 import { getToolPresentation } from '@/components/ToolCard/knownTools'
+import type { TerminalToolDisplayMode } from '@/hooks/useToolDisplayPreferences'
 import { formatGroupedHeaderSummary, formatGroupedHeaderTitle, safeGroupedLabelValue } from '@/components/ToolCard/groupedPresentation'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -100,17 +101,17 @@ function RowStatusBadge(props: { block: ToolCallBlock }) {
     return null
 }
 
-function RowLabel(props: { block: ToolCallBlock; metadata: SessionMetadataSummary | null; minimal?: boolean }) {
+function RowLabel(props: { block: ToolCallBlock; metadata: SessionMetadataSummary | null; minimal: boolean }) {
+    const { block, metadata } = props
     const { t } = useTranslation()
     const presentation = useMemo(() => getToolPresentation({
-        toolName: props.block.tool.name,
-        input: props.block.tool.input,
-        result: props.block.tool.result,
-        childrenCount: props.block.children.length,
-        description: props.block.tool.nativeTitle ?? props.block.tool.description,
-        metadata: props.metadata
-    }, t), [props.block, props.metadata, t])
-
+        toolName: block.tool.name,
+        input: block.tool.input,
+        result: block.tool.result,
+        childrenCount: block.children.length,
+        description: block.tool.nativeTitle ?? block.tool.description,
+        metadata
+    }, t), [block, metadata, t])
     if (props.minimal) {
         const preview = getMinimalToolPreview(props.block.tool, presentation)
         return <span className="min-w-0 flex-1 truncate whitespace-nowrap font-mono text-xs text-[var(--app-fg)]" title={preview}>{preview}</span>
@@ -167,7 +168,7 @@ function codexActionLabel(
 
 function CodexExplorationRows(props: {
     tool: ToolCallBlock
-    onSelect: (toolId: string) => void
+    onSelect: (invoker: HTMLElement) => void
 }) {
     const { t } = useTranslation()
     const { tool } = props
@@ -176,10 +177,9 @@ function CodexExplorationRows(props: {
         return (
             <button
                 key={`${tool.id}:${index}`}
-                data-hapi-scroll-anchor={`tool:${tool.id}`}
                 type="button"
                 className="flex min-w-0 items-start gap-2 rounded-lg px-2 py-1 text-left hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
-                onClick={() => props.onSelect(tool.id)}
+                onClick={event => props.onSelect(event.currentTarget)}
             >
                 <span className="mt-1 text-xs text-[var(--app-hint)]">└</span>
                 <span className="shrink-0 text-sm font-medium text-[var(--app-tool-card-accent)]">
@@ -193,6 +193,44 @@ function CodexExplorationRows(props: {
             </button>
         )
     })
+}
+
+function GroupedToolRow(props: {
+    block: ToolCallBlock
+    metadata: SessionMetadataSummary | null
+    mode: TerminalToolDisplayMode
+    exploration: boolean
+    onSelect: (id: string, invoker: HTMLElement) => void
+}) {
+    const { block, mode, metadata } = props
+    const minimal = mode === 'minimal'
+    const openDetails = (invoker: HTMLElement) => props.onSelect(block.id, invoker)
+    const header = props.exploration && !minimal && block.tool.name !== 'CodexReasoning'
+        ? <CodexExplorationRows tool={block} onSelect={openDetails} />
+        : (
+            <button
+                type="button"
+                className="flex w-full min-w-0 items-center gap-3 rounded-[16px] border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-2 text-left transition-colors hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
+                onClick={event => openDetails(event.currentTarget)}
+            >
+                <span className={cn('shrink-0', toolStatusColorClass(block.tool.state))}>
+                    <ToolStatusIcon state={block.tool.state} />
+                </span>
+                <RowLabel block={block} metadata={metadata} minimal={minimal} />
+                {!minimal ? <div className="flex shrink-0 items-center gap-2">
+                    {block.tool.state === 'running'
+                        ? <LiveGroupRowDuration tool={block.tool} />
+                        : <GroupRowDuration tool={block.tool} />}
+                    <RowStatusBadge block={block} />
+                </div> : null}
+            </button>
+        )
+    return (
+        <div className="flex min-w-0 flex-col gap-1" data-hapi-scroll-anchor={getToolGroupEntryAnchor(block)}>
+            {header}
+            {mode === 'detailed' && <ToolInlinePreview block={block} metadata={metadata} className="mx-2" onOpenDetails={openDetails} />}
+        </div>
+    )
 }
 
 export function ToolGroupCard(props: {
@@ -210,6 +248,7 @@ export function ToolGroupCard(props: {
     const memberIds = entries.map(entry => entry.id)
     const open = expansion.get(memberIds, props.block.defaultOpen)
     const [selectedToolId, setSelectedToolId] = useState<string | null>(null)
+    const detailInvoker = useRef<HTMLElement | null>(null)
     const runningTool = props.block.tools.some(tool => tool.tool.state === 'running')
 
     useEffect(() => {
@@ -376,32 +415,22 @@ export function ToolGroupCard(props: {
                                     )
                                 }
                                 const tool = entry
-                                if (exploration && !minimal && tool.tool.name !== 'CodexReasoning') {
-                                    return <CodexExplorationRows key={tool.id} tool={tool} onSelect={setSelectedToolId} />
-                                }
-                                const compactAgent = getCompactCodexAgentTool(tool)
+                                const compactAgent = ctx.terminalToolDisplayMode !== 'detailed' && getCompactCodexAgentTool(tool)
                                 if (compactAgent) {
                                     return <CompactCodexAgentToolRow key={tool.id} block={tool} metadata={props.metadata} detail={compactAgent.detail} />
                                 }
                                 return (
-                                    <button
+                                    <GroupedToolRow
                                         key={tool.id}
-                                        data-hapi-scroll-anchor={getToolGroupEntryAnchor(tool)}
-                                        type="button"
-                                        className="flex min-w-0 items-center gap-3 rounded-[16px] border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-2 text-left transition-colors hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
-                                        onClick={() => setSelectedToolId(tool.id)}
-                                    >
-                                        <span className={cn('shrink-0', toolStatusColorClass(tool.tool.state))}>
-                                            <ToolStatusIcon state={tool.tool.state} />
-                                        </span>
-                                        <RowLabel block={tool} metadata={props.metadata} minimal={minimal} />
-                                        {!minimal ? <div className="flex shrink-0 items-center gap-2">
-                                            {tool.tool.state === 'running'
-                                                ? <LiveGroupRowDuration tool={tool.tool} />
-                                                : <GroupRowDuration tool={tool.tool} />}
-                                            <RowStatusBadge block={tool} />
-                                        </div> : null}
-                                    </button>
+                                        block={tool}
+                                        metadata={props.metadata}
+                                        mode={ctx.terminalToolDisplayMode}
+                                        exploration={exploration}
+                                        onSelect={(id, invoker) => {
+                                            detailInvoker.current = invoker
+                                            setSelectedToolId(id)
+                                        }}
+                                    />
                                 )
                             })}
                         </div>
@@ -414,7 +443,13 @@ export function ToolGroupCard(props: {
                     setSelectedToolId(null)
                 }
             }}>
-                <DialogContent className="max-w-2xl" closeButtonClassName="top-2" aria-describedby={undefined}>
+                <DialogContent className="max-w-2xl" closeButtonClassName="top-2" aria-describedby={undefined} onCloseAutoFocus={event => {
+                    const invoker = detailInvoker.current
+                    detailInvoker.current = null
+                    if (!invoker?.isConnected) return
+                    event.preventDefault()
+                    invoker.focus()
+                }}>
                     {selectedTool && selectedPresentation ? (
                         <>
                             <DialogHeader className="text-left">

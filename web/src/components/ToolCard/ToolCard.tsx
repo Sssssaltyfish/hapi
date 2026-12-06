@@ -410,6 +410,47 @@ type ToolCardProps = {
     block: ToolCallBlock
 }
 
+export function ToolInlinePreview(props: Pick<ToolCardProps, 'block' | 'metadata'> & {
+    className?: string
+    onOpenDetails: (invoker: HTMLElement) => void
+}) {
+    const { block, metadata } = props
+    const { t } = useTranslation()
+    const View = getToolViewComponent(block.tool.name, block.tool)
+    if (View && block.tool.name === 'CodexDiff') {
+        return <div className={cn(props.className, 'rounded-xl')}><View block={block} metadata={metadata} surface="inline" /></div>
+    }
+    const trigger = {
+        role: 'button',
+        tabIndex: 0,
+        className: 'cursor-pointer rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]',
+        onClick(event: MouseEvent<HTMLElement>) {
+            if (!isNestedInteractiveElement(event)) props.onOpenDetails(event.currentTarget)
+        },
+        onKeyDown(event: KeyboardEvent<HTMLElement>) {
+            if (isNestedInteractiveElement(event) || (event.key !== 'Enter' && event.key !== ' ')) return
+            event.preventDefault()
+            props.onOpenDetails(event.currentTarget)
+        }
+    }
+    if (View) {
+        return <div {...trigger} className={cn(trigger.className, props.className)}><View block={block} metadata={metadata} surface="inline" /></div>
+    }
+    const Result = getToolResultViewComponent(block.tool.name, block)
+    return (
+        <div className={cn('flex flex-col gap-4', props.className)}>
+            <div {...trigger}>
+                <div className="mb-1 text-xs font-medium text-[var(--app-hint)]">{t('tool.input')}</div>
+                {renderToolInput(block, 'inline')}
+            </div>
+            <div {...trigger}>
+                <div className="mb-1 text-xs font-medium text-[var(--app-hint)]">{t('tool.result')}</div>
+                <Result block={block} metadata={metadata} surface="inline" />
+            </div>
+        </div>
+    )
+}
+
 export function ToolDetailDialogContent(props: {
     block: ToolCallBlock
     metadata: SessionMetadataSummary | null
@@ -511,9 +552,6 @@ function ToolCardInner(props: ToolCardProps) {
     const isTerminalTool = isTerminalToolBlock(props.block)
     const useCompactTerminalCard = shouldUseCompactTerminalToolCard(toolName, props.terminalToolDisplayMode, isTerminalTool)
     const showInline = shouldShowInlineToolCardBody(toolName, presentation.minimal, props.terminalToolDisplayMode, isTerminalTool)
-    const CompactToolView = showInline ? getToolViewComponent(toolName, props.block.tool) : null
-    const compactViewOwnsInteractions = toolName === 'CodexDiff'
-    const ResultToolView = getToolResultViewComponent(toolName, props.block)
     const permission = props.block.tool.permission
     const isAskUserQuestion = isAskUserQuestionToolName(toolName)
     const isRequestUserInput = isRequestUserInputToolName(toolName)
@@ -528,20 +566,6 @@ function ToolCardInner(props: ToolCardProps) {
     const stateColor = toolStatusColorClass(props.block.tool.state)
     const { suppressFocusRing, onTriggerPointerDown, onTriggerKeyDown, onTriggerBlur } = usePointerFocusRing()
     const inlineDetailInvokerRef = useRef<HTMLElement | null>(null)
-    const openDetails = () => setDetailsOpen(true)
-    const openDetailsFromInlinePreview = (event: MouseEvent<HTMLElement>) => {
-        if (isNestedInteractiveElement(event)) return
-        inlineDetailInvokerRef.current = event.currentTarget
-        openDetails()
-    }
-    const openDetailsFromInlinePreviewKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-        if (isNestedInteractiveElement(event)) return
-        if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault()
-            inlineDetailInvokerRef.current = event.currentTarget
-            openDetails()
-        }
-    }
 
     const footer = <>
         {(toolName === 'ExitPlanMode' || toolName === 'exit_plan_mode') && !permission ? <CodexPlanFooter planId={props.block.tool.id} /> : null}
@@ -663,47 +687,15 @@ function ToolCardInner(props: ToolCardProps) {
                     ) : null}
 
                     {showInline ? (
-                        CompactToolView ? (
-                            compactViewOwnsInteractions ? (
-                                <div className={cn(inlineBodySpacing, 'rounded-xl')}>
-                                    <CompactToolView block={props.block} metadata={props.metadata} surface="inline" />
-                                </div>
-                            ) : <div
-                                className={cn(
-                                    inlineBodySpacing,
-                                    'cursor-pointer rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]'
-                                )}
-                                role="button"
-                                tabIndex={0}
-                                onClick={openDetailsFromInlinePreview}
-                                onKeyDown={openDetailsFromInlinePreviewKeyDown}
-                            >
-                                <CompactToolView block={props.block} metadata={props.metadata} surface="inline" />
-                            </div>
-                        ) : (
-                            <div className={cn(inlineBodySpacing, 'flex flex-col gap-4')}>
-                                <div
-                                    className="cursor-pointer rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
-                                    role="button"
-                                    tabIndex={0}
-                                    onClick={openDetailsFromInlinePreview}
-                                    onKeyDown={openDetailsFromInlinePreviewKeyDown}
-                                >
-                                    <div className="mb-1 text-xs font-medium text-[var(--app-hint)]">{t('tool.input')}</div>
-                                    {renderToolInput(props.block, 'inline')}
-                                </div>
-                                <div
-                                    className="cursor-pointer rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
-                                    role="button"
-                                    tabIndex={0}
-                                    onClick={openDetailsFromInlinePreview}
-                                    onKeyDown={openDetailsFromInlinePreviewKeyDown}
-                                >
-                                    <div className="mb-1 text-xs font-medium text-[var(--app-hint)]">{t('tool.result')}</div>
-                                    <ResultToolView block={props.block} metadata={props.metadata} surface="inline" />
-                                </div>
-                            </div>
-                        )
+                        <ToolInlinePreview
+                            block={props.block}
+                            metadata={props.metadata}
+                            className={inlineBodySpacing}
+                            onOpenDetails={invoker => {
+                                inlineDetailInvokerRef.current = invoker
+                                setDetailsOpen(true)
+                            }}
+                        />
                     ) : null}
 
                     {footer}
