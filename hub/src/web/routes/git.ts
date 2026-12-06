@@ -1,4 +1,6 @@
 import { Hono } from 'hono'
+import { isAgyReportCommand } from '@hapi/protocol/slashCommands'
+import { MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import { isWildcardSearch, matchesSearchQuery, toSearchGlob } from '@hapi/protocol'
 import { z } from 'zod'
 import type { SyncEngine } from '../../sync/syncEngine'
@@ -181,6 +183,28 @@ const GENERATED_IMAGE_CACHE_CONTROL = 'private, max-age=31536000, immutable'
 
 export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
+
+    app.get('/sessions/:id/agy-reports/:command', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const access = requireSessionFromParam(c, engine)
+        if (access instanceof Response) return access
+        const metadata = access.session.metadata
+        const command = c.req.param('command')
+        if (metadata?.flavor !== 'agy' || !isAgyReportCommand(command)) return c.json({ error: 'Unknown Antigravity command' }, 404)
+        const machine = requireMachine(c, engine, metadata.machineId ?? '')
+        if (machine instanceof Response) return machine
+        if (!machine.active) return c.json({ error: 'Runner unavailable' }, 503)
+        if (!machine.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.AgyCommandReport)) {
+            return c.json({ error: 'Update the runner to read Antigravity reports' }, 409)
+        }
+        if (!metadata.path) return c.json({ error: 'Session path unavailable' }, 409)
+        try {
+            return c.json({ text: await engine.readAgyCommandReport(machine.id, metadata.path, command) })
+        } catch (error) {
+            return c.json({ error: error instanceof Error ? error.message : String(error) }, 502)
+        }
+    })
 
     app.get('/sessions/:id/agy-artifacts', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)

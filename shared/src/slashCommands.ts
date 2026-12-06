@@ -1,5 +1,17 @@
 import type { SlashCommand } from './apiTypes'
 
+export const AGY_REPORT_COMMANDS = {
+    skills: 'List available skills',
+    agents: 'List custom agents',
+    hooks: 'Show configured hooks',
+    changelog: 'Read Antigravity release notes',
+} as const
+
+export type AgyReportCommand = keyof typeof AGY_REPORT_COMMANDS
+export function isAgyReportCommand(value: unknown): value is AgyReportCommand {
+    return typeof value === 'string' && Object.hasOwn(AGY_REPORT_COMMANDS, value)
+}
+
 export const BUILTIN_SLASH_COMMANDS = {
     claude: [
         { name: 'recap', description: 'Recap the current conversation in an isolated temporary session without tools', source: 'builtin' },
