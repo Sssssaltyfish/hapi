@@ -1,4 +1,7 @@
 import type { AttachmentMetadata, MessageStatus } from '@/types/api'
+
+/** Codex history keeps the final file path but does not retain the upload size. */
+export type MessageAttachment = AttachmentMetadata | (Omit<AttachmentMetadata, 'size'> & { nativeUpload: true; size?: undefined })
 import type { ThreadGoal } from '@/types/api'
 import type { InlineMediaSource } from '@/chat/inlineMediaSource'
 import type { CodexUsageSnapshot } from '@hapi/protocol/codexUsage'
@@ -172,7 +175,7 @@ export type NormalizedAgentContent =
 
 export type NormalizedMessage = ({
     role: 'user'
-    content: { type: 'text'; text: string; attachments?: AttachmentMetadata[] }
+    content: { type: 'text'; text: string; attachments?: MessageAttachment[] }
 } | {
     role: 'agent'
     content: NormalizedAgentContent[]
@@ -259,7 +262,7 @@ export type UserTextBlock = {
     createdAt: number
     invokedAt?: number | null
     text: string
-    attachments?: AttachmentMetadata[]
+    attachments?: MessageAttachment[]
     status?: MessageStatus
     originalText?: string
     meta?: unknown
