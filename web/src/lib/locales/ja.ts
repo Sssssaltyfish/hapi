@@ -709,6 +709,8 @@ export default {
   'files.branch.summary': 'ステージ済み {staged} 件、未ステージ {unstaged} 件',
   'files.tab.changes': '変更',
   'files.tab.directories': 'ディレクトリ',
+  'files.tab.artifacts': '成果物',
+  'files.artifacts.empty': 'この会話にはまだ成果物がありません。',
   'files.search.empty': '検索に一致するファイルはありません。',
   'files.search.emptyPath': 'このパスに検索に一致するファイルはありません。',
   'files.search.error.failed': 'ファイルの検索に失敗しました。',

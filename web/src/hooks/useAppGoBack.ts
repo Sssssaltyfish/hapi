@@ -10,7 +10,7 @@ export function getSettingsBackTarget(pathname: string): string | null {
 }
 
 export function getSessionFilesBackSearch(search: unknown): {
-    tab?: 'directories'
+    tab?: 'directories' | 'artifacts'
     query?: string
 } {
     if (!search || typeof search !== 'object') return {}
@@ -18,6 +18,7 @@ export function getSessionFilesBackSearch(search: unknown): {
     const currentSearch = search as { tab?: unknown; query?: unknown }
     return {
         ...(currentSearch.tab === 'directories' ? { tab: 'directories' as const } : {}),
+        ...(currentSearch.tab === 'artifacts' ? { tab: 'artifacts' as const } : {}),
         ...(typeof currentSearch.query === 'string' && currentSearch.query.length > 0
             ? { query: currentSearch.query }
             : {}),

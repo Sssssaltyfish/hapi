@@ -862,6 +862,8 @@ export default {
   'files.branch.summary': '{staged} индексировано, {unstaged} не индексировано',
   'files.tab.changes': 'Изменения',
   'files.tab.directories': 'Каталоги',
+  'files.tab.artifacts': 'Артефакты',
+  'files.artifacts.empty': 'В этом диалоге пока нет артефактов.',
   'files.search.empty': 'Нет файлов, соответствующих поиску.',
   'files.search.error.failed': 'Не удалось выполнить поиск файлов.',
   'files.search.error.failedWithDetail': 'Не удалось выполнить поиск файлов: {error}',

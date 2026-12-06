@@ -265,15 +265,16 @@ export default function FilePage() {
             }
             return await api.getGitDiffFile(sessionId, filePath, staged)
         },
-        enabled: Boolean(api && sessionId && filePath && !nativeIdentity && !resolvingSession && !sessionRoutingError)
+        enabled: Boolean(api && sessionId && filePath && !search.artifact && !nativeIdentity && !resolvingSession && !sessionRoutingError)
     })
 
     const fileQuery = useQuery({
-        queryKey: queryKeys.sessionFile(sessionId, filePath),
+        queryKey: search.artifact ? ['agy-artifact', sessionId, filePath] : queryKeys.sessionFile(sessionId, filePath),
         queryFn: async () => {
             if (!api || !sessionId || !filePath) {
                 throw new Error('Missing session or path')
             }
+            if (search.artifact) return api.readAgyArtifact(sessionId, fileName)
             return nativeIdentity
                 ? await api.readCodexNativeFile(nativeIdentity.endpointId, nativeIdentity.threadId, filePath)
                 : await api.readSessionFile(sessionId, filePath)
@@ -336,7 +337,7 @@ export default function FilePage() {
         if (binaryFile && !imageMimeType) downloadUnsupportedFile()
     }, [binaryFile, imageMimeType, downloadUnsupportedFile])
 
-    const [displayMode, setDisplayMode] = useState<'diff' | 'file'>(nativeIdentity ? 'file' : 'diff')
+    const [displayMode, setDisplayMode] = useState<'diff' | 'file'>(nativeIdentity || search.artifact ? 'file' : 'diff')
     const { codeWrap, setCodeWrap } = useCodeWrap()
     const fileScrollRef = useRef<HTMLDivElement>(null)
     const restoredScrollKeyRef = useRef<string | null>(null)
@@ -440,7 +441,7 @@ export default function FilePage() {
     }
 
     useEffect(() => {
-        if (imageMimeType || nativeIdentity) {
+        if (imageMimeType || nativeIdentity || search.artifact) {
             setDisplayMode('file')
             return
         }
@@ -451,7 +452,7 @@ export default function FilePage() {
         if (diffFailed) {
             setDisplayMode('file')
         }
-    }, [diffSuccess, diffFailed, diffContent, imageMimeType, Boolean(nativeIdentity)])
+    }, [diffSuccess, diffFailed, diffContent, imageMimeType, Boolean(nativeIdentity), search.artifact])
 
     const loading = resolvingSession || diffQuery.isLoading || fileQuery.isLoading
     const fileError = sessionRoutingError ?? fileQuery.error?.message ?? (fileContentResult && !fileContentResult.success
@@ -469,6 +470,7 @@ export default function FilePage() {
                     <button
                         type="button"
                         onClick={goBack}
+                        aria-label={t('common.back')}
                         className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)]"
                     >
                         <BackIcon />

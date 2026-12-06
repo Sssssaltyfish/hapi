@@ -1119,6 +1119,18 @@ export class ApiClient {
         return { url: this.buildUrl(`/api/media/${encodeURIComponent(ticket)}`), expiresAt }
     }
 
+    async listAgyArtifacts(sessionId: string) {
+        const result = await this.request<{ entries?: { name: string; path: string; summary?: string }[]; error?: string }>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/agy-artifacts`
+        )
+        if (!result.entries) throw new Error(result.error ?? 'Could not list artifacts')
+        return result.entries
+    }
+
+    async readAgyArtifact(sessionId: string, name: string): Promise<FileReadResponse> {
+        return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/agy-artifacts?${new URLSearchParams({ name })}`)
+    }
+
     async listSessionDirectory(sessionId: string, path?: string): Promise<ListDirectoryResponse> {
         const params = new URLSearchParams()
         if (path) {

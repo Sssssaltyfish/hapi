@@ -1014,6 +1014,8 @@ export default {
   'files.branch.summary': '{staged} 个已暂存，{unstaged} 个未暂存',
   'files.tab.changes': '变更',
   'files.tab.directories': '目录',
+  'files.tab.artifacts': '产物',
+  'files.artifacts.empty': '这个会话还没有产物。',
   'files.search.empty': '没有匹配搜索的文件。',
   'files.search.emptyPath': '该路径下没有匹配搜索的文件。',
   'files.search.error.failed': '搜索文件失败。',
