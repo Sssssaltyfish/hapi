@@ -83,7 +83,7 @@ function renderCard(block: ToolGroupBlock, options?: {
 }) {
     const loadOlderMessagesPreservingScroll = options?.loadOlder
         ?? vi.fn(async () => 'terminal-stop' as const)
-    const ui = (nextBlock: ToolGroupBlock, displayMode = options?.displayMode ?? 'detailed', sessionId = 'session-1') => (
+    const ui = (nextBlock: ToolGroupBlock, displayMode = options?.displayMode ?? 'compact', sessionId = 'session-1') => (
         <I18nProvider>
             <HappyChatProvider value={{
                 api: {} as never,
@@ -199,6 +199,27 @@ describe('ToolGroupCard', () => {
         expect(screen.getByRole('dialog')).toHaveTextContent('done')
     })
 
+    it('shows specialized and generic tool previews only inside an expanded detailed group', async () => {
+        const code = 'return 17'
+        const group = makeGroup({ tools: [
+            makeToolBlock('ptc', 'Run mcp_agy-ptc_vm_exec', { title: 'Inspect project', code }),
+            makeToolBlock('lookup', 'mcp__example__lookup', { query: 'example query' }),
+        ] })
+        const view = renderCard(group, { displayMode: 'detailed' })
+        expect(screen.queryByText(code)).toBeNull()
+        fireEvent.click(screen.getByRole('button', { expanded: false }))
+        const member = () => view.container.querySelector('[data-hapi-scroll-anchor="tool:ptc"]')
+        const lookup = () => view.container.querySelector('[data-hapi-scroll-anchor="tool:lookup"]')
+        await waitFor(() => expect(member()).toHaveTextContent(code))
+        expect(lookup()).toHaveTextContent('example query')
+        expect(lookup()).toHaveTextContent('done')
+        view.rerenderGroup(group, 'compact')
+        expect(member()).toHaveTextContent('Inspect project')
+        expect(member()).not.toHaveTextContent(code)
+        expect(lookup()).not.toHaveTextContent('done')
+        expect(screen.getByRole('button', { expanded: true })).toBeInTheDocument()
+    })
+
     it.each(['minimal', 'compact', 'detailed'] as const)('uses the shared default-collapse preference in %s and preserves manual state across density changes', async (displayMode) => {
         const tools = [makeToolBlock('read', 'Read', { file_path: 'repo/a.ts' }), makeToolBlock('bash', 'Bash', { command: 'bun test' })]
         const group = (collapsed: boolean) => {
@@ -210,7 +231,7 @@ describe('ToolGroupCard', () => {
         expect(screen.getByRole('button', { expanded: false })).toBeInTheDocument()
         view.rerenderGroup(group(false))
         const header = screen.getByRole('button', { expanded: true })
-        expect(await screen.findByRole('button', { name: /bun test/i })).toBeInTheDocument()
+        await waitFor(() => expect(view.container.querySelector('[data-hapi-scroll-anchor="tool:bash"]')).toHaveTextContent('bun test'))
         fireEvent.click(header)
         expect(header).toHaveAttribute('aria-expanded', 'false')
         view.rerenderGroup(group(false), displayMode === 'minimal' ? 'detailed' : 'minimal')
