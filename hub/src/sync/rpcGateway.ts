@@ -1,3 +1,4 @@
+import type { AgyReportCommand } from '@hapi/protocol/slashCommands'
 import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol/types'
 import { DEFAULT_RPC_TIMEOUT_MS, getSessionStopPreparationMethod, PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS, type SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import {
@@ -440,6 +441,14 @@ export class RpcGateway {
             return { success: false, error: 'Unexpected list-directory result' }
         }
         return result as RpcListDirectoryResponse
+    }
+
+    async readAgyCommandReport(machineId: string, cwd: string, command: AgyReportCommand): Promise<string> {
+        const result = await this.machineRpc(machineId, RPC_METHODS.AgyCommandReport, { cwd, command })
+        if (!result || typeof result !== 'object' || !('text' in result) || typeof result.text !== 'string') {
+            throw new Error('Unexpected Antigravity report response')
+        }
+        return result.text
     }
 
     async getAgentAvailability(machineId: string): Promise<AgentAvailabilityResponse> {

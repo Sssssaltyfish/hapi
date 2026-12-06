@@ -8,7 +8,7 @@ import type {
     AgentQuotaBucket,
     AgentQuotasResponse
 } from '@hapi/protocol/apiTypes'
-import { buildAgyAcpEnv } from '@/agy/utils/agyAcpBackend'
+import { runAgyHeadlessCommand } from '@/agy/headlessCommand'
 import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
 import { CodexAppServerClient } from '@/codex/codexAppServerClient'
 import type {
@@ -25,7 +25,6 @@ import { getAgentLaunchCommand } from './agentLaunchCommand'
 
 const CACHE_TTL_MS = 60_000
 const DEFAULT_PROVIDER_PROBE_TIMEOUT_MS = 5_000
-const AGY_PROBE_TIMEOUT_MS = DEFAULT_PROVIDER_PROBE_TIMEOUT_MS
 const CLAUDE_PROBE_TIMEOUT_MS = DEFAULT_PROVIDER_PROBE_TIMEOUT_MS
 const CLAUDE_INIT_REQ_ID = 'hapi-claude-quota-init'
 const CLAUDE_STATUS_REQ_ID = 'hapi-claude-quota-status'
@@ -714,47 +713,6 @@ export function parseAgyCreditsCommandJson(stdout: string): number | null {
         if (remaining !== null) return remaining
     }
     return null
-}
-
-function runAgyHeadlessCommand(command: string, promptCommand: string, env: NodeJS.ProcessEnv): Promise<{ stdout: string; stderr: string }> {
-    return new Promise((resolve, reject) => {
-        const child = spawn(command, ['-p', promptCommand, '--output-format', 'json'], {
-            cwd: homedir(),
-            env: buildAgyAcpEnv(env),
-            stdio: ['ignore', 'pipe', 'pipe'],
-            shell: false,
-            windowsHide: process.platform === 'win32'
-        })
-
-        let stdout = ''
-        let stderr = ''
-        let settled = false
-
-        const finish = (cb: () => void) => {
-            if (settled) return
-            settled = true
-            clearTimeout(timer)
-            cb()
-        }
-
-        const timer = setTimeout(() => {
-            void killProcessByChildProcess(child, true).catch(() => undefined)
-            finish(() => reject(new Error(`Antigravity ${promptCommand} timed out`)))
-        }, AGY_PROBE_TIMEOUT_MS)
-
-        child.stdout?.on('data', (chunk) => {
-            stdout += chunk.toString()
-        })
-        child.stderr?.on('data', (chunk) => {
-            stderr += chunk.toString()
-        })
-        child.on('error', (error) => {
-            finish(() => reject(error))
-        })
-        child.on('close', () => {
-            finish(() => resolve({ stdout, stderr }))
-        })
-    })
 }
 
 export async function probeAgyQuota(env: NodeJS.ProcessEnv = process.env): Promise<AgentQuotaAccount> {

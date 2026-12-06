@@ -97,6 +97,8 @@ import {
 } from '@hapi/protocol/usageQuery'
 import { UsageQueryService } from '@/usageQuery/service'
 import { getAgentQuotasResponse } from '@/agent/agentQuotas'
+import { isAgyReportCommand } from '@hapi/protocol/slashCommands'
+import { readAgyCommandReport } from '@/agy/commandReport'
 
 export { normalizeWindowsDriveRoot } from './machinePathPolicy'
 
@@ -258,6 +260,15 @@ export class ApiMachineClient {
                 return await this.usageQueryService.query(parsed.agent, parsed.force === true)
             }
         )
+
+        this.rpcHandlerManager.registerHandler(RPC_METHODS.AgyCommandReport, async (params: { command?: unknown; cwd?: string }) => {
+            if (!isAgyReportCommand(params?.command) || typeof params.cwd !== 'string' || !params.cwd.trim()) {
+                throw new Error('Expected an Antigravity report and a workspace path')
+            }
+            const cwd = await this.pathPolicy.resolveForCheck(params.cwd)
+            if (!this.pathPolicy.isWithinSpawnRoots(cwd)) throw new Error('Path is outside workspace roots')
+            return { text: await readAgyCommandReport(cwd, params.command) }
+        })
 
         this.rpcHandlerManager.registerHandler<AgentQuotasRequest, AgentQuotasResponse>(
             RPC_METHODS.AgentQuotas,

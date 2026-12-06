@@ -1,3 +1,4 @@
+import type { AgyReportCommand } from '@hapi/protocol/slashCommands'
 import { HubClock } from '@/lib/hubClock'
 import type { AttachedJob } from '@hapi/protocol'
 import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
@@ -1117,6 +1118,13 @@ export class ApiClient {
             signal,
         })
         return { url: this.buildUrl(`/api/media/${encodeURIComponent(ticket)}`), expiresAt }
+    }
+
+    async readAgyCommandReport(sessionId: string, command: AgyReportCommand, signal?: AbortSignal) {
+        const result = await this.request<{ text: string }>(
+            '/api/sessions/' + encodeURIComponent(sessionId) + '/agy-reports/' + command, { signal },
+        )
+        return result.text
     }
 
     async listAgyArtifacts(sessionId: string) {
