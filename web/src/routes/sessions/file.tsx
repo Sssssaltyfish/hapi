@@ -28,6 +28,7 @@ import {
 import { downloadBase64File } from '@/lib/file-download'
 import { useCodeWrap } from '@/hooks/useCodeWrap'
 import { parseCodexNativeSessionId } from '@/codex-native/session-key'
+import { readSessionFile } from '@/api/sessionFiles'
 import { useSession } from '@/hooks/queries/useSession'
 import { ResourceSelectionQuote } from '@/components/ResourceSelectionQuote'
 import { appendSelectionQuote, resolveQuoteInputCapability } from '@/lib/quoteInputCapabilities'
@@ -236,7 +237,7 @@ export default function FilePage() {
     const navigate = useNavigate()
     const returnToComposer = () => { void navigate({ to: '/sessions/$sessionId', params: { sessionId } }) }
     const keyedNativeIdentity = parseCodexNativeSessionId(sessionId)
-    const sessionQuery = useSession(api, keyedNativeIdentity ? null : sessionId)
+    const sessionQuery = useSession(api, sessionId)
     const nativeIdentity = keyedNativeIdentity ?? sessionQuery.session?.metadata?.nativeCodex ?? null
     const resolvingSession = !keyedNativeIdentity && sessionQuery.isLoading
     const sessionRoutingError = !keyedNativeIdentity ? sessionQuery.error : null
@@ -245,8 +246,8 @@ export default function FilePage() {
     const encodedPath = typeof search.path === 'string' ? search.path : ''
     const staged = search.staged
     const markdownLinkSearch = useMemo(
-        () => ({ origin: search.origin, tab: search.tab, query: search.query }),
-        [search.origin, search.tab, search.query]
+        () => ({ origin: search.origin, tab: search.tab, query: search.query, dir: search.dir }),
+        [search.origin, search.tab, search.query, search.dir]
     )
     const targetLine = search.line
 
@@ -265,7 +266,7 @@ export default function FilePage() {
             }
             return await api.getGitDiffFile(sessionId, filePath, staged)
         },
-        enabled: Boolean(api && sessionId && filePath && !search.artifact && !nativeIdentity && !resolvingSession && !sessionRoutingError)
+        enabled: Boolean(api && sessionId && filePath && !targetLine && !search.artifact && !nativeIdentity && !resolvingSession && !sessionRoutingError)
     })
 
     const fileQuery = useQuery({
@@ -275,9 +276,7 @@ export default function FilePage() {
                 throw new Error('Missing session or path')
             }
             if (search.artifact) return api.readAgyArtifact(sessionId, fileName)
-            return nativeIdentity
-                ? await api.readCodexNativeFile(nativeIdentity.endpointId, nativeIdentity.threadId, filePath)
-                : await api.readSessionFile(sessionId, filePath)
+            return readSessionFile(api, sessionId, filePath, nativeIdentity)
         },
         enabled: Boolean(api && sessionId && filePath && !resolvingSession && !sessionRoutingError)
     })
@@ -337,7 +336,7 @@ export default function FilePage() {
         if (binaryFile && !imageMimeType) downloadUnsupportedFile()
     }, [binaryFile, imageMimeType, downloadUnsupportedFile])
 
-    const [displayMode, setDisplayMode] = useState<'diff' | 'file'>(nativeIdentity || search.artifact ? 'file' : 'diff')
+    const [displayMode, setDisplayMode] = useState<'diff' | 'file'>(targetLine || nativeIdentity || search.artifact ? 'file' : 'diff')
     const { codeWrap, setCodeWrap } = useCodeWrap()
     const fileScrollRef = useRef<HTMLDivElement>(null)
     const restoredScrollKeyRef = useRef<string | null>(null)
@@ -441,7 +440,7 @@ export default function FilePage() {
     }
 
     useEffect(() => {
-        if (imageMimeType || nativeIdentity || search.artifact) {
+        if (targetLine || imageMimeType || nativeIdentity || search.artifact) {
             setDisplayMode('file')
             return
         }
@@ -452,7 +451,7 @@ export default function FilePage() {
         if (diffFailed) {
             setDisplayMode('file')
         }
-    }, [diffSuccess, diffFailed, diffContent, imageMimeType, Boolean(nativeIdentity), search.artifact])
+    }, [diffSuccess, diffFailed, diffContent, imageMimeType, Boolean(nativeIdentity), search.artifact, targetLine])
 
     const loading = resolvingSession || diffQuery.isLoading || fileQuery.isLoading
     const fileError = sessionRoutingError ?? fileQuery.error?.message ?? (fileContentResult && !fileContentResult.success
@@ -615,6 +614,8 @@ export default function FilePage() {
                                             sessionId={sessionId}
                                             filePath={filePath}
                                             workspacePath={session?.metadata?.path}
+                                            native={nativeIdentity}
+                                            homeDir={session?.metadata?.homeDir}
                                             fileSearch={markdownLinkSearch}
                                         />
                                     </div>

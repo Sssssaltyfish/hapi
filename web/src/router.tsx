@@ -94,6 +94,7 @@ import { deleteShareTransfer, parseShareSearch } from '@/lib/shareTransfer'
 
 declare module '@tanstack/react-router' {
     interface HistoryState {
+        sessionFileParent?: string
         newSessionWorkspaceEntry?: string
     }
 }
@@ -1351,7 +1352,7 @@ const sessionDetailRoute = createRoute({
 const sessionFilesRoute = createRoute({
     getParentRoute: () => sessionDetailRoute,
     path: 'files',
-    validateSearch: (search: Record<string, unknown>): { tab?: 'changes' | 'directories' | 'artifacts'; query?: string } => {
+    validateSearch: (search: Record<string, unknown>): { tab?: 'changes' | 'directories' | 'artifacts'; query?: string; dir?: string } => {
         const tabValue = typeof search.tab === 'string' ? search.tab : undefined
         const tab = tabValue === 'directories' || tabValue === 'changes' || tabValue === 'artifacts' ? tabValue : undefined
         const query = typeof search.query === 'string' && search.query.length > 0
@@ -1361,6 +1362,7 @@ const sessionFilesRoute = createRoute({
         return {
             ...(tab ? { tab } : {}),
             ...(query ? { query } : {}),
+            ...(typeof search.dir === 'string' && search.dir ? { dir: search.dir } : {}),
         }
     },
     component: FilesPage,
@@ -1374,6 +1376,7 @@ const sessionTerminalRoute = createRoute({
 
 type SessionFileSearch = {
     path: string
+    dir?: string
     line?: number
     staged?: boolean
     tab?: 'changes' | 'directories' | 'artifacts'
@@ -1401,6 +1404,7 @@ const sessionFileRoute = createRoute({
         const origin = search.origin === 'chat' ? 'chat' : undefined
 
         const result: SessionFileSearch = { path }
+        if (typeof search.dir === 'string' && search.dir) result.dir = search.dir
         if (search.artifact === true || search.artifact === 'true') result.artifact = true
         const line = Number(search.line)
         if (Number.isInteger(line) && line > 0) result.line = line

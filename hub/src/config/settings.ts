@@ -3,6 +3,7 @@ import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promi
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { withSettingsFileLock } from '@hapi/protocol/settingsFileLock'
+import type { FileAccess } from '@hapi/protocol/fileAccess'
 import type { MediaConfig } from './media'
 
 export interface Settings {
@@ -16,6 +17,8 @@ export interface Settings {
         displayName?: string
         token?: string
         defaultCwd?: string
+        fileAccess?: FileAccess
+        allowedRoots?: string[]
     }>
     nativeCodexDisplayNames?: Array<{
         id: string

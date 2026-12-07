@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { fileAccessSchema, type FileAccess } from '@hapi/protocol/fileAccess'
 import { createHash, randomUUID } from 'node:crypto'
 import { isCodexDesktopOwned, toSessionSummary, type Session, type SessionSummary } from '@hapi/protocol'
 import { NativeService, nativeConfig, type NativeConfig } from './service'
@@ -18,7 +19,7 @@ export type NativeEndpointConfig = NativeConfig & {
     source?: 'env' | 'settings' | 'runner'
     defaultCwd?: string
     allowedRoots?: string[]
-    fileAccess?: 'workspace' | 'host'
+    fileAccess?: FileAccess
     legacyMachineIds?: string[]
     legacyHosts?: string[]
 }
@@ -35,7 +36,7 @@ const EndpointSchema = z.object({
     desktopPlatform: desktopPlatformSchema,
     defaultCwd: z.string().optional(),
     allowedRoots: z.array(z.string()).max(32).optional(),
-    fileAccess: z.enum(['workspace', 'host']).optional(),
+    fileAccess: fileAccessSchema.optional(),
     legacyMachineIds: z.array(z.string()).optional(),
     legacyHosts: z.array(z.string()).optional()
 })
@@ -57,7 +58,7 @@ export function configuredNativeEndpoints(): NativeEndpointConfig[] {
         label: 'Codex',
         desktopPlatform: desktopPlatformSchema.parse(process.env.HAPI_CODEX_NATIVE_DESKTOP_PLATFORM),
         defaultCwd: process.env.HAPI_CODEX_NATIVE_CWD,
-        fileAccess: z.enum(['workspace', 'host']).optional().parse(process.env.HAPI_CODEX_NATIVE_FILE_ACCESS),
+        fileAccess: fileAccessSchema.optional().parse(process.env.HAPI_CODEX_NATIVE_FILE_ACCESS),
         legacyMachineIds: process.env.HAPI_CODEX_NATIVE_LEGACY_MACHINE_IDS?.split(',').map(value => value.trim()).filter(Boolean),
         legacyHosts: process.env.HAPI_CODEX_NATIVE_LEGACY_HOSTS?.split(',').map(value => value.trim()).filter(Boolean)
     }] : []

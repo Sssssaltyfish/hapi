@@ -2,11 +2,20 @@ import { describe, expect, it } from 'vitest'
 import {
     classifyNoSchemeHref,
     expandTildePath,
+    resolveSessionMarkdownHref,
     isKnownSpaHref,
     splitHrefMeta,
 } from '@/lib/markdown-href-policy'
 
 describe('splitHrefMeta', () => {
+    it('resolves links using the source file and its host filesystem', () => {
+        const base = { hostFileLinks: true, workspacePath: '/repo', filePath: '/repo/sub/plan.md' }
+        expect(resolveSessionMarkdownHref('../docs/steps.md', base)).toEqual({ action: 'file', path: '/repo/docs/steps.md' })
+        expect(resolveSessionMarkdownHref('file:///C:/a.ts', base)).toEqual({ action: 'file', path: '/C:/a.ts' })
+        expect(resolveSessionMarkdownHref('file:///C:/a.ts', { ...base, workspacePath: 'C:\\repo' })).toEqual({ action: 'file', path: 'C:/a.ts' })
+        expect(resolveSessionMarkdownHref('file://another-host/path.md', base)).toEqual({ action: 'inert' })
+        expect(resolveSessionMarkdownHref('a%5Cb.md', base)).toEqual({ action: 'file', path: '/repo/sub/a\\b.md' })
+    })
     it('strips #fragment for file targets', () => {
         expect(splitHrefMeta('docs/foo.md#section')).toEqual({
             path: 'docs/foo.md',
@@ -79,6 +88,12 @@ describe('expandTildePath', () => {
 })
 
 describe('classifyNoSchemeHref — fail-closed (#1452)', () => {
+    it('routes file links from a session plan independently of the serving machine permissions', () => {
+        const host = { workspacePath: '/work/v1', filePath: '/artifacts/plan.md', hostFileLinks: true }
+        expect(resolveSessionMarkdownHref('file:///work/v2/src/sql.rs#L189-L202', host)).toEqual({ action: 'file', path: '/work/v2/src/sql.rs' })
+        expect(resolveSessionMarkdownHref('notes.md:20-24', host)).toEqual({ action: 'file', path: '/artifacts/notes.md' })
+        expect(resolveSessionMarkdownHref('file:///work/v2-private/src/sql.rs', host)).toEqual({ action: 'file', path: '/work/v2-private/src/sql.rs' })
+    })
     const workspace = '/home/ada/coding/hapi'
 
     it.each([
@@ -91,15 +106,15 @@ describe('classifyNoSchemeHref — fail-closed (#1452)', () => {
         ['handoff.zip', 'handoff.zip'],
         ['../My%20Files/handoff.zip', '../My Files/handoff.zip'],
     ])('opens Native file target %s without extension or workspace restrictions', (href, path) => {
-        expect(classifyNoSchemeHref(href, { nativeFiles: true, workspacePath: workspace })).toEqual({ action: 'file', path })
+        expect(classifyNoSchemeHref(href, { hostFileLinks: true, workspacePath: workspace })).toEqual({ action: 'file', path })
     })
 
     it('keeps Native app routes, web URLs and bare tokens out of file routing', () => {
-        expect(classifyNoSchemeHref('/settings', { nativeFiles: true })).toEqual({ action: 'navigate' })
-        expect(classifyNoSchemeHref('//example.com/a.zip', { nativeFiles: true })).toEqual({ action: 'navigate' })
-        expect(classifyNoSchemeHref('https://example.com/a.zip', { nativeFiles: true })).toEqual({ action: 'inert' })
-        expect(classifyNoSchemeHref('javascript:alert.zip', { nativeFiles: true })).toEqual({ action: 'inert' })
-        expect(classifyNoSchemeHref('hello', { nativeFiles: true })).toEqual({ action: 'inert' })
+        expect(classifyNoSchemeHref('/settings', { hostFileLinks: true })).toEqual({ action: 'navigate' })
+        expect(classifyNoSchemeHref('//example.com/a.zip', { hostFileLinks: true })).toEqual({ action: 'navigate' })
+        expect(classifyNoSchemeHref('https://example.com/a.zip', { hostFileLinks: true })).toEqual({ action: 'inert' })
+        expect(classifyNoSchemeHref('javascript:alert.zip', { hostFileLinks: true })).toEqual({ action: 'inert' })
+        expect(classifyNoSchemeHref('hello', { hostFileLinks: true })).toEqual({ action: 'inert' })
     })
 
     it('keeps allowlisted relative file targets as file preview', () => {
@@ -202,7 +217,7 @@ describe('classifyNoSchemeHref — fail-closed (#1452)', () => {
 
     it('normalizes URL-rooted drives only for Windows workspaces', () => {
         expect(classifyNoSchemeHref('/C:/repo/main.ts:42:3', { workspacePath: 'C:\\repo' })).toEqual({ action: 'file', path: 'C:/repo/main.ts' })
-        expect(classifyNoSchemeHref('/C:/exports/handoff.zip', { nativeFiles: true, workspacePath: 'C:\\repo' })).toEqual({ action: 'file', path: 'C:/exports/handoff.zip' })
+        expect(classifyNoSchemeHref('/C:/exports/handoff.zip', { hostFileLinks: true, workspacePath: 'C:\\repo' })).toEqual({ action: 'file', path: 'C:/exports/handoff.zip' })
         expect(classifyNoSchemeHref('/C:/private/main.ts', { workspacePath: 'C:\\repo' })).toEqual({ action: 'inert' })
         expect(classifyNoSchemeHref('/C:/repo/main.ts', { workspacePath: '/C:/repo' })).toEqual({ action: 'file', path: '/C:/repo/main.ts' })
     })

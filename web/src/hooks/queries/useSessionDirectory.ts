@@ -1,5 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
+import { listSessionDirectory } from '@/api/sessionFiles'
+import type { NativeSessionIdentity } from '@/codex-native/session-key'
 import type { DirectoryEntry } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
 
@@ -7,7 +9,7 @@ export function useSessionDirectory(
     api: ApiClient | null,
     sessionId: string | null,
     path: string,
-    options?: { enabled?: boolean }
+    options?: { enabled?: boolean; native?: NativeSessionIdentity | null }
 ): {
     entries: DirectoryEntry[]
     error: string | null
@@ -24,7 +26,7 @@ export function useSessionDirectory(
                 throw new Error('Session unavailable')
             }
 
-            const response = await api.listSessionDirectory(sessionId, path)
+            const response = await listSessionDirectory(api, sessionId, path, options?.native)
             if (!response.success) {
                 return { entries: [], error: response.error ?? 'Failed to list directory' }
             }

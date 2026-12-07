@@ -1,4 +1,5 @@
 import type { MarkdownTextPrimitiveProps } from '@assistant-ui/react-markdown'
+import type { NativeSessionIdentity } from '@/codex-native/session-key'
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
 import { TextMessagePartProvider } from '@assistant-ui/react'
 import { Children, isValidElement, useMemo, type ComponentPropsWithoutRef, type ComponentType } from 'react'
@@ -42,6 +43,8 @@ interface MarkdownRendererProps {
     sessionId?: string
     filePath?: string
     workspacePath?: string | null
+    native?: NativeSessionIdentity | null
+    homeDir?: string
     fileSearch?: MarkdownFileSearch
 }
 
@@ -104,10 +107,12 @@ function StandaloneMarkdownContent(props: MarkdownRendererProps) {
                 sessionId: props.sessionId,
                 filePath: props.filePath,
                 workspacePath: props.workspacePath ?? null,
+                native: props.native,
+                homeDir: props.homeDir,
                 fileSearch: props.fileSearch ?? {},
             }
             : null,
-        [props.sessionId, props.filePath, props.workspacePath, props.fileSearch]
+        [props.sessionId, props.filePath, props.workspacePath, props.fileSearch, props.native, props.homeDir]
     )
 
     return (

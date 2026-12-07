@@ -83,11 +83,12 @@ describe('MarkdownRenderer standalone file base', () => {
         expect(screen.getByAltText('Remote')).toHaveAttribute('src', 'https://example.com/image.png')
     })
 
-    it('keeps absolute-base links outside the workspace inert', () => {
+    it('routes a known absolute base through the viewer for both sibling and parent links', () => {
         renderPreview('/home/ada/project/docs/notes-01.md', '/home/ada/project')
 
         const search = new URLSearchParams({ path: encodeBase64('/home/ada/project/docs/error-notes.md') })
         expect(screen.getByText('Sibling').closest('a')).toHaveAttribute('href', `/sessions/session-1/file?${search.toString()}`)
-        expect(screen.getByText('Escape').closest('a')).toBeNull()
+        const escape = new URLSearchParams({ path: encodeBase64('/home/ada/outside.md') })
+        expect(screen.getByText('Escape').closest('a')).toHaveAttribute('href', `/sessions/session-1/file?${escape}`)
     })
 })

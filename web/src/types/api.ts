@@ -120,6 +120,7 @@ export type { ForkBoundary, ForkPreviewResponse } from '@hapi/protocol/forkBound
 
 export type SessionMetadataSummary = {
     nativeCodex?: NonNullable<Session['metadata']>['nativeCodex']
+    homeDir?: string
     path: string
     host: string
     version?: string

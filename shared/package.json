@@ -9,6 +9,7 @@
         ".": "./src/index.ts",
         "./passkey": "./src/passkey.ts",
         "./apiTypes": "./src/apiTypes.ts",
+        "./fileAccess": "./src/fileAccess.ts",
 "./forkBoundary": "./src/forkBoundary.ts",
         "./localTranscript": "./src/localTranscript.ts",
         "./messages": "./src/messages.ts",

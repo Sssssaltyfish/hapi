@@ -9,6 +9,7 @@
 
 import { type SessionReadStateRequest, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, MACHINE_CAPABILITIES, type LocalResumeTarget, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
 import { agyArtifacts } from './agyArtifacts'
+import { posix, win32 } from 'node:path'
 import type { AgyReportCommand } from '@hapi/protocol/slashCommands'
 import { isCodexDesktopOwned } from '@hapi/protocol'
 import {
@@ -6824,6 +6825,23 @@ export class SyncEngine {
     }
 
     async readSessionFile(sessionId: string, path: string, options?: { maxBytes?: number }): Promise<RpcReadFileResponse> {
+        const session = this.sessionCache.getSession(sessionId)
+        const metadata = session?.metadata
+        if (session && metadata?.machineId && metadata.path) {
+            const machine = this.resolveOnlineMachineForSession(session, session.namespace, { strictMachineId: true })
+            if (machine?.metadata) {
+                const windows = machine.metadata.platform === 'win32'
+                const hostPath = windows ? win32 : posix
+                const artifacts = hostPath.isAbsolute(path) && metadata.flavor === 'agy' && metadata.agySessionId && machine.metadata.homeDir
+                    ? this.getAgyArtifacts(machine.id, machine.metadata.homeDir, metadata.agySessionId)
+                    : undefined
+                if (machine.metadata.capabilities?.includes(MACHINE_CAPABILITIES.SessionFilePreview)) {
+                    const file = await this.rpcGateway.readWorkspaceFile(machine.id, { cwd: metadata.path, path, sessionPreview: true, ...options })
+                    if (file.success || !artifacts?.contains(path)) return file
+                }
+                if (artifacts?.contains(path)) return artifacts.read(hostPath.basename(path), options?.maxBytes)
+            }
+        }
         try {
             return options === undefined
                 ? await this.rpcGateway.readSessionFile(sessionId, path)

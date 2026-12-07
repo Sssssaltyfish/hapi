@@ -22,19 +22,21 @@ vi.mock('@/hooks/queries/useSessionDirectory', () => ({
 }))
 
 function renderTree(handlers: {
+    rootPath?: string
     onOpenFile?: () => void
     onRequestFileMenu?: (path: string, point: { x: number; y: number }) => void
 } = {}) {
     const onOpenFile = handlers.onOpenFile ?? vi.fn()
     const onRequestFileMenu = handlers.onRequestFileMenu ?? vi.fn()
 
-    render(
+    const view = render(
         <I18nProvider>
             <ToastProvider>
                 <DirectoryTree
                     api={{} as never}
                     sessionId="session-1"
                     rootLabel="project"
+                    rootPath={handlers.rootPath}
                     onOpenFile={onOpenFile}
                     onRequestFileMenu={onRequestFileMenu}
                     sort={DEFAULT_DIRECTORY_SORT}
@@ -43,7 +45,7 @@ function renderTree(handlers: {
         </I18nProvider>
     )
 
-    return { onOpenFile, onRequestFileMenu }
+    return { onOpenFile, onRequestFileMenu, unmount: view.unmount }
 }
 
 /** The file name button (a directory row's download button also mentions the name in its aria-label). */
@@ -59,6 +61,15 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 describe('DirectoryTree file context menu', () => {
+    it('retains the expanded Windows directory when returning from its preview', () => {
+        const rootPath = 'D:\\work'
+        const tree = renderTree({ rootPath })
+        fireEvent.click(screen.getByRole('button', { name: 'src' }))
+        tree.unmount()
+        const { onOpenFile } = renderTree({ rootPath })
+        fireEvent.click(screen.getAllByText('README.md')[0])
+        expect(onOpenFile).toHaveBeenCalledWith('D:\\work\\src\\README.md')
+    })
     it('requests the menu on right-click with the entry path and pointer', () => {
         const { onRequestFileMenu } = renderTree()
 

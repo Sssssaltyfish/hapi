@@ -37,6 +37,7 @@ import { getInvokedCwd } from '@/utils/invokedCwd'
 import { RpcHandlerManager } from './rpc/RpcHandlerManager'
 import { registerCommonHandlers } from '../modules/common/registerCommonHandlers'
 import { registerWorkspaceFileHandlers } from '../modules/common/workspaceFileHandlers'
+import { fileAccessSchema } from '@hapi/protocol/fileAccess'
 import { setAgyCatalogChangeListener } from '../modules/common/agyModels'
 import {
     listOpencodeModelsForCwd,
@@ -213,10 +214,8 @@ export class ApiMachineClient {
         })
 
         registerCommonHandlers(this.rpcHandlerManager, getInvokedCwd())
-        registerWorkspaceFileHandlers(this.rpcHandlerManager, {
-            resolveForCheck: (path) => this.pathPolicy.resolveForCheck(path),
-            isWithinSpawnRoots: (path) => this.pathPolicy.isWithinSpawnRoots(path),
-        })
+        registerWorkspaceFileHandlers(this.rpcHandlerManager, this.pathPolicy,
+            fileAccessSchema.default('workspace').parse(process.env.HAPI_FILE_ACCESS))
 
         // Only the machine daemon answers `<machineId>:listAgyModels`, so it is
         // the one process that can tell the hub its catalog moved.
