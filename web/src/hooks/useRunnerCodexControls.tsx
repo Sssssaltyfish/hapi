@@ -31,12 +31,12 @@ export function useRunnerCodexControls(api: ApiClient, session: Session, native:
         if (before === revision.current.value) setGoal(result.goal)
         if (command.action === 'show') setGoalEditorOpen(true)
     }), [api, session.id, perform])
-    const leavePlan = useCallback(() => perform(() => api.setCollaborationMode(session.id, 'default')), [api, session.id, perform])
+    const setPlan = useCallback((enabled: boolean) => perform(() => api.setCollaborationMode(session.id, enabled ? 'plan' : 'default')), [api, session.id, perform])
     const goalUnavailable = session.agentState?.codexGoalUnavailable
     // Older shared Runners do not publish this snapshot/control capability.
     // Keep their /goal command on its existing Runner path.
     const goalControlsAvailable = enabled && snapshot !== undefined && !goalUnavailable
-    return { enabled, goalControlsAvailable, goal, pending, goalEditorOpen, setGoalEditorOpen, error: error ?? (enabled && goal ? goalUnavailable : null), goalUnavailable, controlGoal, leavePlan }
+    return { enabled, goalControlsAvailable, goal, pending, goalEditorOpen, setGoalEditorOpen, error: error ?? (enabled && goal ? goalUnavailable : null), goalUnavailable, controlGoal, setPlan }
 }
 
 export function RunnerPlanButton({ controls, session }: { controls: ReturnType<typeof useRunnerCodexControls>; session: Session }) {
@@ -45,5 +45,5 @@ export function RunnerPlanButton({ controls, session }: { controls: ReturnType<t
     return <button type="button" aria-pressed="true" aria-label={t('nativeCommands.planOff')} title={t('nativeCommands.plan')}
         data-testid="runner-plan-toggle" disabled={!session.active || controls.pending}
         className="flex h-8 shrink-0 items-center gap-1 rounded-full bg-[var(--app-link)]/10 px-2 text-xs text-[var(--app-link)] disabled:opacity-50"
-        onClick={() => void controls.leavePlan()}>Plan <span aria-hidden="true">×</span></button>
+        onClick={() => void controls.setPlan(false)}>Plan <span aria-hidden="true">×</span></button>
 }

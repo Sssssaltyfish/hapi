@@ -646,6 +646,12 @@ export function HappyComposer(props: {
         text: '',
         selection: { start: 0, end: 0 }
     })
+    const [isComposing, setIsComposing] = useState(false)
+    const updateInputState = useCallback((next: TextInputState) => {
+        setInputState(previous => previous.text === next.text
+            && previous.selection.start === next.selection.start
+            && previous.selection.end === next.selection.end ? previous : next)
+    }, [])
     const [isExpanded, setIsExpanded] = useState(false)
     const [showSettings, setShowSettings] = useState(false)
     // Anchored settings sheet: the model/effort value buttons open only their
@@ -716,7 +722,7 @@ export function HappyComposer(props: {
         onValueChange: handleRichValueChange,
         onMirrorChange: handleRichMirrorChange,
         onEdit: handleRichEdit,
-    } = useRichComposerBridge(api, setInputState, sendError, onClearSendError, recordUserEdit, setComposerText)
+    } = useRichComposerBridge(api, updateInputState, sendError, onClearSendError, recordUserEdit, setComposerText)
 
     const attachmentDrafts = orderedAttachments.flatMap((attachment) => {
         if (!attachment.file) return []
@@ -927,17 +933,18 @@ export function HappyComposer(props: {
         }
     }, [attachments])
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (richMentionsEnabled) {
             // Rich input owns mirror text + selection via onMirrorChange.
             return
         }
+        const input = textareaRef.current
+        if (!input) return
+        const { value, selectionStart, selectionEnd } = input
         setInputState((prev) => {
-            if (prev.text === composerBody) return prev
-            // When syncing from composerText, update selection to end of text
-            // This ensures activeWord detection works correctly
-            const newPos = composerBody.length
-            return { text: composerBody, selection: { start: newPos, end: newPos } }
+            // Local edits already supplied a caret with this value.
+            if (prev.text === value) return prev
+            return { text: value, selection: { start: selectionStart, end: selectionEnd } }
         })
     }, [composerBody, richMentionsEnabled])
 
@@ -975,9 +982,9 @@ export function HappyComposer(props: {
     const skillAfterText = props.skillAutocompleteLeadingOnly && activeWord?.startsWith('$')
         && inputState.text.slice(0, inputState.selection.start - activeWord.length).trim().length > 0
     const [suggestions, selectedIndex, moveUp, moveDown, clearSuggestions, expandSuggestionGroup] = useActiveSuggestions(
-        skillAfterText ? null : activeWord,
+        isComposing || skillAfterText ? null : activeWord,
         autocompleteSuggestions,
-        { clampSelection: true, wrapAround: true }
+        { clampSelection: true, wrapAround: true, keepResultsOnHandlerChange: activeWord?.startsWith('/') }
     )
 
     const haptic = useCallback((type: 'light' | 'success' | 'error' = 'light') => {
@@ -1446,40 +1453,52 @@ export function HappyComposer(props: {
 
         // Programmatic edits bypass both editor onChange handlers.
         handleUserEdit()
+        // A picker action owns only the token at the caret. Never submit the
+        // surrounding draft (including its attachments, schedule or quotes).
+        const dispatched = suggestion.invokeOnSelect ? props.onSubmitCommand?.(suggestion.text) : undefined
+        const invoked = dispatched !== undefined && dispatched !== 'unhandled'
+        if (dispatched === 'failed') return
+        const snapshot = annotationDraft.getText()
+        const replacement = invoked ? '' : suggestion.text
         if (richMentionsEnabled && richInputRef.current) {
             if (suggestion.sessionMention) {
                 richInputRef.current.insertSessionMention(suggestion.sessionMention, autocompletePrefixes)
             } else {
-                richInputRef.current.applyPlainSuggestion(suggestion.text, autocompletePrefixes)
+                richInputRef.current.applyPlainSuggestion(replacement, autocompletePrefixes, !invoked)
             }
-            setTimeout(() => richInputRef.current?.focus(), 0)
+            if (!invoked) setTimeout(() => richInputRef.current?.focus(), 0)
         } else {
             if (!textareaRef.current) return
-            const result = applySuggestion(inputState.text, inputState.selection, suggestion.text, autocompletePrefixes, true)
+            const result = applySuggestion(inputState.text, inputState.selection, replacement, autocompletePrefixes, !invoked)
             setComposerText(result.text)
             setInputState({ text: result.text, selection: { start: result.cursorPosition, end: result.cursorPosition } })
             setTimeout(() => {
                 const el = textareaRef.current
                 if (!el) return
                 el.setSelectionRange(result.cursorPosition, result.cursorPosition)
-                try { el.focus({ preventScroll: true }) } catch { el.focus() }
+                if (!invoked) el.focus({ preventScroll: true })
             }, 0)
         }
         haptic('light')
-        if (suggestion.submitOnSelect) {
+        if (invoked) {
             clearSuggestions()
-            // Pointer, touch, Enter and Tab selections use the same dispatcher
-            // as Send, preserving management drafts and normal send intent.
-            void handleSend()
+            const scope = commandScopeRef.current
+            const generation = userEditGenerationRef.current
+            const after = annotationDraft.getText()
+            const restore = () => {
+                if (commandScopeRef.current === scope && userEditGenerationRef.current === generation
+                    && annotationDraft.getText() === after) setComposerText(splitResponseAnnotations(snapshot).body)
+            }
+            void Promise.resolve(dispatched).then(result => { if (result !== 'handled') restore() }, restore)
         }
     }, [suggestions, expandSuggestionGroup, handleUserEdit, richMentionsEnabled, autocompletePrefixes,
-        inputState, setComposerText, haptic, clearSuggestions, handleSend])
+        inputState, setComposerText, haptic, clearSuggestions, props.onSubmitCommand, annotationDraft])
 
     const handleKeyDown = useCallback((e: ReactKeyboardEvent<HTMLTextAreaElement | HTMLDivElement>) => {
         const key = e.key
 
         // Avoid intercepting IME composition keystrokes (Enter, arrows, etc.)
-        if (e.nativeEvent.isComposing) {
+        if (isComposing || e.nativeEvent.isComposing) {
             return
         }
 
@@ -1588,6 +1607,7 @@ export function HappyComposer(props: {
     }, [
         suggestions,
         selectedIndex,
+        isComposing,
         moveUp,
         moveDown,
         clearSuggestions,
@@ -1636,22 +1656,15 @@ export function HappyComposer(props: {
         return () => window.removeEventListener('keydown', handleGlobalKeyDown)
     }, [model, onModelChange, haptic, agentFlavor, availableModelOptions, modelFilter, modelOptions])
 
-    const handleChange = useCallback((e: ReactChangeEvent<HTMLTextAreaElement>) => {
-        const selection = {
-            start: e.target.selectionStart,
-            end: e.target.selectionEnd
-        }
-        setInputState({ text: e.target.value, selection })
-        handleUserEdit()
-    }, [handleUserEdit])
-
     const handleSelect = useCallback((e: ReactSyntheticEvent<HTMLTextAreaElement>) => {
-        const target = e.target as HTMLTextAreaElement
-        setInputState(prev => ({
-            ...prev,
-            selection: { start: target.selectionStart, end: target.selectionEnd }
-        }))
-    }, [])
+        const { value, selectionStart, selectionEnd } = e.currentTarget
+        updateInputState({ text: value, selection: { start: selectionStart, end: selectionEnd } })
+    }, [updateInputState])
+
+    const handleChange = useCallback((e: ReactChangeEvent<HTMLTextAreaElement>) => {
+        handleSelect(e)
+        handleUserEdit()
+    }, [handleSelect, handleUserEdit])
 
     const handlePaste = useCallback(async (e: ReactClipboardEvent<HTMLTextAreaElement | HTMLDivElement>) => {
         const files = Array.from(e.clipboardData?.files || [])
@@ -2609,7 +2622,11 @@ export function HappyComposer(props: {
 
                             <div className={`relative flex min-h-16 px-4 py-3 pr-16 ${
                                 isExpanded ? 'flex-1 items-stretch' : 'items-center'
-                            }`} data-testid="composer-editor">
+                            }`}
+                                data-testid="composer-editor"
+                                onCompositionStart={() => setIsComposing(true)}
+                                onCompositionEnd={() => setIsComposing(false)}
+                            >
                                 {richMentionsEnabled ? (
                                     <div
                                         ref={richComposerFueAnchorRef}

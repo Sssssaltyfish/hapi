@@ -133,11 +133,11 @@ vi.mock('@/hooks/useComposerEnterBehavior', () => ({
 }))
 vi.mock('@/hooks/usePlatform', () => ({ usePlatform: () => ({ haptic: { impact: () => {}, notification: () => {} }, isTouch: false }) }))
 vi.mock('@/hooks/usePWAInstall', () => ({ usePWAInstall: () => ({ isStandalone: false, isIOS: false }) }))
-vi.mock('@/hooks/useActiveWord', () => ({ useActiveWord: () => null }))
-vi.mock('@/hooks/useActiveSuggestions', () => ({ useActiveSuggestions: () => [runtime.suggestions, 0, () => {}, () => {}, () => { runtime.suggestions = [] }, () => {}] }))
 vi.mock('@/components/ChatInput/FloatingOverlay', () => ({ FloatingOverlay: ({ children }: { children: ReactNode }) => <>{children}</> }))
 vi.mock('@/components/ChatInput/Autocomplete', () => ({ Autocomplete: ({ suggestions, onSelect }: { suggestions: Suggestion[]; onSelect: (index: number) => void }) =>
     <>{suggestions.map((suggestion, index) => <button key={suggestion.key} type="button" onClick={() => onSelect(index)}>{suggestion.label}</button>)}</> }))
+
+const getSuggestions = async (query: string) => runtime.suggestions.filter(suggestion => suggestion.text.startsWith(query))
 vi.mock('@/components/AssistantChat/StatusBar', () => ({ StatusBar: () => null }))
 vi.mock('@/components/AssistantChat/SortableComposerAttachments', () => ({
     SortableComposerAttachments: () => null,
@@ -264,6 +264,7 @@ function ComposerHarness(props: {
                 piModels={[{ provider: 'pi', modelId: 'pi-model', name: 'Pi model' }]}
                 onModelChange={(model) => runtime.modelChanges.push(model)}
                 pendingSendIntentRef={pendingSendIntentRef}
+                autocompleteSuggestions={getSuggestions}
                 onSubmitCommand={props.onSubmitCommand}
                 attachmentsDisabled={props.attachmentsDisabled}
             />
@@ -355,14 +356,17 @@ describe('HappyComposer send-error atomic restore', () => {
     it.each(['click', 'Enter', 'Tab'])('dispatches a selected native command with %s through the normal management path', async gesture => {
         const annotations = [{ text: 'Selected', annotation: 'Keep notes' }]
         const command = vi.fn().mockResolvedValue('handled')
-        runtime.suggestions = [{ key: '/plan', label: '/plan', text: '/plan', submitOnSelect: true }]
-        const controls = renderComposer(serializeResponseAnnotations('/pl', annotations), null, false, command)
+        runtime.suggestions = [{ key: '/plan', label: '/plan', text: '/plan', invokeOnSelect: true }]
+        const controls = renderComposer(serializeResponseAnnotations('保留草稿 后续', annotations), null, false, command)
         act(() => controls.current!.addAttachment())
-        if (gesture === 'click') fireEvent.click(screen.getByRole('button', { name: '/plan' }))
+        const tokenEnd = '保留草稿 /pl'.length
+        fireEvent.change(input(), { target: { value: '保留草稿 /pl后续', selectionStart: tokenEnd, selectionEnd: tokenEnd } })
+        const plan = await screen.findByRole('button', { name: '/plan' })
+        if (gesture === 'click') fireEvent.click(plan)
         else fireEvent.keyDown(input(), { key: gesture })
-        await waitFor(() => expect(command).toHaveBeenCalledWith('/plan '))
+        await waitFor(() => expect(command).toHaveBeenCalledWith('/plan'))
         expect(command).toHaveBeenCalledOnce()
-        expect(splitResponseAnnotations(runtime.snapshot.composer.text)).toEqual({ body: '', annotations })
+        expect(splitResponseAnnotations(runtime.snapshot.composer.text)).toEqual({ body: '保留草稿 后续', annotations })
         expect(runtime.snapshot.composer.attachments).toHaveLength(1)
         expect(runtime.sentTexts).toEqual([])
     })

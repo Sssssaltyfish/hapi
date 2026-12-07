@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { type Suggestion, type SuggestionRequestContext, useActiveSuggestions } from './useActiveSuggestions'
+import { type Suggestion, type SuggestionHandler, type SuggestionRequestContext, useActiveSuggestions } from './useActiveSuggestions'
 
 function suggestion(key: string): Suggestion {
     return {
@@ -238,6 +238,30 @@ describe('useActiveSuggestions', () => {
 
         await waitFor(() => expect(result.current[0].map((item) => item.key)).toEqual(['two', 'three', 'one']))
         expect(result.current[1]).toBe(0)
+    })
+
+    it('keeps the open command picker visible through a catalog refresh', async () => {
+        const refreshed = deferred<Suggestion[]>()
+        const cachedHandler = vi.fn(async () => [suggestion('/plan')])
+        const refreshedHandler = vi.fn(() => refreshed.promise)
+        const initialProps: { query: string | null; handler: SuggestionHandler } = { query: '/', handler: cachedHandler }
+        const { result, rerender } = renderHook(
+            ({ query, handler }) =>
+                useActiveSuggestions(query, handler, { keepResultsOnHandlerChange: true }),
+            { initialProps }
+        )
+
+        await waitFor(() => expect(result.current[0].map(item => item.key)).toEqual(['/plan']))
+        rerender({ query: '/', handler: refreshedHandler })
+        expect(result.current[0].map(item => item.key)).toEqual(['/plan'])
+
+        rerender({ query: null, handler: refreshedHandler })
+        expect(result.current[0]).toEqual([])
+        rerender({ query: '/', handler: refreshedHandler })
+        expect(result.current[0]).toEqual([])
+
+        await act(async () => { refreshed.resolve([suggestion('/goal'), suggestion('/plan')]) })
+        await waitFor(() => expect(result.current[0].map(item => item.key)).toEqual(['/goal', '/plan']))
     })
 
     it('clamps when the selected key disappears and clears the selection for empty results', async () => {
