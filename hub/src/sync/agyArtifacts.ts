@@ -48,12 +48,17 @@ export function agyArtifacts(files: Files, machine: string, home: string, conver
         return result.sort((a, b) => (b.modified ?? 0) - (a.modified ?? 0) || a.name.localeCompare(b.name))
     }
 
+    async function requirePublished(name: string) {
+        if (!(await published(name)).length) throw new Error('Artifact not found')
+    }
+
     return {
         directory: cwd,
         contains(file: string) { return path.relative(cwd, path.dirname(file)) === '' },
         list: () => published(),
+        requirePublished,
         async read(name: string, maxBytes?: number) {
-            if (!(await published(name)).length) throw new Error('Artifact not found')
+            await requirePublished(name)
             return files.readWorkspaceFile(machine, { cwd, path: name, ...(maxBytes !== undefined ? { maxBytes } : {}) })
         },
     }
