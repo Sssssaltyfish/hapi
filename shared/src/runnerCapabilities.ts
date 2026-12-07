@@ -40,6 +40,7 @@ export const MACHINE_CAPABILITIES = {
     /** Read-only file/Git/search RPCs available on the long-lived runner. */
     WorkspaceFileAccess: 'workspace-file-access',
     SessionFilePreview: 'session-file-preview',
+    WorkspaceReadMedia: RPC_METHODS.WorkspaceReadMedia,
     /** Normalized local-session import transcripts via ListLocalSessions. */
     LocalSessionImport: 'local-session-import',
 } as const
@@ -58,6 +59,7 @@ export const CURRENT_MACHINE_CAPABILITIES: readonly MachineCapability[] = [
     MACHINE_CAPABILITIES.UsageQuery,
     MACHINE_CAPABILITIES.WorkspaceFileAccess,
     MACHINE_CAPABILITIES.SessionFilePreview,
+    MACHINE_CAPABILITIES.WorkspaceReadMedia,
     MACHINE_CAPABILITIES.LocalSessionImport,
 ]
 

@@ -6,7 +6,9 @@ import type {
     FileMetadataEntry,
     FileReadResponse,
     ListDirectoryResponse,
+    ReadMediaResponse,
     StatFilesResponse,
+    WorkspaceReadMediaRequest,
 } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { FileAccess } from '@hapi/protocol/fileAccess'
@@ -14,6 +16,7 @@ import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
 import { runGitCommand } from './handlers/git'
 import { run as runRipgrep, runFileSearch, type FileSearchOptions } from '@/modules/ripgrep/index'
 import { MAX_GENERATED_IMAGE_BYTES, readBoundedRegularFile } from './generatedImages'
+import { readMediaFile, validMediaRange } from './readMediaFile'
 import { getErrorMessage, rpcError } from './rpcResponses'
 
 /**
@@ -177,6 +180,23 @@ export function registerWorkspaceFileHandlers(
     pathPolicy: WorkspaceFilePathPolicy,
     fileAccess: FileAccess = 'workspace',
 ): void {
+    rpcHandlerManager.registerHandler<WorkspaceReadMediaRequest, ReadMediaResponse>(
+        RPC_METHODS.WorkspaceReadMedia,
+        async (data) => {
+            if (!validMediaRange(data.range)) return rpcError('Invalid media byte range')
+            const resolved = await resolveWorkspacePath(pathPolicy, data.cwd, data.path, {
+                fileAccess: data.sessionPreview === true ? fileAccess : 'workspace',
+            })
+            if ('error' in resolved) return rpcError(resolved.error)
+
+            try {
+                return await readMediaFile(resolved.path, data.range)
+            } catch (error) {
+                return rpcError(getErrorMessage(error, 'Failed to read media'))
+            }
+        },
+    )
+
     rpcHandlerManager.registerHandler<WorkspaceReadFileRequest, FileReadResponse>(
         RPC_METHODS.WorkspaceReadFile,
         async (data) => {

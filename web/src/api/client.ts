@@ -1139,15 +1139,15 @@ export class ApiClient {
 
     async createSessionMediaUrl(
         sessionId: string,
-        media: { path: string; mimeType: string } | { generatedImageId: string },
+        media: { path: string; mimeType: string; publishedArtifact?: true } | { generatedImageId: string },
         signal?: AbortSignal,
-    ): Promise<{ url: string; expiresAt: number }> {
-        const { ticket, expiresAt } = await this.request<{ ticket: string; expiresAt: number }>('/api/media/tickets', {
+    ): Promise<{ url: string; expiresAt: number; size?: number; modified?: number }> {
+        const { ticket, ...metadata } = await this.request<{ ticket: string; expiresAt: number; size?: number; modified?: number }>('/api/media/tickets', {
             method: 'POST',
             body: JSON.stringify({ sessionId, ...media }),
             signal,
         })
-        return { url: this.buildUrl(`/api/media/${encodeURIComponent(ticket)}`), expiresAt }
+        return { url: this.buildUrl(`/api/media/${encodeURIComponent(ticket)}`), ...metadata }
     }
 
     async readAgyCommandReport(sessionId: string, command: AgyReportCommand, signal?: AbortSignal) {

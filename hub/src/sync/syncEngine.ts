@@ -8113,6 +8113,33 @@ export class SyncEngine {
     }
 
     async readMedia(sessionId: string, request: ReadMediaRequest): Promise<ReadMediaResponse> {
+        if ('path' in request) {
+            const session = this.sessionCache.getSession(sessionId)
+            const metadata = session?.metadata
+            if (session && metadata?.machineId && metadata.path) {
+                const machine = this.resolveOnlineMachineForSession(session, session.namespace, { strictMachineId: true })
+                if (machine?.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.WorkspaceReadMedia)) {
+                    const file = request.publishedArtifact ? undefined : await this.rpcGateway.readWorkspaceMedia(machine.id, {
+                        cwd: metadata.path, path: request.path, range: request.range, sessionPreview: true,
+                    })
+                    if (file?.success) return file
+
+                    const { homeDir, platform } = machine.metadata
+                    const hostPath = platform === 'win32' ? win32 : posix
+                    const artifacts = metadata.flavor === 'agy' && metadata.agySessionId && homeDir && hostPath.isAbsolute(request.path)
+                        ? this.getAgyArtifacts(machine.id, homeDir, metadata.agySessionId)
+                        : undefined
+                    if (!artifacts?.contains(request.path)) return file ?? { success: false, error: 'Artifact not found' }
+                    const name = hostPath.basename(request.path)
+                    // Each HTTP redemption checks publication before streaming its chunks.
+                    if (!request.range) await artifacts.requirePublished(name)
+                    return await this.rpcGateway.readWorkspaceMedia(machine.id, {
+                        cwd: artifacts.directory, path: name, range: request.range,
+                    })
+                }
+            }
+            if (request.publishedArtifact) return { success: false, error: 'Artifact streaming unavailable' }
+        }
         return await this.rpcGateway.readMedia(sessionId, request)
     }
 
