@@ -49,6 +49,53 @@ function missingTarget(method: string): RpcTargetMissingError {
 }
 
 describe('SyncEngine archived workspace fallback', () => {
+    it('keeps published AGY artifact streaming scoped to the current conversation', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        const agySessionId = '5dbd92c8-616b-4518-8519-03db16883d04'
+        const session = engine.getOrCreateSession('agy-media', {
+            path: '/workspace/project', host: 'runner-host', machineId: 'machine-1', flavor: 'agy', agySessionId,
+        }, null, 'default')
+        engine.getOrCreateMachine('machine-1', {
+            host: 'runner-host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/runner',
+            capabilities: [MACHINE_CAPABILITIES.WorkspaceReadMedia],
+        }, { status: 'running' }, 'default')
+        engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+
+        const gateway = (engine as unknown as { rpcGateway: RpcGateway }).rpcGateway
+        const directory = `/home/runner/.gemini/antigravity-cli/brain/${agySessionId}`
+        const listing = spyOn(gateway, 'listWorkspaceDirectory').mockResolvedValue({ success: true, entries: [
+            { name: 'published.mp4', type: 'file' },
+            { name: 'draft.mp4', type: 'file' },
+            { name: 'draft.mp4.metadata.json', type: 'file' },
+        ] })
+        spyOn(gateway, 'readWorkspaceFile').mockResolvedValue({
+            success: true, content: Buffer.from(JSON.stringify({ userFacing: false })).toString('base64'),
+        })
+        const stream = spyOn(gateway, 'readWorkspaceMedia').mockResolvedValue({
+            success: true, size: 100_000_000, version: 'first',
+        })
+        try {
+            const source = { path: `${directory}/published.mp4`, publishedArtifact: true } as const
+            await expect(engine.readMedia(session.id, source)).resolves.toMatchObject({ success: true, size: 100_000_000 })
+            expect(listing).toHaveBeenCalledWith('machine-1', { cwd: directory, path: '.' })
+            expect(stream).toHaveBeenCalledWith('machine-1', { cwd: directory, path: 'published.mp4', range: undefined })
+
+            const range = { offset: 40_000_000, length: 10, version: 'first' }
+            await engine.readMedia(session.id, { ...source, range })
+            expect(stream).toHaveBeenLastCalledWith('machine-1', { cwd: directory, path: 'published.mp4', range })
+            expect(listing).toHaveBeenCalledTimes(1)
+
+            await expect(engine.readMedia(session.id, { ...source, path: `${directory}/draft.mp4` })).rejects.toThrow('Artifact not found')
+            await expect(engine.readMedia(session.id, { ...source, path: `${directory}/nested/published.mp4` })).resolves.toEqual({
+                success: false, error: 'Artifact not found',
+            })
+            expect(stream).toHaveBeenCalledTimes(2)
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('keeps the session-scoped RPC as the primary path', async () => {
         const { engine, sessionId, gateway } = createArchivedWorkspaceEngine()
         const sessionRead = spyOn(gateway, 'readSessionFile').mockResolvedValue({ success: true, content: 'YQ==' })

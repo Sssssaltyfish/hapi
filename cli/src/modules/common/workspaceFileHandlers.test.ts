@@ -103,6 +103,33 @@ describe('workspace file RPC handlers', () => {
         })).toMatchObject({ success: true, content: Buffer.from('EXAMPLE=true\n').toString('base64') })
     })
 
+    it('streams media beyond the file preview limit using the configured session scope', async () => {
+        const size = MAX_WORKSPACE_FILE_BYTES + 1
+        const file = join(rootDir, 'large.mp4')
+        await writeFile(file, 'header')
+        await truncate(file, size)
+        const request = { cwd: join(rootDir, 'src'), path: file }
+
+        expect(await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceReadMedia, { ...request, sessionPreview: true }))
+            .toMatchObject({ success: false })
+
+        const host = new RpcHandlerManager({ scopePrefix: 'machine-test' })
+        registerWorkspaceFileHandlers(host, new MachinePathPolicy({ workspaceRoots: [request.cwd] }), 'host')
+        expect(await callWorkspaceHandler(host, RPC_METHODS.WorkspaceReadMedia, request)).toMatchObject({ success: false })
+
+        const previewRequest = { ...request, sessionPreview: true }
+        const metadata = await callWorkspaceHandler(host, RPC_METHODS.WorkspaceReadMedia, previewRequest)
+        expect(metadata).toMatchObject({ success: true, size, version: expect.any(String) })
+        expect(metadata.content).toBeUndefined()
+
+        const range = { version: metadata.version, offset: 1, length: 3 }
+        expect(await callWorkspaceHandler(host, RPC_METHODS.WorkspaceReadMedia, { ...previewRequest, range }))
+            .toMatchObject({ success: true, content: Buffer.from('ead').toString('base64') })
+        await truncate(file, size + 1)
+        expect(await callWorkspaceHandler(host, RPC_METHODS.WorkspaceReadMedia, { ...previewRequest, range }))
+            .toMatchObject({ success: false, error: 'Media file changed' })
+    })
+
     it('classifies archived-session workspace files and directories for path search', async () => {
         const stats = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceStatFiles, {
             cwd: rootDir,

@@ -11,7 +11,7 @@ type PlayerProps = {
 type PlaybackPosition = { time: number; play: boolean }
 
 function MediaControls(props: PlayerProps & {
-    mediaRef: (element: HTMLMediaElement | null) => void
+    mediaRef?: (element: HTMLMediaElement | null) => void
     start?: PlaybackPosition | null
 }) {
     const initial = useRef(props.start)
@@ -49,7 +49,7 @@ function MediaControls(props: PlayerProps & {
         'aria-label': props.label,
         ref: (element: HTMLMediaElement | null) => {
             media.current = element
-            props.mediaRef(element)
+            props.mediaRef?.(element)
         },
         onError: handleError,
         onLoadedMetadata: handleLoadedMetadata,
@@ -66,7 +66,7 @@ function stopEvent(event: SyntheticEvent) {
     event.stopPropagation()
 }
 
-export function InlineMediaPlayer(props: PlayerProps) {
+function AudioPreview(props: PlayerProps) {
     const { t } = useTranslation()
     const inline = useRef<HTMLMediaElement | null>(null)
     const expanded = useRef<HTMLMediaElement | null>(null)
@@ -88,7 +88,7 @@ export function InlineMediaPlayer(props: PlayerProps) {
         setOpen(next)
     }
 
-    return <span className={cn('flex w-fit min-w-0 max-w-full items-center gap-1', props.className)} data-hapi-share-exclude="true">
+    return <>
         <MediaControls {...props} className="min-w-0" mediaRef={element => { inline.current = element }} />
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogTrigger asChild>
@@ -101,7 +101,7 @@ export function InlineMediaPlayer(props: PlayerProps) {
             <DialogContent
                 aria-modal="true"
                 aria-describedby={undefined}
-                className={cn('max-h-[calc(100dvh-24px)] overflow-auto overscroll-contain', props.video && 'max-w-4xl')}
+                className="max-h-[calc(100dvh-24px)] overflow-auto overscroll-contain"
                 overlayProps={{ onPointerDown: stopEvent, onClick: stopEvent }}
                 onPointerDownOutside={event => event.preventDefault()}
                 onPointerDown={stopEvent}
@@ -114,9 +114,15 @@ export function InlineMediaPlayer(props: PlayerProps) {
                 <DialogHeader><DialogTitle>{props.label}</DialogTitle></DialogHeader>
                 <div className="mt-3">
                     <MediaControls {...props} start={start} mediaRef={element => { expanded.current = element }}
-                        className={props.video ? 'mx-auto max-h-[min(70dvh,48rem)]' : 'w-full'} />
+                        className="w-full" />
                 </div>
             </DialogContent>
         </Dialog>
+    </>
+}
+
+export function InlineMediaPlayer(props: PlayerProps) {
+    return <span className={cn('flex w-fit min-w-0 max-w-full items-center gap-1', props.className)} data-hapi-share-exclude="true">
+        {props.video ? <MediaControls {...props} className="min-w-0" /> : <AudioPreview {...props} />}
     </span>
 }

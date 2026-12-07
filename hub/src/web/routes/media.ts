@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto'
+import { toUSVString } from 'node:util'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import { MEDIA_CHUNK_BYTES, type MediaSource } from '@hapi/protocol/apiTypes'
@@ -14,7 +15,10 @@ import { requireSession, requireSyncEngine } from './guards'
 
 const mediaMimeType = z.string().regex(/^(?:audio|video|image)\/[a-z0-9][a-z0-9.+_-]{0,63}$/)
 const ticketRequest = z.union([
-    z.object({ sessionId: z.string().min(1).max(512), path: z.string().min(1).max(4096), mimeType: mediaMimeType }).strict(),
+    z.object({
+        sessionId: z.string().min(1).max(512), path: z.string().min(1).max(4096), mimeType: mediaMimeType,
+        publishedArtifact: z.literal(true).optional(),
+    }).strict(),
     z.object({ sessionId: z.string().min(1).max(512), generatedImageId: z.string().min(1).max(512) }).strict()
 ])
 
@@ -23,6 +27,7 @@ type MediaTarget = {
     namespace: string
     sessionId: string
     mimeType: string
+    modified?: number
 } & (
     | { kind: 'runner'; source: MediaSource; version: string; size: number }
     | { kind: 'native'; binding: NativeBinding; requested: string; path: string; version: string }
@@ -138,7 +143,7 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
         }
         const expiresAt = now + config.ticketTtlSeconds * 1000
         tickets.set(key, { ...ticket, expiresAt, nativeCacheKey, etag: `"${digest('etag', representation)}"` })
-        return { ticket: key, expiresAt }
+        return { ticket: key, expiresAt, size: ticket.kind === 'runner' ? ticket.size : undefined, modified: ticket.modified }
     }
 
     authenticatedRoutes.post('/media/tickets', async (c) => {
@@ -156,12 +161,13 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
             const binding = identity && endpoint ? { endpoint, threadId: identity.threadId }
                 : access?.ok ? registry.alias(access.session, namespace) : undefined
             if (binding) {
-                if (!('path' in input)) return c.json({ error: 'Generated media not found' }, 404)
+                if (!('path' in input) || input.publishedArtifact) return c.json({ error: 'Media file not found' }, 404)
                 const { path, metadata } = await nativeFilePath(binding.endpoint.service, binding.endpoint.config, binding.threadId, input.path)
                 if (metadata.isFile !== true) return c.json({ error: 'Path is not a regular file' }, 400)
                 return c.json(issue({
                     kind: 'native', namespace, sessionId: input.sessionId, mimeType: input.mimeType,
-                    binding, requested: input.path, path, version: nativeVersion(metadata)
+                    binding, requested: input.path, path, version: nativeVersion(metadata),
+                    modified: Number(metadata.modifiedAtMs)
                 }))
             }
             if (identity || (access?.ok && access.session.metadata?.nativeCodex)) {
@@ -171,7 +177,9 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
             if (connected instanceof Response) return connected
             const session = requireSession(c, connected, input.sessionId)
             if (session instanceof Response) return session
-            const source: MediaSource = 'path' in input ? { path: input.path } : { generatedImageId: input.generatedImageId }
+            const source: MediaSource = 'path' in input
+                ? { path: input.path, ...(input.publishedArtifact && { publishedArtifact: true }) }
+                : { generatedImageId: input.generatedImageId }
             const media = await connected.readMedia(session.sessionId, source)
             if (!media.success || !Number.isSafeInteger(media.size) || media.size < 0 || typeof media.version !== 'string') {
                 return c.json({ error: 'Media file unavailable' }, 404)
@@ -180,7 +188,7 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
             if (!mimeType.success) return c.json({ error: 'Unsupported media type' }, 415)
             return c.json(issue({
                 kind: 'runner', namespace, sessionId: session.sessionId, mimeType: mimeType.data,
-                source, size: media.size, version: media.version
+                source, size: media.size, version: media.version, modified: media.modified
             }))
         } catch (error) {
             if (error instanceof Error && /outside the native thread workspace|Symbolic links/.test(error.message)) {
@@ -271,10 +279,14 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
             return expired()
         }
 
+        const path = ticket.kind === 'native' ? ticket.requested : ('path' in ticket.source ? ticket.source.path : '')
+        const fileName = path.split(/[/\\]/).pop() || 'generated-media'
+        const attachmentName = encodeURIComponent(toUSVString(fileName)).replace(/['()*]/g, character =>
+            '%' + character.charCodeAt(0).toString(16).toUpperCase())
         const headers = {
             'Accept-Ranges': 'bytes',
             'Content-Type': ticket.mimeType,
-            'Content-Disposition': 'inline',
+            'Content-Disposition': c.req.query('download') === '1' ? `attachment; filename*=UTF-8''${attachmentName}` : 'inline',
             'X-Content-Type-Options': 'nosniff',
             'Content-Security-Policy': "sandbox; default-src 'none'",
             ETag: ticket.etag,

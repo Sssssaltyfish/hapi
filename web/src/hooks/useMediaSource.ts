@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useReducer, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useState } from 'react'
 import type { ApiClient } from '@/api/client'
 import { parseCodexNativeSessionId, type NativeSessionIdentity } from '@/codex-native/session-key'
 
-type MediaAddress = { url: string; expiresAt?: number }
+type MediaAddress = { url: string; expiresAt?: number; size?: number; modified?: number }
 type LoadMedia = (signal: AbortSignal) => Promise<Blob | MediaAddress>
 type MediaResult = { address: MediaAddress; error?: undefined } | { address?: undefined; error: string }
-type MediaSource = { path: string; mimeType: string } | { generatedImageId: string }
+type MediaSource = { path: string; mimeType: string; publishedArtifact?: true } | { generatedImageId: string }
 
 const MAX_MEDIA_ADDRESSES = 256
 const recentMediaAddresses = new Map<string, MediaAddress>()
@@ -70,6 +70,8 @@ export function useMediaSource(load: LoadMedia | null, cacheKey?: string) {
     const address = result ? result.address : load ? cached : undefined
     return {
         url: address?.url,
+        size: address?.size,
+        modified: address?.modified,
         error: result?.error,
         retry: renew,
         isFetching: !!load && current?.revision !== revision,
@@ -83,4 +85,21 @@ export function useMediaSource(load: LoadMedia | null, cacheKey?: string) {
             return true
         },
     }
+}
+
+export function useSessionMediaSource(
+    api: ApiClient | null | undefined,
+    sessionId: string,
+    path: string,
+    mimeType: string | null,
+    native?: NativeSessionIdentity | null,
+    publishedArtifact = false,
+) {
+    const source = useMemo(() => path && mimeType
+        ? { path, mimeType, ...(publishedArtifact && { publishedArtifact: true as const }) }
+        : null, [path, mimeType, publishedArtifact])
+    const load = useCallback((signal: AbortSignal) => api!.createSessionMediaUrl(sessionId, source!, signal),
+        [api, sessionId, source])
+    const cacheKey = api && source ? mediaSourceCacheKey(api, sessionId, source, native) : undefined
+    return useMediaSource(api && source ? load : null, cacheKey)
 }

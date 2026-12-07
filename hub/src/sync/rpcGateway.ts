@@ -68,6 +68,7 @@ import type {
     UploadChunkResponse,
     UploadFileResponse,
     WorkspaceReadFileRequest,
+    WorkspaceReadMediaRequest,
     WorkspaceListDirectoryRequest,
     WorkspaceStatFilesRequest,
     WorkspaceGitStatusRequest,
@@ -602,6 +603,10 @@ export class RpcGateway {
 
     async readWorkspaceFile(machineId: string, request: WorkspaceReadFileRequest): Promise<RpcReadFileResponse> {
         return await this.machineRpc(machineId, RPC_METHODS.WorkspaceReadFile, request) as RpcReadFileResponse
+    }
+
+    async readWorkspaceMedia(machineId: string, request: WorkspaceReadMediaRequest): Promise<ReadMediaResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceReadMedia, request) as ReadMediaResponse
     }
 
     async listWorkspaceDirectory(machineId: string, request: WorkspaceListDirectoryRequest): Promise<RpcListDirectoryResponse> {

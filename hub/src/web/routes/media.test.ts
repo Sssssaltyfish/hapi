@@ -11,6 +11,7 @@ import { createMediaRoutes } from './media'
 function setup(registry = new NativeRegistry([]), config: Partial<MediaConfig> = {}) {
     const audio = Buffer.alloc(2 * MEDIA_CHUNK_BYTES + 10, '0123456789')
     const ranges: NonNullable<ReadMediaRequest['range']>[] = []
+    const requests: ReadMediaRequest[] = []
     const session = { id: 'session-1', namespace: 'owner' } as Session
     let available = true
     let version = 'file-v1'
@@ -21,6 +22,7 @@ function setup(registry = new NativeRegistry([]), config: Partial<MediaConfig> =
                 : { ok: false, reason: 'access-denied' }
         },
         async readMedia(_id, data) {
+            requests.push(data)
             const range = data.range
             if (range) ranges.push(range)
             return {
@@ -51,7 +53,7 @@ function setup(registry = new NativeRegistry([]), config: Partial<MediaConfig> =
         expect(data.expiresAt).toBeGreaterThan(Date.now())
         return `/api/media/${data.ticket}`
     }
-    return { app, audio, issue, ranges, url, revoke: () => { available = false }, replace: () => { version = 'file-v2' } }
+    return { app, audio, issue, ranges, requests, url, revoke: () => { available = false }, replace: () => { version = 'file-v2' } }
 }
 
 it('requires a session-authorized ticket and checks session access again on redemption', async () => {
@@ -130,6 +132,21 @@ it('stops asking the runner for blocks when the response is canceled', async () 
     expect(Buffer.from(first.value!).equals(audio.subarray(5, 5 + MEDIA_CHUNK_BYTES))).toBe(true)
     await reader.cancel()
     expect(ranges).toEqual([{ offset: 5, length: MEDIA_CHUNK_BYTES, version: 'file-v1' }])
+})
+
+it('retains published artifact authorization and supports browser downloads with the original name', async () => {
+    const { app, url, requests } = setup()
+    const path = '/home/runner/.gemini/antigravity-cli/brain/id/测试 (1).mp4'
+    const media = await url({ sessionId: 'session-1', path, mimeType: 'video/mp4', publishedArtifact: true })
+    const response = await app.request(`${media}?download=1`, { headers: { Range: 'bytes=5-7' } })
+    expect(response.status).toBe(206)
+    expect(response.headers.get('content-disposition')).toBe("attachment; filename*=UTF-8''%E6%B5%8B%E8%AF%95%20%281%29.mp4")
+    expect(await response.text()).toBe('567')
+    expect(requests).toEqual([
+        { path, publishedArtifact: true },
+        { path, publishedArtifact: true },
+        { path, publishedArtifact: true, range: { offset: 5, length: 3, version: 'file-v1' } },
+    ])
 })
 
 it('imports one native file for concurrent range requests', async () => {
