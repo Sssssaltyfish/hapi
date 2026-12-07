@@ -15,7 +15,7 @@ import {
     useRouter,
     useSearch,
 } from '@tanstack/react-router'
-import { getScrollRestorationKey } from '@/lib/scrollRestorationKey'
+import { getScrollRestorationKey, shouldRestoreRouterScroll } from '@/lib/scrollRestorationKey'
 import {
     getSessionListSelectionNavigation,
     isSessionSidebarHidden,
@@ -1572,7 +1572,7 @@ export function createAppRouter(history?: RouterHistory, basepath = normalizeRou
         routeTree,
         history,
         basepath,
-        scrollRestoration: true,
+        scrollRestoration: shouldRestoreRouterScroll,
         getScrollRestorationKey,
     })
 }

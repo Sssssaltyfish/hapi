@@ -1,30 +1,28 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useNavigate, useParams, useSearch } from '@tanstack/react-router'
+import { useLocation, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import type { GitCommandResponse } from '@/types/api'
 import { FileIcon } from '@/components/FileIcon'
 import { CopyIcon, CheckIcon, WrapIcon } from '@/components/icons'
 import { useAppContext } from '@/lib/app-context'
 import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
+import { useFileViewState } from '@/hooks/useFileViewState'
 import { formatDiffError, formatReadFileError } from '@/lib/files-i18n'
 import { queryKeys } from '@/lib/query-keys'
 import { langAlias, useShikiHighlighter } from '@/lib/shiki'
 import { useTranslation } from '@/lib/use-translation'
 import { decodeBase64 } from '@/lib/utils'
-import { ImagePreview } from '@/components/ImagePreview'
+import { MediaPreview } from '@/components/assistant-ui/markdown-inline-media'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { HtmlFilePreview } from '@/components/HtmlFilePreview'
 import { isHtmlFile } from '@/lib/file-html-preview'
 import { ExpandableErrorMessage } from '@/components/ExpandableErrorMessage'
 import { formatFileMetadata } from '@/lib/file-metadata'
-import {
-    getInitialMarkdownPreviewMode,
-    isMarkdownFile,
-    persistMarkdownPreviewMode,
-    resolveImageMimeType,
-    type MarkdownPreviewMode,
-} from '@/lib/file-markdown-preview'
+import { isMarkdownFile } from '@/lib/file-markdown-preview'
+import { isWorkspaceFile } from '@/lib/file-path'
+import { getInlineMediaMimeType } from '@/lib/generatedInlineMedia'
+import { useSessionMediaSource } from '@/hooks/useMediaSource'
 import { downloadBase64File } from '@/lib/file-download'
 import { useCodeWrap } from '@/hooks/useCodeWrap'
 import { parseCodexNativeSessionId } from '@/codex-native/session-key'
@@ -39,11 +37,7 @@ import { updateComposerDraftTextSnapshot } from '@/lib/composer-draft-transfer'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 
 const MAX_COPYABLE_FILE_BYTES = 1_000_000
-const FILE_SCROLL_KEY_PREFIX = 'hapi-file-scroll-'
-
-function getFileScrollStorageKey(sessionId: string, filePath: string, staged: boolean | undefined): string {
-    return `${FILE_SCROLL_KEY_PREFIX}${sessionId}:${encodeURIComponent(filePath)}:${staged === true ? 'staged' : 'unstaged'}`
-}
+const MAX_FALLBACK_MEDIA_BYTES = 10 * 1024 * 1024
 
 function decodePath(value: string): string {
     if (!value) return ''
@@ -232,6 +226,11 @@ function extractCommandError(result: GitCommandResponse | undefined): string | n
 }
 
 export default function FilePage() {
+    const entryKey = useLocation({ select: location => location.state.__TSR_key ?? location.href })
+    return <FileView key={entryKey} entryKey={entryKey} />
+}
+
+function FileView({ entryKey }: { entryKey: string }) {
     const { api } = useAppContext()
     const { t, locale } = useTranslation()
     const { copied: pathCopied, copy: copyPath } = useCopyToClipboard()
@@ -264,10 +263,18 @@ export default function FilePage() {
 
     const filePath = useMemo(() => decodePath(encodedPath), [encodedPath])
     const fileName = filePath.split(/[\\/]/).pop() || filePath || t('file.page.fallbackName')
-    const imageMimeType = useMemo(() => resolveImageMimeType(filePath), [filePath])
+    const mediaMimeType = getInlineMediaMimeType(filePath)
     const markdownFile = useMemo(() => isMarkdownFile(filePath), [filePath])
     const htmlFile = useMemo(() => isHtmlFile(filePath), [filePath])
     const previewableFile = markdownFile || htmlFile
+    const canReadFile = Boolean(api && sessionId && filePath && !resolvingSession && !sessionRoutingError)
+    // Only a row opened from Git Changes selects an index or working-tree diff.
+    const canRequestDiff = staged !== undefined && canReadFile && !targetLine && !search.artifact && !nativeIdentity
+        && isWorkspaceFile(filePath, session?.metadata?.path)
+    const streamMedia = canReadFile && mediaMimeType !== null
+    const media = useSessionMediaSource(streamMedia ? api : null, sessionId, filePath, mediaMimeType, nativeIdentity, search.artifact)
+    const mediaPending = streamMedia && !media.url && media.error === undefined
+    const shouldReadFile = !mediaMimeType || media.error !== undefined
 
     const diffQuery = useQuery({
         queryKey: queryKeys.gitFileDiff(sessionId, filePath, staged),
@@ -277,7 +284,7 @@ export default function FilePage() {
             }
             return await api.getGitDiffFile(sessionId, filePath, staged)
         },
-        enabled: Boolean(api && sessionId && filePath && !targetLine && !search.artifact && !nativeIdentity && !resolvingSession && !sessionRoutingError)
+        enabled: canRequestDiff,
     })
 
     const fileQuery = useQuery({
@@ -287,34 +294,43 @@ export default function FilePage() {
                 throw new Error('Missing session or path')
             }
             if (search.artifact) return api.readAgyArtifact(sessionId, fileName)
+            if (mediaMimeType && !nativeIdentity) return api.readSessionFile(sessionId, filePath, MAX_FALLBACK_MEDIA_BYTES)
             return readSessionFile(api, sessionId, filePath, nativeIdentity)
         },
-        enabled: Boolean(api && sessionId && filePath && !resolvingSession && !sessionRoutingError)
+        enabled: canReadFile && shouldReadFile,
     })
 
-    const diffContent = diffQuery.data?.success ? (diffQuery.data.stdout ?? '') : ''
-    const diffError = extractCommandError(diffQuery.data)
-    const diffSuccess = diffQuery.data?.success === true
-    const diffFailed = diffQuery.data?.success === false
+    const diffContent = canRequestDiff && diffQuery.data?.success ? (diffQuery.data.stdout ?? '') : ''
+    const diffError = canRequestDiff ? extractCommandError(diffQuery.data) : null
 
-    const fileContentResult = fileQuery.data
-    const decodedContentResult = fileContentResult?.success && fileContentResult.content
+    const fileContentResult = shouldReadFile ? fileQuery.data : undefined
+    const decodedContentResult = !mediaMimeType && fileContentResult?.success && fileContentResult.content
         ? decodeBase64(fileContentResult.content, true)
         : { text: '', ok: true }
     const decodedContent = decodedContentResult.text
     const binaryFile = fileContentResult?.success
         ? !decodedContentResult.ok || isBinaryContent(decodedContent)
         : false
-    const imagePreviewUrl = fileContentResult?.success && fileContentResult.content && imageMimeType
-        ? `data:${imageMimeType};base64,${fileContentResult.content}`
-        : null
+    const mediaPreviewUrl = media.url ?? (fileContentResult?.success && fileContentResult.content && mediaMimeType
+        ? `data:${mediaMimeType};base64,${fileContentResult.content}`
+        : undefined)
 
-    const language = useMemo(() => imageMimeType ? undefined : resolveLanguage(filePath), [filePath, imageMimeType])
-    const [markdownMode, setMarkdownMode] = useState<MarkdownPreviewMode>(() => targetLine ? 'source' : getInitialMarkdownPreviewMode())
-    useEffect(() => { if (targetLine) setMarkdownMode('source') }, [filePath, targetLine])
+    const language = useMemo(() => mediaMimeType ? undefined : resolveLanguage(filePath), [filePath, mediaMimeType])
+    const loading = resolvingSession || diffQuery.isLoading || fileQuery.isLoading || mediaPending
+    const fileError = sessionRoutingError ?? (shouldReadFile ? fileQuery.error?.message : media.error) ?? (fileContentResult && !fileContentResult.success
+        ? (fileContentResult.error ?? 'Failed to read file')
+        : null)
+    const missingPath = !filePath
+    const { displayMode, markdownMode, fileScrollRef, setDisplayMode, setMarkdownPreviewMode } = useFileViewState({
+        entryKey,
+        targetLine,
+        diffAvailable: Boolean(diffContent),
+        preferFile: Boolean(mediaMimeType),
+        contentReady: Boolean(api && !missingPath && !loading && (!fileError || diffContent)),
+    })
     const showMarkdownSource = !previewableFile || markdownMode === 'source'
     const highlighted = useShikiHighlighter(
-        imageMimeType || (previewableFile && !showMarkdownSource) ? '' : decodedContent,
+        mediaMimeType || (previewableFile && !showMarkdownSource) ? '' : decodedContent,
         language
     )
     const contentSizeBytes = useMemo(
@@ -328,6 +344,7 @@ export default function FilePage() {
 
     const canDownload = fileContentResult?.success === true && Boolean(fileContentResult.content)
 
+    const mediaDownloadRef = useRef<HTMLAnchorElement>(null)
     const downloadedFileRef = useRef<string | null>(null)
     const downloadViewRef = useRef(`${sessionId}:${filePath}`)
     useEffect(() => {
@@ -339,83 +356,16 @@ export default function FilePage() {
     }, [sessionId, filePath])
     const downloadUnsupportedFile = useCallback(() => {
         const key = `${sessionId}:${filePath}`
-        if (downloadedFileRef.current === key || !nativeIdentity || !canDownload) return
+        if (downloadedFileRef.current === key || !nativeIdentity || (!mediaDownloadRef.current && !canDownload)) return
         downloadedFileRef.current = key
-        downloadBase64File(fileName, fileContentResult!.content!, imageMimeType)
-    }, [sessionId, filePath, Boolean(nativeIdentity), imageMimeType, canDownload, fileName, fileContentResult])
+        if (mediaDownloadRef.current) mediaDownloadRef.current.click()
+        else downloadBase64File(fileName, fileContentResult!.content!, mediaMimeType)
+    }, [sessionId, filePath, Boolean(nativeIdentity), canDownload, fileName, fileContentResult, mediaMimeType])
     useEffect(() => {
-        if (binaryFile && !imageMimeType) downloadUnsupportedFile()
-    }, [binaryFile, imageMimeType, downloadUnsupportedFile])
+        if (binaryFile) downloadUnsupportedFile()
+    }, [binaryFile, downloadUnsupportedFile])
 
-    const [displayMode, setDisplayMode] = useState<'diff' | 'file'>(targetLine || nativeIdentity || search.artifact ? 'file' : 'diff')
     const { codeWrap, setCodeWrap } = useCodeWrap()
-    const fileScrollRef = useRef<HTMLDivElement>(null)
-    const restoredScrollKeyRef = useRef<string | null>(null)
-    const jumpedLocationRef = useRef<string | null>(null)
-    const fileScrollKey = useMemo(
-        () => getFileScrollStorageKey(sessionId, filePath, staged),
-        [filePath, sessionId, staged]
-    )
-
-    useEffect(() => {
-        if (!targetLine || fileQuery.isLoading || !decodedContent) return
-        const locationKey = `${fileScrollKey}:${targetLine}`
-        if (jumpedLocationRef.current === locationKey) return
-        const element = fileScrollRef.current
-        if (!element) return
-        const frame = requestAnimationFrame(() => {
-            const source = element.querySelector('pre')
-            if (!source) return
-            const lines = source.querySelectorAll('.line')
-            const line = lines[Math.min(targetLine - 1, lines.length - 1)]
-            if (line) line.scrollIntoView({ block: 'center' })
-            else {
-                const lineHeight = Number.parseFloat(getComputedStyle(source).lineHeight) || 18
-                element.scrollTop = Math.max(0, source.offsetTop - element.offsetTop + (targetLine - 1) * lineHeight - element.clientHeight / 2)
-            }
-            jumpedLocationRef.current = locationKey
-        })
-        return () => cancelAnimationFrame(frame)
-    }, [decodedContent, fileQuery.isLoading, fileScrollKey, highlighted, targetLine])
-
-    const restoreFileScroll = useCallback((element: HTMLDivElement | null = fileScrollRef.current) => {
-        if (!element) return
-        try {
-            const saved = sessionStorage.getItem(fileScrollKey)
-            if (saved !== null) element.scrollTop = Number(saved)
-        } catch {
-            // Ignore unavailable storage.
-        }
-    }, [fileScrollKey])
-
-    useLayoutEffect(() => {
-        restoreFileScroll()
-        const frame = typeof requestAnimationFrame === 'function'
-            ? requestAnimationFrame(() => restoreFileScroll())
-            : undefined
-        return () => {
-            if (frame !== undefined && typeof cancelAnimationFrame === 'function') {
-                cancelAnimationFrame(frame)
-            }
-            const element = fileScrollRef.current
-            if (!element) return
-            try {
-                sessionStorage.setItem(fileScrollKey, String(element.scrollTop))
-            } catch {
-                // Ignore unavailable storage.
-            }
-        }
-    }, [fileScrollKey, restoreFileScroll])
-
-    // Query results can arrive after the route first renders. Re-apply the
-    // saved position once content has been mounted, but do not overwrite
-    // user scrolling when a query refreshes the same file.
-    useEffect(() => {
-        if (diffQuery.isLoading || fileQuery.isLoading) return
-        if (restoredScrollKeyRef.current === fileScrollKey) return
-        restoreFileScroll()
-        restoredScrollKeyRef.current = fileScrollKey
-    }, [diffQuery.isLoading, fileQuery.isLoading, fileScrollKey, restoreFileScroll])
     useLayoutEffect(() => {
         const element = fileScrollRef.current
         if (!element) return
@@ -445,33 +395,11 @@ export default function FilePage() {
         }
     }, [])
 
-    const setMarkdownPreviewMode = (mode: MarkdownPreviewMode) => {
-        setMarkdownMode(mode)
-        persistMarkdownPreviewMode(mode)
-    }
-
-    useEffect(() => {
-        if (targetLine || imageMimeType || nativeIdentity || search.artifact) {
-            setDisplayMode('file')
-            return
-        }
-        if (diffSuccess && !diffContent) {
-            setDisplayMode('file')
-            return
-        }
-        if (diffFailed) {
-            setDisplayMode('file')
-        }
-    }, [diffSuccess, diffFailed, diffContent, imageMimeType, Boolean(nativeIdentity), search.artifact, targetLine])
-
-    const loading = resolvingSession || diffQuery.isLoading || fileQuery.isLoading
-    const fileError = sessionRoutingError ?? fileQuery.error?.message ?? (fileContentResult && !fileContentResult.success
-        ? (fileContentResult.error ?? 'Failed to read file')
-        : null)
-    const missingPath = !filePath
     const diffErrorMessage = diffError ? formatDiffError(diffError, t) : null
     const fileErrorMessage = fileError ? formatReadFileError(fileError, t) : null
-    const fileMetadata = formatFileMetadata(fileContentResult?.size, fileContentResult?.modified, locale)
+    const fileSize = media.size ?? fileContentResult?.size
+    const fileMetadata = formatFileMetadata(fileSize, media.modified ?? fileContentResult?.modified, locale)
+    const downloadClassName = 'shrink-0 rounded p-1 text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] transition-colors'
 
     return (
         <div className="flex h-full min-h-0 flex-col">
@@ -504,11 +432,21 @@ export default function FilePage() {
                     >
                         {pathCopied ? <CheckIcon className="h-3.5 w-3.5" /> : <CopyIcon className="h-3.5 w-3.5" />}
                     </button>
-                    {canDownload ? (
+                    {media.url ? (
+                        <a
+                            ref={mediaDownloadRef}
+                            href={`${media.url}?download=1`}
+                            className={downloadClassName}
+                            title={t('file.page.download')}
+                            aria-label={t('file.page.download')}
+                        >
+                            <DownloadIcon className="h-3.5 w-3.5" />
+                        </a>
+                    ) : canDownload ? (
                         <button
                             type="button"
-                            onClick={() => downloadBase64File(fileName, fileContentResult!.content!, imageMimeType)}
-                            className="shrink-0 rounded p-1 text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] transition-colors"
+                            onClick={() => downloadBase64File(fileName, fileContentResult!.content!, mediaMimeType)}
+                            className={downloadClassName}
                             title={t('file.page.download')}
                             aria-label={t('file.page.download')}
                         >
@@ -577,6 +515,8 @@ export default function FilePage() {
                         <div className="text-sm text-[var(--app-hint)]">{t('file.page.missingPath')}</div>
                     ) : loading ? (
                         <FileContentSkeleton label={t('loading.file')} />
+                    ) : displayMode === 'diff' && diffContent ? (
+                        <DiffDisplay diffContent={diffContent} />
                     ) : fileErrorMessage ? (
                         <ExpandableErrorMessage
                             message={fileErrorMessage}
@@ -584,17 +524,21 @@ export default function FilePage() {
                             collapseLabel={t('file.page.collapseError')}
                             className="text-sm text-[var(--app-hint)]"
                         />
-                    ) : displayMode === 'diff' && diffContent ? (
-                        <DiffDisplay diffContent={diffContent} />
                     ) : displayMode === 'diff' && diffError ? null
                     : displayMode === 'file' ? (
-                        imagePreviewUrl ? (
-                            <ImagePreview
-                                src={imagePreviewUrl}
+                        mediaPreviewUrl && mediaMimeType ? (
+                            <MediaPreview
+                                src={mediaPreviewUrl}
+                                mimeType={mediaMimeType}
                                 fileName={fileName}
-                                label={t('file.page.imagePreviewAlt', { name: fileName })}
-                                fileSize={fileContentResult?.size}
-                                onThumbnailError={downloadUnsupportedFile}
+                                label={mediaMimeType.startsWith('image/') ? t('file.page.imagePreviewAlt', { name: fileName }) : fileName}
+                                fileSize={fileSize}
+                                onError={() => {
+                                    const retrying = media.onPlaybackError()
+                                    if (!retrying && mediaMimeType.startsWith('image/')) downloadUnsupportedFile()
+                                    return retrying
+                                }}
+                                sourceRevision={media.sourceRevision}
                             />
                         ) : binaryFile ? (
                             <div className="text-sm text-[var(--app-hint)]">

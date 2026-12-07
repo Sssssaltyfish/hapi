@@ -6,12 +6,14 @@ import { encodeBase64 } from '@/lib/utils'
 import FilePage from './file'
 
 const readSessionFileMock = vi.hoisted(() => vi.fn())
+let nextEntry = 0
 const files: Record<string, string> = {
     'designs/index.html': '<!doctype html><html><head><link rel="stylesheet" href="tokens.css"></head><body><h1>Hi</h1></body></html>',
     'designs/tokens.css': 'h1 { color: red }'
 }
 
 vi.mock('@tanstack/react-router', () => ({
+    useLocation: () => `html-entry-${nextEntry}`,
     useNavigate: () => vi.fn(),
     useParams: () => ({ sessionId: 'session-1' }),
     useSearch: () => ({ path: encodeBase64('designs/index.html'), staged: undefined })
@@ -52,6 +54,7 @@ function renderPage() {
 
 describe('FilePage HTML preview', () => {
     beforeEach(() => {
+        nextEntry++
         readSessionFileMock.mockReset()
         readSessionFileMock.mockImplementation(async (_sessionId: string, path: string) => (
             path in files

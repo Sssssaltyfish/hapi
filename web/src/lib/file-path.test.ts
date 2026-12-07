@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { resolveAbsoluteFilePath } from './file-path'
+import { isWorkspaceFile, resolveAbsoluteFilePath } from './file-path'
 
 describe('resolveAbsoluteFilePath', () => {
     it('joins a relative path onto a POSIX workspace root', () => {
@@ -48,5 +48,22 @@ describe('resolveAbsoluteFilePath', () => {
 
     it('returns the workspace when the relative path is empty', () => {
         expect(resolveAbsoluteFilePath('/home/me/project', '')).toBe('/home/me/project')
+    })
+})
+
+describe('isWorkspaceFile', () => {
+    it.each([
+        ['docs/README.md', '/work/hapi', true],
+        ['/work/hapi/docs/README.md', '/work/hapi', true],
+        ['/home/igna/.gemini/antigravity-cli/brain/id/wave_b_plan.md', '/work/hapi', false],
+        ['/work/hapi-preview/README.md', '/work/hapi', false],
+        ['docs/../../exports/movie.mp4', '/work/hapi', false],
+        ['c:/Work/Hapi/docs/README.md', 'C:\\work\\hapi', true],
+        ['/work/hapi/docs/README.md', 'C:\\work\\hapi', true],
+        ['\\exports\\movie.mp4', 'C:\\work\\hapi', false],
+        ['D:\\exports\\movie.mp4', 'C:\\work\\hapi', false],
+        ['//SERVER/share/project/file.md', '\\\\server\\share\\project', true],
+    ])('checks %s against %s', (path, workspace, expected) => {
+        expect(isWorkspaceFile(path, workspace)).toBe(expected)
     })
 })

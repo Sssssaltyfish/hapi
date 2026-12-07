@@ -50,6 +50,7 @@ describe('chat file anchors', () => {
         fireEvent.click(link)
         expect(mocks.navigate).toHaveBeenCalledWith({
             to: '/sessions/$sessionId/file', params: { sessionId: 'session-1' },
+            state: { sessionFileParent: 'session-1' },
             search: { path: encodeBase64(filePath), origin: 'chat', line: 12 }, resetScroll: false,
         })
     })
@@ -68,6 +69,7 @@ describe('chat file anchors', () => {
         expect(mocks.navigate).toHaveBeenCalledWith({
             to: '/sessions/$sessionId/file',
             params: { sessionId: 'session-1' },
+            state: { sessionFileParent: 'session-1' },
             search: {
                 path: encodeBase64(filePath),
                 origin: 'chat',

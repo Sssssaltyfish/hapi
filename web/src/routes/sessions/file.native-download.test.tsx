@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@tanstack/react-router', () => ({
+    useLocation: () => mocks.path,
     useNavigate: () => vi.fn(),
     useRouter: () => undefined,
     useParams: () => ({ sessionId: 'native-alias' }),
@@ -21,7 +22,13 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('@/hooks/queries/useSession', () => ({
     useSession: () => ({ session: { metadata: { nativeCodex: { endpointId: 'host', threadId: 'thread' } } } }),
 }))
-vi.mock('@/lib/app-context', () => ({ useAppContext: () => ({ api: { readCodexNativeFile: mocks.readFile } }) }))
+vi.mock('@/lib/app-context', () => {
+    const api = {
+        readCodexNativeFile: mocks.readFile,
+        createSessionMediaUrl: vi.fn(async () => { throw new Error('Media ticket unavailable') }),
+    }
+    return { useAppContext: () => ({ api }) }
+})
 vi.mock('@/hooks/useAppGoBack', () => ({ useAppGoBack: () => vi.fn() }))
 vi.mock('@/lib/file-download', () => ({ downloadBase64File: mocks.download }))
 vi.mock('@/lib/shiki', () => ({ langAlias: {}, useShikiHighlighter: (content: string) => content }))

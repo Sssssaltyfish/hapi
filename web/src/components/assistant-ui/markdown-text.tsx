@@ -515,7 +515,7 @@ export function FilePathAnchor(props: ComponentPropsWithoutRef<'a'> & { filePath
 
         event.preventDefault()
         void navigate({
-            ...sessionFileNavigation(sessionId, Boolean(props.fileSearch)),
+            ...sessionFileNavigation(sessionId),
             search: fileRouteSearch,
         })
     }

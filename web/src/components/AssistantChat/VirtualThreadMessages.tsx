@@ -107,6 +107,7 @@ export function VirtualThreadMessages(props: Props) {
 
     const currentRow = useCallback((alias: string) => {
         const { rows, props } = current.current
+        if (alias.startsWith('hapi-message-')) alias = alias.slice('hapi-message-'.length)
         const sourceAlias = alias.startsWith('tool:') ? `tool-call:${alias.slice('tool:'.length)}` : alias
         const id = props.resolveRowId?.(alias) ?? props.resolveRowId?.(sourceAlias) ?? sourceAlias
         return rows.find(row => row.id === id || row.sourceIds.includes(sourceAlias))
@@ -360,12 +361,9 @@ export function VirtualThreadMessages(props: Props) {
         return request
     }, [currentRow, captureHistoryContentAnchor])
     const findIndex = useCallback((alias: string) => {
-        const { rows, props } = current.current
-        alias = alias.startsWith('hapi-message-') ? alias.slice('hapi-message-'.length) : alias
-        const sourceAlias = alias.startsWith('tool:') ? `tool-call:${alias.slice('tool:'.length)}` : alias
-        const id = props.resolveRowId?.(alias) ?? props.resolveRowId?.(sourceAlias) ?? sourceAlias
-        return rows.findIndex(row => row.id === id || row.sourceIds.includes(sourceAlias))
-    }, [])
+        const row = currentRow(alias)
+        return row ? current.current.rows.indexOf(row) : -1
+    }, [currentRow])
 
     const hydrateRowFully = useCallback(async (alias: string, isCurrent: () => boolean = () => true) => {
         // A response can span several history pages. Each successful page may

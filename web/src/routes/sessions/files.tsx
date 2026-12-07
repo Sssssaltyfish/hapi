@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL, sessionFileNavigation } from '@/lib/sessionNavigation'
 import type { FileSearchItem, GitFileStatus, Session } from '@/types/api'
@@ -449,25 +449,31 @@ function SessionFiles({ session }: { session: Session }) {
         }
     }, [native, search.tab])
 
-    useEffect(() => {
+    const scrollKey = `${SCROLL_KEY_PREFIX}${sessionId}:${activeTab}${root || searchQuery ? ':' + JSON.stringify([root, searchQuery]) : ''}`
+    useLayoutEffect(() => {
         const el = scrollRef.current
         if (!el) return
-        const key = `${SCROLL_KEY_PREFIX}${sessionId}:${activeTab}`
-        try {
-            const saved = sessionStorage.getItem(key)
-            if (saved !== null) el.scrollTop = Number(saved)
-        } catch {
-            // ignore
+        let saved = 0
+        try { saved = Number(sessionStorage.getItem(scrollKey)) || 0 } catch { /* storage unavailable */ }
+        let pending = saved > 0
+        const restore = () => {
+            if (!pending) return
+            el.scrollTop = saved
+            pending = el.scrollTop + 1 < saved
         }
+        const takeControl = () => { pending = false }
+        restore()
+        const observer = pending && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(restore) : null
+        if (el.firstElementChild) observer?.observe(el.firstElementChild)
+        el.addEventListener('wheel', takeControl, { passive: true })
+        el.addEventListener('touchmove', takeControl, { passive: true })
         return () => {
-            try {
-                sessionStorage.setItem(key, String(el.scrollTop))
-            } catch {
-                // ignore
-            }
+            observer?.disconnect()
+            el.removeEventListener('wheel', takeControl)
+            el.removeEventListener('touchmove', takeControl)
+            try { sessionStorage.setItem(scrollKey, String(pending ? saved : el.scrollTop)) } catch { /* storage unavailable */ }
         }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [activeTab, sessionId])
+    }, [scrollKey])
 
     const {
         status: gitStatus,
@@ -496,7 +502,7 @@ function SessionFiles({ session }: { session: Session }) {
             ...(searchQuery ? { query: searchQuery } : {}),
         }
         navigate({
-            ...sessionFileNavigation(sessionId, true),
+            ...sessionFileNavigation(sessionId),
             search: fileSearch,
         })
     }, [activeTab, artifactsTab, navigate, native, search.dir, searchQuery, sessionId])
