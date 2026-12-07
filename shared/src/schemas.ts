@@ -498,6 +498,11 @@ export const AgentStateSchema = z.object({
     codexGoalUnavailable: z.string().nullish(),
     // Observed dequeue during live context compaction; not a consumption ACK.
     codexCompactionPendingMessageIds: z.array(z.string()).nullish(),
+    // AGY's latest ACP measurement, or a completed compaction awaiting a new measurement.
+    agyContextUsage: z.discriminatedUnion('status', [
+        z.object({ status: z.literal('awaiting-report') }),
+        z.object({ status: z.literal('reported'), used: z.number().int().nonnegative(), max: z.number().int().positive().nullable() })
+    ]).optional(),
     // True while the CLI is delivering a queued message into the active turn
     // (Steer). Surfaced so the web can reflect the inject in progress.
     steeringActive: z.boolean().nullish(),

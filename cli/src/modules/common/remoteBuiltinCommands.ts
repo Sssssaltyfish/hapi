@@ -21,7 +21,7 @@ const count = (value: number): string => commandNumber(value, { locale: 'en-US' 
 export class RemoteUsageSnapshot {
     private latest: TokenUsage | null = null
     private inputCacheSemantics: 'included' | 'excluded' | null = null
-    private context: { used?: number; capacity?: number } = {}
+    private context: { used?: number; capacity?: number } | null = {}
     private cost?: number
     private duration?: number
     private messages?: number
@@ -51,8 +51,9 @@ export class RemoteUsageSnapshot {
             ? undefined : number(value.modelContextWindow, value.contextWindow, value.context_window)
         // Only pair occupancy and capacity from the same report: either field
         // arriving alone can be a model switch, not a fresh remaining-space fact.
-        if (used !== undefined || capacity !== undefined) this.context = { used, capacity: capacity && capacity > 0 ? capacity : undefined }
-        if (value.context_window_source && value.context_window_source !== 'provider') this.context.capacity = undefined
+        if (value.contextTokens === null && flavor === 'agy') this.context = null
+        else if (used !== undefined || capacity !== undefined) this.context = { used, capacity: capacity && capacity > 0 ? capacity : undefined }
+        if (this.context && value.context_window_source && value.context_window_source !== 'provider') this.context.capacity = undefined
         this.cost = number(value.total_cost_usd, value.costUsd) ?? this.cost
         this.duration = number(value.duration_ms, value.durationMs)
             ?? (number(value.duration_seconds) !== undefined ? number(value.duration_seconds)! * 1000 : this.duration)
@@ -81,8 +82,10 @@ export class RemoteUsageSnapshot {
                 .filter(key => this.latest![key] !== undefined)
                 .map(key => `${labels[key]}: ${count(this.latest![key]!)}`).join('\n'))
         }
-        const { used, capacity } = this.context
-        if (used !== undefined || capacity !== undefined) {
+        const { used, capacity } = this.context ?? {}
+        if (this.context === null) {
+            sections.push('Context capacity\nWaiting for Antigravity to report context usage after compaction.')
+        } else if (used !== undefined || capacity !== undefined) {
             const lines: string[] = ['Context capacity']
             if (used !== undefined) lines.push(`Used: ${count(used)} tokens${capacity !== undefined ? ` of ${count(capacity)} (${count(used / capacity * 100)}%)` : ''}`)
             else if (capacity !== undefined) lines.push(`Capacity: ${count(capacity)} tokens`)

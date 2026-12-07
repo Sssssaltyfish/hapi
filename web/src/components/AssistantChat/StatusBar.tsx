@@ -243,8 +243,12 @@ export function StatusBar(props: {
     )
 
     const [showContextTokens, setShowContextTokens] = useState(false)
-    const contextSize = typeof props.contextSize === 'number' && Number.isSafeInteger(props.contextSize) && props.contextSize >= 0 ? props.contextSize : null
-    const contextWindow = typeof props.contextWindow === 'number' && Number.isSafeInteger(props.contextWindow) && props.contextWindow > 0 ? props.contextWindow : null
+    const agyContext = props.agentFlavor === 'agy' ? props.agentState?.agyContextUsage : undefined
+    const awaitingContext = agyContext?.status === 'awaiting-report'
+    const used = agyContext?.status === 'reported' ? agyContext.used : props.contextSize
+    const max = agyContext?.status === 'reported' ? agyContext.max : props.contextWindow
+    const contextSize = !awaitingContext && typeof used === 'number' && Number.isSafeInteger(used) && used >= 0 ? used : null
+    const contextWindow = typeof max === 'number' && Number.isSafeInteger(max) && max > 0 ? max : null
     const contextWarning = contextSize !== null && contextWindow ? getContextWarning(contextSize, contextWindow) : null
     const contextUsageLabel = contextSize !== null && contextWindow ? formatContextUsageLabel(contextSize, contextWindow, showContextTokens) : null
 

@@ -565,6 +565,54 @@ describe('AgyAcpRemoteLauncher', () => {
         });
     });
 
+    it('waits for a fresh ACP context report after a native compact checkpoint', async () => {
+        const brainDir = mkdtempSync(join(tmpdir(), 'hapi-agy-compact-'));
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        const logs = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
+        mkdirSync(logs, { recursive: true });
+        const appendStep = (step: object) => appendFileSync(join(logs, 'transcript.jsonl'), JSON.stringify(step) + '\n');
+        const report = (used: number) => backend.contextListener?.({
+            type: 'usage', inputTokens: 0, outputTokens: 0, contextTokens: used, contextWindow: 1_048_576
+        });
+        backend.promptScripts.push(async onUpdate => {
+            onUpdate({ type: 'text', text: 'OK' });
+            report(16_344);
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        }, async onUpdate => {
+            report(17_547);
+            appendStep({ step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', status: 'DONE' });
+            onUpdate({ type: 'usage', inputTokens: 2975, outputTokens: 293, cacheReadTokens: 14_279, totalTokens: 17_547 });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        }, async onUpdate => {
+            onUpdate({ type: 'text', text: 'New response' });
+            report(5_123);
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+
+        queue.push('Hello', REVIEW, 'first');
+        const { run } = launch(session, [backend], { brainDir });
+        try {
+            await vi.waitFor(() => expect(agentState(client)).toMatchObject({ agyContextUsage: { status: 'reported', used: 16_344 } }));
+            queue.pushIsolated('/compact', REVIEW, 'compact');
+            await vi.waitFor(() => expect(agentState(client)).toMatchObject({ agyContextUsage: { status: 'awaiting-report' } }));
+            report(17_547); // A late report from the summarizer cannot revive the old number.
+            const tokenMessages = () => client.sendAgentMessage.mock.calls
+                .map(([message]) => message as { type: string; info?: { contextTokens: number } })
+                .filter(message => message.type === 'token_count');
+            expect(tokenMessages().map(message => message.info?.contextTokens)).toEqual([16_344]);
+            expect(roundSummaries(client)[0]?.agy_usage.total_tokens).toBe(17_547);
+
+            queue.push('Continue', REVIEW, 'next');
+            await vi.waitFor(() => expect(agentState(client)).toMatchObject({ agyContextUsage: { status: 'reported', used: 5_123 } }));
+            expect(tokenMessages().map(message => message.info?.contextTokens)).toEqual([16_344, 5_123]);
+        } finally {
+            queue.close();
+            await run;
+            rmSync(brainDir, { recursive: true, force: true });
+        }
+    });
+
     it('restores a prompt agy never started and relaunches after the process dies', async () => {
         const { session, queue, client } = makeSession();
         const first = new FakeAgyBackend();
