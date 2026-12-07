@@ -69,4 +69,16 @@ describe('remote builtin command routing', () => {
         expect(usage.describe()).toContain('remaining quota unavailable')
         expect(usage.describe()).not.toContain('remaining 75%')
     })
+
+    it('does not use compaction spending as AGY context occupancy', () => {
+        const usage = new RemoteUsageSnapshot()
+        usage.observe({ contextTokens: 16_344, modelContextWindow: 1_048_576 }, 'agy')
+        usage.observe({ contextTokens: null }, 'agy')
+        usage.observe({ inputTokens: 2_975, totalTokens: 17_547 }, 'agy')
+        expect(usage.describe()).toContain('Reported total tokens: 17,547')
+        expect(usage.describe()).toContain('Waiting for Antigravity to report context usage after compaction')
+        expect(usage.describe()).not.toContain('Used: 16,344')
+        usage.observe({ contextTokens: 5_123, modelContextWindow: 1_048_576 }, 'agy')
+        expect(usage.describe()).toContain('Used: 5,123')
+    })
 })

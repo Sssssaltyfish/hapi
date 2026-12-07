@@ -8,6 +8,22 @@ describe('StatusBar context occupancy', () => {
         localStorage.clear()
     })
 
+    it('keeps historical context numbers hidden while AGY awaits a measurement', () => {
+        localStorage.setItem('hapi-lang', 'en')
+        const renderStatus = (agentState: Parameters<typeof StatusBar>[0]['agentState']) => (
+            <I18nProvider>
+                <StatusBar active thinking={false} agentFlavor="agy" agentState={agentState} contextSize={70} contextWindow={100} />
+            </I18nProvider>
+        )
+        const { rerender } = render(renderStatus({ agyContextUsage: { status: 'awaiting-report' } }))
+        expect(screen.queryByText(/^ctx\b/)).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Context details' })).not.toBeInTheDocument()
+
+        rerender(renderStatus({ agyContextUsage: { status: 'reported', used: 25, max: 100 } }))
+        expect(screen.getByText('ctx 25%')).toBeInTheDocument()
+        expect(screen.queryByText('ctx 70%')).not.toBeInTheDocument()
+    })
+
     it('keeps stable connection labels in English and offsets the whole left status', () => {
         localStorage.setItem('hapi-lang', 'zh-CN')
         const { rerender } = render(

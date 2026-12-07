@@ -14,6 +14,7 @@ import type { AgentMessage, FormElicitationRequest, FormElicitationResponse, Per
 import type { AcpAvailableCommand, AcpSdkBackend } from '@/agent/backends/acp';
 import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport';
 import { AcpPermissionHandler } from '@/modules/common/permission/AcpPermissionHandler';
+import { parseRemoteBuiltinCommand } from '@/modules/common/remoteBuiltinCommands';
 import {
     listSlashCommands,
     type ListSlashCommandsResponse,
@@ -40,6 +41,7 @@ import {
     inspectAgyReactiveSteps,
     inspectSyntheticBackgroundCommandMatch,
     readAgyTranscriptStepsAfter,
+    readLatestAgyContextStep,
     readLatestAgyTranscriptStepIndex,
     resolveAgyBackgroundTaskIds,
     supportsAgyLiveIdleWakeups,
@@ -222,6 +224,8 @@ type AgyTurn = {
     numTurns: number | undefined;
     transcriptNumTurns: number | undefined;
     usage: UsageMessage | null;
+    compacting: boolean;
+    deferredContextUsage: UsageMessage | null;
     // Any agent output proves agy accepted the prompt.
     sawActivity: boolean;
     acknowledge: () => void;
@@ -307,6 +311,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private currentModelId: string | null = null;
     private turnPermissionMode: PermissionMode | undefined = undefined;
     private turn: AgyTurn | null = null;
+    private awaitingContextUsage = false;
     // The turn whose handler still receives live wakeup updates between prompts.
     private handlerOwnerTurn: AgyTurn | null = null;
     // Stop discards the activity that owns the handler: its later command starts are dropped
@@ -366,6 +371,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
     protected async runMainLoop(): Promise<void> {
         const session = this.session;
+        this.awaitingContextUsage = session.client.getAgentStateSnapshot?.()?.agyContextUsage?.status === 'awaiting-report';
+        if (this.awaitingContextUsage) session.client.noteProviderUsage?.({ contextTokens: null });
         session.client.setNativeSlashCommandChecker?.((name) =>
             !!this.acpSessionId && !this.backendLost && !!this.backend?.hasAvailableCommand(this.acpSessionId, name));
         session.client.updateAgentState((state) => ({ ...state, steeringActive: false }));
@@ -923,7 +930,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         try {
             const titleSync = createAcpSessionTitleSync(session.client, normalizeAgySessionTitle);
             registerAcpSessionTitleSync(backend, session.client, titleSync);
-            backend.setUsageUpdateListener((message) => this.forwardAgentMessage(message), 'session');
+            backend.setUsageUpdateListener((message) => {
+                if (message.type === 'usage') this.receiveContextUsage(message);
+            }, 'session');
             backend.setAvailableCommandsUpdateListener?.((_sessionId, commands) => {
                 this.recordAvailableCommands(commands);
             });
@@ -970,6 +979,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.lastTurnTranscriptState = null;
             }
             this.acpSessionId = acpSessionId;
+            if (resumeSessionId === acpSessionId && readLatestAgyContextStep(this.brainDir, acpSessionId)?.type === 'CHECKPOINT') {
+                this.awaitContextUsage();
+            }
             const reportedCommands = backend.getAvailableCommands?.(acpSessionId) ?? [];
             if (reportedCommands.length > 0) {
                 this.recordAvailableCommands(reportedCommands);
@@ -1031,8 +1043,52 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private sendRoundSummary(usage: UsageMessage, durationMs: number | null, generationMs: number | null, numTurns: number | null): void {
-        this.session.client.noteProviderUsage?.({ ...usage, durationMs, cachedInputTokens: usage.cacheReadTokens });
+        const { contextTokens: _contextTokens, contextWindow: _contextWindow, ...spending } = usage;
+        this.session.client.noteProviderUsage?.({ ...spending, durationMs, cachedInputTokens: usage.cacheReadTokens });
         this.session.sendAgentMessage(agyRoundSummary(usage, durationMs, this.currentModelId, generationMs, numTurns));
+    }
+
+    private awaitContextUsage(): void {
+        if (this.awaitingContextUsage) return;
+        this.awaitingContextUsage = true;
+        this.session.client.noteProviderUsage?.({ contextTokens: null });
+        this.session.client.updateAgentState(state => ({ ...state, agyContextUsage: { status: 'awaiting-report' } }));
+    }
+
+    private receiveContextUsage(message: UsageMessage): void {
+        if (this.turn?.compacting || this.awaitingContextUsage) {
+            if (this.turn && message.contextTokens !== undefined) this.turn.deferredContextUsage = message;
+            return;
+        }
+        this.publishContextUsage(message);
+    }
+
+    private publishContextUsage(message: UsageMessage): void {
+        const { contextTokens: used, contextWindow } = message;
+        if (used !== undefined && Number.isSafeInteger(used) && used >= 0) {
+            const max = contextWindow !== undefined && Number.isSafeInteger(contextWindow) && contextWindow > 0 ? contextWindow : null;
+            this.awaitingContextUsage = false;
+            this.session.client.updateAgentState(state => state.agyContextUsage?.status === 'reported'
+                && state.agyContextUsage.used === used && state.agyContextUsage.max === max
+                ? state : { ...state, agyContextUsage: { status: 'reported', used, max } });
+        }
+        this.forwardAgentMessage(message);
+    }
+
+    private settleContextUsage(turn: AgyTurn, acpSessionId: string, turnStartStepIndex: number): void {
+        if (turn.sentAt === null || (!turn.compacting && !this.awaitingContextUsage)) return;
+        const latest = readLatestAgyContextStep(this.brainDir, acpSessionId);
+        const step = latest && latest.step_index > turnStartStepIndex ? latest : undefined;
+        // AGY 1.5.25 reports the checkpoint's summarizer request as usage_update.
+        // Its prompt response, transcript counters, and session/resume give no
+        // measurement of the context retained after the checkpoint.
+        if (turn.compacting && (step?.type === 'CHECKPOINT'
+            || (!step && turn.stopReason === 'end_turn' && turn.usage && !turn.sawActivity))) {
+            this.awaitContextUsage();
+        } else if (turn.deferredContextUsage && !turn.aborted && !this.backendLost && (!this.awaitingContextUsage
+            || (!turn.compacting && (step?.type === 'PLANNER_RESPONSE' || (turn.sawActivity && turn.stopReason === 'end_turn'))))) {
+            this.publishContextUsage(turn.deferredContextUsage);
+        }
     }
 
     /** Stops a backend for good: late permission requests are cancelled, not approved. */
@@ -1127,6 +1183,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             numTurns: undefined,
             transcriptNumTurns: undefined,
             usage: null,
+            compacting: false,
+            deferredContextUsage: null,
             sawActivity: false,
             // AgySession does not acknowledge on dequeue so startup failures
             // leave messages queued. A prompt counts as delivered once
@@ -1190,6 +1248,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 providerPrompt = prepared.join('\n');
             }
             turn.promptEcho.text = normalizeEcho(providerPrompt);
+            turn.compacting = !internalWakeup && parseRemoteBuiltinCommand(providerPrompt)?.name === 'compact';
             let relaunched = false;
             if (this.backendLost || !this.backend || !this.backend.isTransportAlive()) {
                 try {
@@ -1301,6 +1360,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // ends only when every open request has settled. Steers sent
             // during this wait extend it.
             await this.waitForSteers(turn);
+            this.settleContextUsage(turn, acpSessionId, turnStartStepIndex);
             this.flushDeferredLiveCommandCalls(turn);
             if (!turn.aborted && !this.backendLost) {
                 this.syncTurnTranscriptCursor(turn, turnStartStepIndex, internalWakeup ? commandWindowAfterStepIndex : undefined);

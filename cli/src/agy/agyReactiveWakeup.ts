@@ -255,6 +255,20 @@ export function readLatestAgyTranscriptStepIndex(brainDir: string, sessionId: st
     return maxStep;
 }
 
+/** The latest completed step that changes which context is in use. */
+export function readLatestAgyContextStep(brainDir: string, sessionId: string): AgyTranscriptStep | undefined {
+    const paths = agyTranscriptPaths(brainDir, sessionId);
+    if (!paths) return undefined;
+    let latest: AgyTranscriptStep | undefined;
+    for (const step of readCompleteJsonlSteps(paths.compactPath)) {
+        if (step.status === 'DONE' && (step.type === 'PLANNER_RESPONSE' || (step.type === 'CHECKPOINT' && step.source === 'SYSTEM'))
+            && (!latest || step.step_index >= latest.step_index)) {
+            latest = step;
+        }
+    }
+    return latest;
+}
+
 /**
  * Reads steps with `step_index > afterStepIndex`, upgrading any truncated rows
  * from `transcript_full.jsonl` so long messages and tool outputs stay intact.
