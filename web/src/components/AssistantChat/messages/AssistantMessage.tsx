@@ -43,7 +43,7 @@ const QuotableAssistantText: TextMessagePartComponent = (props) => {
 
 const AnchoredReasoning: ReasoningMessagePartComponent = (props) => {
     const anchor = useScrollAnchor()
-    return <div {...anchor}><Reasoning {...props} /></div>
+    return <div {...anchor} data-hapi-quote-body="true"><Reasoning {...props} /></div>
 }
 
 const TOOL_COMPONENTS = {

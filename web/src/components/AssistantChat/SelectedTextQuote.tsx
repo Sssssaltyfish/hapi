@@ -6,7 +6,7 @@ import { responseAnnotationFromRange, type ResponseAnnotation } from '@/lib/resp
 import { appendSelectionQuote, resolveQuoteInputCapability } from '@/lib/quoteInputCapabilities'
 import { usePlatform } from '@/hooks/usePlatform'
 import { subscribeSelectionChange } from '@/lib/selection-events'
-import { resourceAnnotationFromRange } from '@/lib/resource-selection'
+import { isProseQuoteRange, resourceAnnotationFromRange } from '@/lib/resource-selection'
 
 type QuoteSelection = { annotation: ResponseAnnotation; position?: SelectionQuotePosition }
 
@@ -34,11 +34,11 @@ export function SelectedTextQuote({ scope, onSideQuestion }: { scope: RefObject<
             const text = selection.toString().trim()
             if (!text) { setSelected(null); return }
             const range = selection.getRangeAt(0)
-            const code = element(range.startContainer)?.closest<HTMLElement>('[data-hapi-code-block]')
-            const tool = code?.closest('[data-hapi-source-message-id^="tool-call:"]')
-            const annotation = code && tool
-                ? resourceAnnotationFromRange(code, range, `Tool output: ${code.dataset.hapiCodeLabel ?? 'code'}`) ?? responseAnnotationFromRange(range, text)
-                : responseAnnotationFromRange(range, text)
+            const code = element(range.commonAncestorContainer)?.closest<HTMLElement>('[data-hapi-code-block]')
+            const annotation = isProseQuoteRange(range) ? responseAnnotationFromRange(range, text)
+                : code ? resourceAnnotationFromRange(code, range, `Tool output: ${code.dataset.hapiCodeLabel ?? 'code'}`)
+                : null
+            if (!annotation) { setSelected(null); return }
             // Native touch selection menus have no exposed bounds. Keep our
             // action in the chat/composer boundary instead of guessing where
             // that menu appears or interfering with its default behavior.

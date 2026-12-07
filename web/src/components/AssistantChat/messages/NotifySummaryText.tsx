@@ -88,7 +88,7 @@ export function NotifySummaryFooter({ summary }: { summary: NotifySummary }) {
         >
             <SummaryStatusIndicator summary={summary} />
             {summaryText ? (
-                <span className="min-w-0 break-words text-sm leading-5 text-[var(--app-fg)]">
+                <span data-hapi-quote-body="true" className="min-w-0 break-words text-sm leading-5 text-[var(--app-fg)]">
                     {summaryText}
                 </span>
             ) : null}
@@ -97,7 +97,7 @@ export function NotifySummaryFooter({ summary }: { summary: NotifySummary }) {
                     <span className="col-start-1 inline-flex h-5 w-4 items-center justify-center text-xs leading-none text-[var(--app-hint)]">
                         <span aria-hidden="true">→</span>
                     </span>
-                    <span className="col-start-2 min-w-0 break-words text-xs leading-5 text-[var(--app-hint)]">
+                    <span data-hapi-quote-body="true" className="col-start-2 min-w-0 break-words text-xs leading-5 text-[var(--app-hint)]">
                         {actionText}
                     </span>
                 </>
@@ -113,11 +113,12 @@ type SourceAwareTextMessagePartProps = TextMessagePartProps & {
 
 type SearchSourceMarker = { id?: string; ids?: string[] }
 
-function withSearchSourceMarker(source: SearchSourceMarker, content: ReactNode): ReactNode {
-    if (!source.id || content === null || content === undefined) return content
+function withSearchSourceMarker(source: SearchSourceMarker, content: ReactNode, quotable = true): ReactNode {
+    if ((!source.id && !quotable) || content == null) return content
     return (
         <div
             data-hapi-source-message-id={source.id}
+            data-hapi-quote-body={quotable || undefined}
             // Every id this part was built from, so a hit on a later row (for
             // example the terminal snapshot of a stream that kept both rows)
             // anchors to this part instead of the group-wide marker.
@@ -160,7 +161,7 @@ export const NotifySummaryText: TextMessagePartComponent = (props) => {
 
     previousTextRef.current = text
     const browserTitle = getBrowserCompletionTitle(text)
-    if (browserTitle) return withSearchSourceMarker(searchSource, <BrowserCompletion title={browserTitle} className="-mx-1" />)
+    if (browserTitle) return withSearchSourceMarker(searchSource, <BrowserCompletion title={browserTitle} className="-mx-1" />, false)
     const scheduled = parseScheduledMessage(text)
     if (scheduled) return <ScheduledMessageCard message={scheduled} />
 
@@ -205,8 +206,8 @@ export const NotifySummaryText: TextMessagePartComponent = (props) => {
 
     return withSearchSourceMarker(searchSource, (
         <>
-            {display.visibleText ? <MarkdownRenderer content={display.visibleText} inlineMedia inlineVisualizations /> : null}
+            {display.visibleText ? <div data-hapi-quote-body="true"><MarkdownRenderer content={display.visibleText} inlineMedia inlineVisualizations /></div> : null}
             <NotifySummaryFooter summary={display.summary} />
         </>
-    ))
+    ), false)
 }

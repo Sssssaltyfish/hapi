@@ -23,12 +23,12 @@ export function ScheduledMessageCard({ message }: { message: ScheduledMessage })
             </svg>
             {label}
         </summary>
-        <div className="mt-2 min-w-0 border-l-2 border-[var(--app-divider)] pl-3 text-sm">
+        <div data-hapi-quote-body="true" className="mt-2 min-w-0 border-l-2 border-[var(--app-divider)] pl-3 text-sm">
             <MarkdownRenderer content={message.text} />
         </div>
     </details>
     return <div className="min-w-0" data-testid="scheduled-message">
         {label}
-        <div className="mt-1 min-w-0"><MarkdownRenderer content={message.text} /></div>
+        <div data-hapi-quote-body="true" className="mt-1 min-w-0"><MarkdownRenderer content={message.text} /></div>
     </div>
 }

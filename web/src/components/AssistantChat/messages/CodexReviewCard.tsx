@@ -47,11 +47,11 @@ function FindingItem(props: { finding: CodexReviewFinding }) {
                         {`P${props.finding.priority}`}
                     </ReviewBadge>
                 ) : null}
-                <div className="min-w-0 flex-1 text-sm font-semibold leading-6 text-[var(--app-fg)]">
+                <div data-hapi-quote-body="true" className="min-w-0 flex-1 text-sm font-semibold leading-6 text-[var(--app-fg)]">
                     {props.finding.title}
                 </div>
             </div>
-            <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-[var(--app-fg)]">
+            <p data-hapi-quote-body="true" className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-[var(--app-fg)]">
                 {props.finding.body}
             </p>
             <div className="mt-2 flex min-w-0 flex-wrap gap-x-3 gap-y-1 text-xs leading-5 text-[var(--app-hint)]">
@@ -92,7 +92,7 @@ export function CodexReviewCard(props: { review: CodexReview }) {
             </div>
             <div className="px-3 py-3">
                 {props.review.overallExplanation ? (
-                    <p className="whitespace-pre-wrap break-words text-sm leading-6 text-[var(--app-fg)]">
+                    <p data-hapi-quote-body="true" className="whitespace-pre-wrap break-words text-sm leading-6 text-[var(--app-fg)]">
                         {props.review.overallExplanation}
                     </p>
                 ) : null}
