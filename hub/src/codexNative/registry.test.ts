@@ -90,7 +90,7 @@ describe('native identities integrated into original sessions', () => {
         const keys = ['HAPI_CODEX_NATIVE_ENDPOINTS', 'HAPI_CODEX_NATIVE_SOCKET', 'HAPI_CODEX_NATIVE_NAMESPACE', 'HAPI_CODEX_NATIVE_FILE_ACCESS'] as const
         const previous = keys.map(key => process.env[key])
         try {
-            for (const fileAccess of ['workspace', 'host'] as const) {
+            for (const fileAccess of ['workspace', 'machine', 'host'] as const) {
                 process.env.HAPI_CODEX_NATIVE_ENDPOINTS = JSON.stringify([{ ...config, fileAccess }])
                 expect(configuredNativeEndpoints()[0].fileAccess).toBe(fileAccess)
             }
@@ -257,5 +257,9 @@ describe('native identities integrated into original sessions', () => {
         await expect(nativeFilePath(native, { ...config, fileAccess: 'workspace' }, 'fork', '../handoff.zip')).rejects.toThrow('outside')
         await expect(nativeFilePath(native, config, 'fork', 'link/private.txt')).rejects.toThrow('Symbolic')
         expect((await nativeFilePath(native, { ...config, allowedRoots: ['/exports'] }, 'fork', '/exports/handoff.zip')).path).toBe('/exports/handoff.zip')
+        const machine = { ...config, allowedRoots: ['/exports'] }
+        await expect(nativeFilePath(native, { ...machine, fileAccess: 'workspace' }, 'fork', '/exports/a.zip')).rejects.toThrow('outside')
+        expect((await nativeFilePath(native, { ...machine, fileAccess: 'machine' }, 'fork', '/exports/a.zip')).path).toBe('/exports/a.zip')
+        await expect(nativeFilePath(native, { ...machine, fileAccess: 'machine' }, 'fork', '/exports-other/a.zip')).rejects.toThrow('outside')
     })
 })

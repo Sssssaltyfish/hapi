@@ -329,13 +329,15 @@ describe('markdown <A> component — fail-closed path-like hrefs (#1452)', () =>
         expect(document.querySelector('.aui-md-a-inert')).toBeNull()
     })
 
-    it('keeps outside-workspace absolute file href inert even with chat present', () => {
-        renderA(
-            { href: '/etc/passwd.sh', children: 'etc' },
-            chatContext()
-        )
-        expect(document.querySelector('a')).toBeNull()
-        expect(document.querySelector('.aui-md-a-inert')?.textContent).toBe('etc')
+    it.each([
+        ['/etc/example.sh', '/etc/example.sh'],
+        ['D:/outside/file.ts#L1', 'D:/outside/file.ts'],
+        ['D:%5Coutside%5Cfile.ts', 'D:\\outside\\file.ts'],
+    ])('routes %s to the serving runner for authorization', (href, path) => {
+        renderA({ href, children: 'file' }, chatContext())
+        const url = new URL(document.querySelector('a')!.href)
+        expect(url.pathname).toBe('/sessions/session-1/file')
+        expect(atob(url.searchParams.get('path')!)).toBe(path)
     })
 
     it('routes native host absolute file references and preserves their source line', () => {
@@ -350,14 +352,7 @@ describe('markdown <A> component — fail-closed path-like hrefs (#1452)', () =>
         expect(atob(url.searchParams.get('path')!)).toBe('/home/igna/shared/report.md')
     })
 
-    it('keeps outside-workspace Windows absolute href inert despite drive colon looking like a scheme', () => {
-        renderA(
-            { href: 'D:/outside/secret.ts#L1', children: 'win' },
-            chatContext()
-        )
-        expect(document.querySelector('a')).toBeNull()
-        expect(document.querySelector('.aui-md-a-inert')?.textContent).toBe('win')
-    })
+
 
     it('routes hapi-file-candidate Windows href through containment to FilePathAnchor', () => {
         const path = 'C:\\Users\\ada\\coding\\hapi\\docs\\a.md'
@@ -405,14 +400,7 @@ describe('markdown <A> component — fail-closed path-like hrefs (#1452)', () =>
         expect(document.querySelector('.aui-md-a-inert')?.textContent).toBe('enc')
     })
 
-    it('treats percent-encoded backslash Windows href as inert when outside workspace', () => {
-        renderA(
-            { href: 'D:%5Coutside%5Csecret.ts', children: 'win' },
-            chatContext()
-        )
-        expect(document.querySelector('a')).toBeNull()
-        expect(document.querySelector('.aui-md-a-inert')?.textContent).toBe('win')
-    })
+
 
     it('expands ~/ and routes to FilePathAnchor when workspace metadata is present', () => {
         renderA(

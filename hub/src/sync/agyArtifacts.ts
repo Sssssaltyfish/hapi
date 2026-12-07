@@ -49,10 +49,12 @@ export function agyArtifacts(files: Files, machine: string, home: string, conver
     }
 
     return {
+        directory: cwd,
+        contains(file: string) { return path.relative(cwd, path.dirname(file)) === '' },
         list: () => published(),
-        async read(name: string) {
+        async read(name: string, maxBytes?: number) {
             if (!(await published(name)).length) throw new Error('Artifact not found')
-            return files.readWorkspaceFile(machine, { cwd, path: name })
+            return files.readWorkspaceFile(machine, { cwd, path: name, ...(maxBytes !== undefined ? { maxBytes } : {}) })
         },
     }
 }

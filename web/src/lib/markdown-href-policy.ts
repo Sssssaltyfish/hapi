@@ -2,17 +2,48 @@
  * Fail-closed policy for scheme-less markdown hrefs in chat.
  *
  * Product rule (#1452): never paint a clickable control that SPA-404s.
- * Prefer session file preview when the target looks like a workspace file
- * (or an explicit host file in Native sessions);
- * known in-app routes stay navigable; everything else path-like is inert text.
+ * Session file links open the viewer. Known in-app routes stay navigable.
+ * Automatically loaded media can request workspace-only resolution.
  */
 
-import { COMMON_FILE_EXTENSIONS } from '@/lib/remark-file-path-links'
+import { COMMON_FILE_EXTENSIONS, decodeFilePathCandidateHref, decodeFilePathHref } from '@/lib/remark-file-path-links'
+import { isWindowsAbsolutePath, resolveAbsoluteFilePath, resolveLexicalPath } from '@/lib/file-path'
 
 export type MarkdownHrefDecision =
     | { action: 'navigate' }
     | { action: 'file'; path: string }
     | { action: 'inert' }
+
+type FileLinkHost = {
+    workspacePath?: string | null
+    homeDir?: string
+    hostFileLinks?: boolean
+    filePath?: string
+}
+
+/** Prose links start at the session cwd; links inside a file start at that file. */
+export function resolveSessionMarkdownHref(href: string, host: FileLinkHost): MarkdownHrefDecision {
+    const linked = decodeFilePathHref(href)
+    let target = linked ?? decodeFilePathCandidateHref(href) ?? href
+    if (/^file:/i.test(target)) {
+        if (!/^file:\/\/(?:localhost)?\/(?![/\\])/i.test(target)) return { action: 'inert' }
+        try {
+            const url = new URL(target)
+            if (url.host || /%2f/i.test(url.pathname) || (isWindowsAbsolutePath(host.workspacePath ?? '') && /%5c/i.test(url.pathname))) return { action: 'inert' }
+            target = url.pathname + url.search + url.hash
+        } catch { return { action: 'inert' } }
+    }
+    if (/^[A-Za-z][A-Za-z\d+.-]*:/.test(stripLineSuffix(target)) && !/^[A-Za-z]:(?:[\\/]|%5c)/i.test(target)) {
+        return { action: 'inert' }
+    }
+    if (host.filePath) {
+        const relative = resolveMarkdownRelativePath(host.filePath, target, host.workspacePath ?? null, host.hostFileLinks)
+        if (relative) return { action: 'file', path: relative }
+        if (/^\.\.?[/\\]/.test(target)) return { action: 'inert' }
+    }
+    // The serving machine authorizes the read when the viewer opens.
+    return classifyNoSchemeHref(target, host)
+}
 
 const STATIC_SPA_PATHS = new Set([
     '/',
@@ -48,12 +79,10 @@ export function splitHrefMeta(href: string): { path: string; suffix: string } {
 }
 
 function stripLineSuffix(value: string): string {
-    return value.replace(/:\d+(?::\d+)?$/, '')
+    return value.replace(/:\d+(?::\d+|-\d+)?$/, '')
 }
 
-function isWindowsAbsolutePath(value: string): boolean {
-    return /^[A-Za-z]:[\\/]/.test(value)
-}
+
 
 export function hasKnownFileExtension(value: string): boolean {
     const path = stripLineSuffix(value).toLowerCase()
@@ -90,60 +119,22 @@ export function inferHomeDir(workspacePath: string): string | null {
     return null
 }
 
-export function expandTildePath(path: string, workspacePath: string | null | undefined): string | null {
+export function expandTildePath(path: string, workspacePath: string | null | undefined, homeDir?: string): string | null {
     if (path !== '~' && !path.startsWith('~/')) return null
-    if (!workspacePath) return null
-    const home = inferHomeDir(workspacePath)
+    const home = homeDir || (workspacePath && inferHomeDir(workspacePath))
     if (!home) return null
-    if (path === '~') return home
-    const sep = home.includes('\\') && !home.includes('/') ? '\\' : '/'
-    const rest = path.slice(2).replace(/\\/g, '/')
-    if (sep === '\\') return `${home}\\${rest.replace(/\//g, '\\')}`
-    return `${home}/${rest}`
+    return path === '~' ? home : resolveAbsoluteFilePath(home, path.slice(2))
 }
-
-/** Lexically resolve `.` / `..`; return null if `..` escapes above the root. */
-export function resolveLexicalPath(absPath: string): string | null {
-    const norm = absPath.replace(/\\/g, '/')
-    const absolute = norm.startsWith('/')
-    const drive = /^[A-Za-z]:/.exec(norm)
-    const parts = norm.split('/')
-    const out: string[] = []
-    for (const part of parts) {
-        if (part === '' || part === '.') continue
-        if (drive && part === drive[0]) {
-            out.push(part)
-            continue
-        }
-        if (part === '..') {
-            if (out.length === 0) return null
-            // Do not pop a Windows drive root segment.
-            if (out.length === 1 && /^[A-Za-z]:$/.test(out[0]!)) return null
-            out.pop()
-            continue
-        }
-        out.push(part)
-    }
-    if (absolute) return `/${out.join('/')}`
-    if (drive) {
-        const [root, ...rest] = out
-        return rest.length === 0 ? `${root}\\` : `${root}\\${rest.join('\\')}`
-    }
-    return out.join('/')
-}
-
 export function isWithinWorkspace(absPath: string, workspacePath: string): boolean {
-    const target = resolveLexicalPath(absPath)
-    const root = resolveLexicalPath(workspacePath)
+    const windows = isWindowsAbsolutePath(workspacePath)
+    const normalize = (value: string) => {
+        const path = resolveLexicalPath(value, windows)
+        return windows ? path?.replace(/\\/g, '/').toLowerCase() : path
+    }
+    const target = normalize(absPath)
+    const root = normalize(workspacePath)
     if (!target || !root) return false
-    const normTarget = target.replace(/\\/g, '/').replace(/\/+$/, '')
-    const normRoot = root.replace(/\\/g, '/').replace(/\/+$/, '')
-    // Windows filesystems are case-insensitive; compare folded when both sides
-    // are drive-qualified so `c:\Users\…` matches `C:\Users\…`.
-    const windows = isWindowsAbsolutePath(normTarget) && isWindowsAbsolutePath(normRoot)
-    const comparableTarget = windows ? normTarget.toLowerCase() : normTarget
-    const comparableRoot = windows ? normRoot.toLowerCase() : normRoot
-    return comparableTarget === comparableRoot || comparableTarget.startsWith(`${comparableRoot}/`)
+    return target === root || target.startsWith(root.replace(/\/$/, '') + '/')
 }
 
 function isRepoRelativeCandidate(path: string): boolean {
@@ -170,7 +161,7 @@ function looksPathLike(path: string): boolean {
  */
 export function classifyNoSchemeHref(
     href: string,
-    options: { workspacePath?: string | null; nativeFiles?: boolean } = {}
+    options: { workspacePath?: string | null; homeDir?: string; hostFileLinks?: boolean } = {}
 ): MarkdownHrefDecision {
     const trimmed = href.trim()
     if (!trimmed) return { action: 'inert' }
@@ -197,14 +188,13 @@ export function classifyNoSchemeHref(
             : decodedPath
     )
 
-    // Explicit Native file links may refer to artifacts anywhere on the daemon
-    // host, including formats that the prose autolinker does not recognize.
-    if (options.nativeFiles && !path.includes('://')) {
+    // A viewer link can reference any file, including unrecognized extensions.
+    if (options.hostFileLinks && !path.includes('://')) {
         if (isWindowsAbsolutePath(path) || path.startsWith('/')) {
             return { action: 'file', path }
         }
         if (path.startsWith('~/')) {
-            const expanded = expandTildePath(path, workspacePath)
+            const expanded = expandTildePath(path, workspacePath, options.homeDir)
             return expanded ? { action: 'file', path: expanded } : { action: 'inert' }
         }
         if (!path.includes(':') && (path.includes('/') || path.includes('\\') || /\.[^./\\]+$/.test(path))) {
@@ -234,7 +224,7 @@ export function classifyNoSchemeHref(
 
     if (path.startsWith('~/') || path === '~') {
         if (!hasKnownFileExtension(path)) return { action: 'inert' }
-        const expanded = expandTildePath(path, workspacePath)
+        const expanded = expandTildePath(path, workspacePath, options.homeDir)
         if (!expanded) return { action: 'inert' }
         if (!workspacePath || !isWithinWorkspace(expanded, workspacePath)) {
             return { action: 'inert' }
@@ -256,21 +246,27 @@ export function classifyNoSchemeHref(
 export function resolveMarkdownRelativePath(
     markdownFilePath: string,
     href: string,
-    workspacePath: string | null
+    workspacePath: string | null,
+    hostFileLinks = false
 ): string | null {
     const { path: rawPath } = splitHrefMeta(href.trim())
-    if (!rawPath || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(rawPath) || /^[/\\~]/.test(rawPath)) return null
+    if (!rawPath || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(stripLineSuffix(rawPath)) || /^[/~]/.test(rawPath)) return null
     let path: string
     try {
         path = decodeURIComponent(rawPath)
     } catch {
         return null
     }
-    const dir = markdownFilePath.slice(0, Math.max(markdownFilePath.lastIndexOf('/'), markdownFilePath.lastIndexOf('\\')) + 1)
-    const resolved = resolveLexicalPath(`${dir}${path}`)
-    if (!resolved) return null
-    if (resolved.startsWith('/') || isWindowsAbsolutePath(resolved)) {
-        return workspacePath && isWithinWorkspace(resolved, workspacePath) ? resolved : null
+    const windows = isWindowsAbsolutePath(workspacePath || markdownFilePath)
+    if (windows && /^[\\/]|^[A-Za-z]:/.test(path)) return null
+    const lastSeparator = windows ? Math.max(markdownFilePath.lastIndexOf('/'), markdownFilePath.lastIndexOf('\\')) : markdownFilePath.lastIndexOf('/')
+    const joined = markdownFilePath.slice(0, lastSeparator + 1) + stripLineSuffix(path)
+    const resolved = resolveLexicalPath(joined, windows)
+    if (resolved === null && hostFileLinks && workspacePath && !/^(?:\/|[A-Za-z]:|\\\\)/.test(markdownFilePath)) {
+        return resolveLexicalPath(resolveAbsoluteFilePath(workspacePath, joined), windows)
+    }
+    if (resolved && (resolved.startsWith('/') || isWindowsAbsolutePath(resolved))) {
+        return hostFileLinks || (workspacePath && isWithinWorkspace(resolved, workspacePath)) ? resolved : null
     }
     return resolved
 }

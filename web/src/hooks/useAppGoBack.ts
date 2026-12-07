@@ -10,13 +10,16 @@ export function getSettingsBackTarget(pathname: string): string | null {
 }
 
 export function getSessionFilesBackSearch(search: unknown): {
-    tab?: 'directories' | 'artifacts'
+    tab?: 'changes' | 'directories' | 'artifacts'
     query?: string
+    dir?: string
 } {
     if (!search || typeof search !== 'object') return {}
 
-    const currentSearch = search as { tab?: unknown; query?: unknown }
+    const currentSearch = search as { tab?: unknown; query?: unknown; dir?: unknown }
     return {
+        ...(currentSearch.tab === 'changes' ? { tab: 'changes' as const } : {}),
+        ...(typeof currentSearch.dir === 'string' && currentSearch.dir ? { dir: currentSearch.dir } : {}),
         ...(currentSearch.tab === 'directories' ? { tab: 'directories' as const } : {}),
         ...(currentSearch.tab === 'artifacts' ? { tab: 'artifacts' as const } : {}),
         ...(typeof currentSearch.query === 'string' && currentSearch.query.length > 0
@@ -32,7 +35,6 @@ export function useAppGoBack(): () => void {
     const search = useLocation({ select: (location) => location.search })
 
     return useCallback(() => {
-        // Use explicit path navigation for consistent behavior across all environments
         if (pathname === '/sessions/new') {
             navigate({
                 to: '/sessions',
@@ -48,8 +50,14 @@ export function useAppGoBack(): () => void {
             return
         }
 
-        // Chat file links return to the conversation; file-browser previews
-        // retain their deterministic parent route and browsing context.
+        // An entry pushed by our browser can return to its exact parent (including
+        // another preview). A pasted link or a new tab has no such history.
+        const filesRoute = /^\/sessions\/([^/]+)\/files?$/.exec(pathname)
+        if (filesRoute && router.state.location.state.sessionFileParent === decodeURIComponent(filesRoute[1])
+            && router.history.canGoBack()) {
+            router.history.back()
+            return
+        }
         if (pathname.match(/^\/sessions\/[^/]+\/file$/)) {
             const origin = search && typeof search === 'object' && 'origin' in search
                 ? (search as { origin?: unknown }).origin

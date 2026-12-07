@@ -6,8 +6,7 @@ import { parseCodexNativeSessionId } from '@/codex-native/session-key'
 import { mediaSourceCacheKey, useMediaSource } from '@/hooks/useMediaSource'
 import { formatReadFileError } from '@/lib/files-i18n'
 import { getInlineMediaMimeType, isInlineVideoMimeType } from '@/lib/generatedInlineMedia'
-import { classifyNoSchemeHref } from '@/lib/markdown-href-policy'
-import { decodeFilePathCandidateHref, decodeFilePathHref } from '@/lib/remark-file-path-links'
+import { resolveSessionMarkdownHref } from '@/lib/markdown-href-policy'
 import { useTranslation } from '@/lib/use-translation'
 import { cn } from '@/lib/utils'
 
@@ -37,13 +36,10 @@ export function useMarkdownMediaSource(href: string | undefined, isImage: boolea
         return mimeType ? { src: href, mimeType, local: false } : null
     }
     if (!chat) return null
-    const candidatePath = decodeFilePathCandidateHref(href)
-    if (candidatePath !== null && !/^[A-Za-z]:[\\/]/.test(candidatePath)) return null
-    const fileHref = decodeFilePathHref(href) ?? candidatePath ?? href
-    if (/^[A-Za-z][A-Za-z\d+.-]*:/.test(fileHref) && !/^[A-Za-z]:(?:[\\/]|%5[cC])/.test(fileHref)) return null
-    const path = classifyNoSchemeHref(fileHref, {
+    const path = resolveSessionMarkdownHref(href, {
         workspacePath: chat.metadata?.path,
-        nativeFiles: Boolean(parseCodexNativeSessionId(chat.sessionId) ?? chat.metadata?.nativeCodex),
+        homeDir: chat.metadata?.homeDir,
+        hostFileLinks: Boolean(parseCodexNativeSessionId(chat.sessionId) ?? chat.metadata?.nativeCodex),
     })
     if (path.action !== 'file') return null
     const mimeType = getInlineMediaMimeType(path.path)

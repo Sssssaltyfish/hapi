@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router'
-import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
-import type { FileSearchItem, GitFileStatus } from '@/types/api'
+import { PRESERVE_SESSION_SIDEBAR_SCROLL, sessionFileNavigation } from '@/lib/sessionNavigation'
+import type { FileSearchItem, GitFileStatus, Session } from '@/types/api'
 import { FileIcon } from '@/components/FileIcon'
 import { ExpandableErrorMessage } from '@/components/ExpandableErrorMessage'
 import { DirectoryTree } from '@/components/SessionFiles/DirectoryTree'
@@ -9,7 +9,7 @@ import { FileActionMenu } from '@/components/FileActionMenu'
 import { useFileMenuTrigger } from '@/hooks/useFileMenuTrigger'
 import type { AnchoredMenuPoint } from '@/hooks/useAnchoredMenu'
 import { appendFileReferenceToComposerDraft } from '@/lib/file-composer'
-import { resolveAbsoluteFilePath } from '@/lib/file-path'
+import { resolveAbsoluteFilePath, resolveLexicalPath } from '@/lib/file-path'
 import { SessionHeader } from '@/components/SessionHeader'
 import { LoadingState } from '@/components/LoadingState'
 import { useAppContext } from '@/lib/app-context'
@@ -33,7 +33,6 @@ import * as Popover from '@radix-ui/react-popover'
 import { CheckIcon, CloseIcon } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { parseCodexNativeSessionId } from '@/codex-native/session-key'
-import { NativeFilesBrowser } from './NativeFilesBrowser'
 import {
     DEFAULT_DIRECTORY_SORT,
     type DirectorySort,
@@ -373,15 +372,14 @@ const SCROLL_KEY_PREFIX = 'hapi-dir-scroll-'
 export default function FilesPage() {
     const { api } = useAppContext()
     const { sessionId } = useParams({ from: '/sessions/$sessionId/files' })
-    const keyedIdentity = parseCodexNativeSessionId(sessionId)
-    const sessionQuery = useSession(api, keyedIdentity ? null : sessionId)
-    const identity = keyedIdentity ?? sessionQuery.session?.metadata?.nativeCodex ?? null
-    if (!keyedIdentity && sessionQuery.isLoading) return <LoadingState label="Loading files…" />
-    if (!keyedIdentity && sessionQuery.error) return <div role="alert" className="p-3 text-sm text-red-600">{sessionQuery.error}</div>
-    return identity ? <NativeFilesBrowser api={api} sessionId={sessionId} identity={identity} /> : <RunnerFilesPage />
+    const { session, error } = useSession(api, sessionId)
+    const { t } = useTranslation()
+    if (error) return <div role="alert" className="p-3 text-sm text-red-600">{error}</div>
+    if (!session) return <LoadingState label={t('loading.files')} />
+    return <SessionFiles key={sessionId} session={session} />
 }
 
-function RunnerFilesPage() {
+function SessionFiles({ session }: { session: Session }) {
     const { api, titleSuggestionAvailable = false } = useAppContext()
     const { t, locale } = useTranslation()
     const navigate = useNavigate()
@@ -389,13 +387,27 @@ function RunnerFilesPage() {
     const goBack = useAppGoBack()
     const { sessionId } = useParams({ from: '/sessions/$sessionId/files' })
     const search = useSearch({ from: '/sessions/$sessionId/files' })
-    const { session } = useSession(api, sessionId)
+    const native = session.metadata?.nativeCodex ?? parseCodexNativeSessionId(sessionId)
+    const root = native ? search.dir ?? session.metadata?.path ?? '' : ''
+    const [directoryDraft, setDirectoryDraft] = useState<string | null>(null)
+    const parent = root ? resolveLexicalPath(root + '/..') : null
+    function openDirectory(value: string) {
+        const next = value.trim()
+        if (!next) return
+        const absolute = resolveAbsoluteFilePath(session.metadata?.path, next)
+        if (absolute !== root) void navigate({
+            to: '/sessions/$sessionId/files', params: { sessionId }, search: { dir: absolute, tab: 'directories' },
+            state: { sessionFileParent: sessionId }, ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+        })
+        setDirectoryDraft(null)
+    }
     const scrollRef = useRef<HTMLDivElement>(null)
 
-    const [activeTab, setActiveTab] = useState<FilesTab>(() => search.tab ?? readFilesTab())
+    const [runnerTab, setActiveTab] = useState<FilesTab>(() => search.tab ?? readFilesTab())
+    const activeTab = native ? 'directories' : runnerTab
     const [directorySort, setDirectorySort] = useState<DirectorySort>(readDirectorySort)
     const [fileMenu, setFileMenu] = useState<{ path: string; point: AnchoredMenuPoint } | null>(null)
-    const searchQuery = search.query ?? ''
+    const searchQuery = native ? '' : search.query ?? ''
     const artifactsTab = activeTab === 'artifacts' && session?.metadata?.flavor === 'agy'
     const artifacts = useQuery({
         queryKey: ['agy-artifacts', sessionId, session?.metadata?.agySessionId],
@@ -431,11 +443,11 @@ function RunnerFilesPage() {
     }, [directorySort])
 
     useEffect(() => {
-        if (search.tab) {
+        if (!native && search.tab) {
             setActiveTab(search.tab)
             persistFilesTab(search.tab)
         }
-    }, [search.tab])
+    }, [native, search.tab])
 
     useEffect(() => {
         const el = scrollRef.current
@@ -462,7 +474,7 @@ function RunnerFilesPage() {
         error: gitError,
         isLoading: gitLoading,
         refetch: refetchGit
-    } = useGitStatusFiles(api, artifactsTab ? null : sessionId)
+    } = useGitStatusFiles(api, native || artifactsTab ? null : sessionId)
 
     const shouldSearch = Boolean(searchQuery) && !artifactsTab
 
@@ -480,15 +492,14 @@ function RunnerFilesPage() {
             ...(staged !== undefined ? { staged } : {}),
             tab: activeTab,
             ...(artifactsTab ? { artifact: true } : {}),
+            ...(native && search.dir ? { dir: search.dir } : {}),
             ...(searchQuery ? { query: searchQuery } : {}),
         }
         navigate({
-            to: '/sessions/$sessionId/file',
-            params: { sessionId },
+            ...sessionFileNavigation(sessionId, true),
             search: fileSearch,
-            ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
-    }, [activeTab, artifactsTab, navigate, searchQuery, sessionId])
+    }, [activeTab, artifactsTab, navigate, native, search.dir, searchQuery, sessionId])
 
     const handleAddFileToComposer = useCallback((path: string) => {
         appendFileReferenceToComposerDraft(sessionId, path)
@@ -569,14 +580,6 @@ function RunnerFilesPage() {
         })
     }, [navigate, sessionId])
 
-    if (!session) {
-        return (
-            <div className="flex flex-1 items-center justify-center p-4">
-                <LoadingState label={t('loading.files')} className="text-sm" />
-            </div>
-        )
-    }
-
     return (
         <div className="flex h-full min-h-0 flex-col">
             <SessionHeader
@@ -605,7 +608,18 @@ function RunnerFilesPage() {
 
             <div className="bg-[var(--app-bg)]">
                 <div className="mx-auto flex w-full max-w-content items-center gap-2 border-b border-[var(--app-border)] p-3">
-                    <div className="relative min-w-0 flex-1">
+                    {native ? <form className="flex min-w-0 flex-1 items-center gap-2" onSubmit={event => {
+                        event.preventDefault()
+                        openDirectory(directoryDraft ?? root)
+                    }}>
+                        {parent && parent !== root && <Button variant="outline" type="button" className="h-9 w-9 shrink-0 px-0"
+                            aria-label={t('browse.goUp')} title={t('browse.goUp')} onClick={() => openDirectory(parent)}>↑</Button>}
+                        <input aria-label={t('newSession.directory')} value={directoryDraft ?? root}
+                            onChange={event => setDirectoryDraft(event.target.value)} autoCapitalize="none" autoCorrect="off"
+                            className="h-9 min-w-0 flex-1 rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-3 text-sm" />
+                        <Button type="submit" variant="outline" className="h-9">{t('dialog.uri.open')}</Button>
+                        <DirectorySortMenu sort={directorySort} onChange={setDirectorySort} />
+                    </form> : <div className="relative min-w-0 flex-1">
                         <SearchIcon className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--app-hint)]" />
                         <input
                             value={searchQuery}
@@ -631,7 +645,7 @@ function RunnerFilesPage() {
                                 <DirectorySortMenu sort={directorySort} onChange={setDirectorySort} embedded />
                             </div>
                         ) : null}
-                    </div>
+                    </div>}
                     <Button
                         variant="outline"
                         type="button"
@@ -645,7 +659,7 @@ function RunnerFilesPage() {
                 </div>
             </div>
 
-            <div className="bg-[var(--app-bg)] border-b border-[var(--app-divider)]" role="tablist">
+            {!native && <div className="bg-[var(--app-bg)] border-b border-[var(--app-divider)]" role="tablist">
                 <div className="mx-auto flex w-full max-w-content">
                     {(['changes', 'directories', 'artifacts'] as const).filter(tab => tab !== 'artifacts' || session.metadata?.flavor === 'agy').map(tab => (
                         <button key={tab} type="button" role="tab" aria-selected={activeTab === tab}
@@ -656,7 +670,7 @@ function RunnerFilesPage() {
                         </button>
                     ))}
                 </div>
-            </div>
+            </div>}
 
             {!gitLoading && gitStatus && !searchQuery && activeTab === 'changes' ? (
                 <div className="bg-[var(--app-bg)]">
@@ -717,10 +731,12 @@ function RunnerFilesPage() {
                         )
                     ) : activeTab === 'directories' ? (
                         <DirectoryTree
-                            key={sessionId}
+                            key={root}
                             api={api}
+                            native={native}
+                            rootPath={root}
                             sessionId={sessionId}
-                            rootLabel={rootLabel}
+                            rootLabel={root || rootLabel}
                             onOpenFile={(path) => handleOpenFile(path)}
                             onRequestFileMenu={openFileMenu}
                             sort={directorySort}

@@ -33,20 +33,18 @@ function linkedPath(node: TestNode): string | null {
 }
 
 describe('remarkFilePathLinks', () => {
-    it('hands Windows file URIs to the workspace policy and retains source locations', () => {
-        for (const url of ['file:///C:/My%20Files/main.ts:42:3', 'file://localhost/C:/My%20Files/main.ts#L42']) {
+    it('passes local file URIs intact to the session host policy', () => {
+        for (const url of ['file:///C:/My%20Files/main.ts:42:3', 'file://localhost/C:/My%20Files/main.ts#L42', 'file:///home/owner/main.ts']) {
             const [link] = transformNodes([{ type: 'link', url, children: [{ type: 'text', value: 'source' }] }])
-            expect(decodeFilePathCandidateHref(link.url!)).toBe(url.includes('#') ? 'C:/My Files/main.ts#L42' : 'C:/My Files/main.ts:42:3')
+            expect(decodeFilePathCandidateHref(link.url!)).toBe(url)
         }
-        const [posix] = transformNodes([{ type: 'link', url: 'file:///home/owner/main.ts' }])
-        expect(posix.url).toBe('file:///home/owner/main.ts')
     })
-    it('links relative code paths and strips line suffixes from the target path', () => {
+    it('links relative code paths and preserves the source line for the viewer', () => {
         const nodes = transform('Open web/src/router.tsx:42 please')
         const link = nodes.find((node) => node.type === 'link')
 
         expect(link?.children?.[0]?.value).toBe('web/src/router.tsx:42')
-        expect(linkedPath(link!)).toBe('web/src/router.tsx')
+        expect(linkedPath(link!)).toBe('web/src/router.tsx:42')
     })
 
     it('links image and markdown filenames for preview', () => {
@@ -62,17 +60,17 @@ describe('remarkFilePathLinks', () => {
 
         expect(links.map((n) => n.url)).toEqual([
             'hapi-file-candidate:' + encodeURIComponent('C:\\Users\\dev\\project\\handoff.md'),
-            'hapi-file-candidate:' + encodeURIComponent('D:/work/app/src/main.ts'),
+            'hapi-file-candidate:' + encodeURIComponent('D:/work/app/src/main.ts:12'),
         ])
         for (const link of links) {
             expect(decodeFilePathHref(link.url as string)).toBeNull()
         }
     })
 
-    it('does not link other absolute or parent paths', () => {
+    it('hands absolute, home and parent paths in prose to the host policy', () => {
         const nodes = transform('Skip /Users/dev/project/a.png, ~/a.png and ../a.png')
 
-        expect(nodes.some((node) => node.type === 'link')).toBe(false)
+        expect(nodes.filter(n => n.url).map(n => decodeFilePathCandidateHref(n.url!))).toEqual(['/Users/dev/project/a.png', '~/a.png', '../a.png'])
     })
 
     it('does not rewrite ordinary urls', () => {
@@ -114,11 +112,11 @@ describe('remarkFilePathLinks — inlineCode', () => {
         expect(link?.children?.[0]?.value).toBe('web/src/router.tsx')
     })
 
-    it('links a bare filename inlineCode and strips line suffix from target', () => {
+    it('links an inline filename with its line number', () => {
         const nodes = transformNodes([{ type: 'inlineCode', value: 'README.md:12' }])
         const link = nodes.find((node) => node.type === 'link')
 
-        expect(linkedPath(link!)).toBe('README.md')
+        expect(linkedPath(link!)).toBe('README.md:12')
         expect(link?.children?.[0]?.value).toBe('README.md:12')
     })
 
@@ -133,8 +131,7 @@ describe('remarkFilePathLinks — inlineCode', () => {
     ])('autolinks Windows absolute inlineCode path %s as hapi-file-candidate', (value) => {
         const nodes = transformNodes([{ type: 'inlineCode', value }])
         const link = nodes.find((node) => node.type === 'link')!
-        const expected = value.replace(/:\d+(?::\d+)?$/, '')
-        expect(link.url).toBe('hapi-file-candidate:' + encodeURIComponent(expected))
+        expect(link.url).toBe('hapi-file-candidate:' + encodeURIComponent(value))
         expect(decodeFilePathHref(link.url as string)).toBeNull()
         expect(link.children?.[0]?.type).toBe('inlineCode')
         expect(link.children?.[0]?.value).toBe(value)
@@ -154,10 +151,10 @@ describe('remarkFilePathLinks — inlineCode', () => {
         expect(nodes[0]?.type).toBe('inlineCode')
     })
 
-    it('does not link unsafe paths inside inlineCode', () => {
+    it('defers inline code with absolute or parent paths to the same policy', () => {
         for (const value of ['/etc/passwd.sh', '~/secrets.env', '../escape.ts']) {
             const nodes = transformNodes([{ type: 'inlineCode', value }])
-            expect(nodes.some((node) => node.type === 'link')).toBe(false)
+            expect(decodeFilePathCandidateHref(nodes[0].url!)).toBe(value)
         }
     })
 })
@@ -177,9 +174,9 @@ describe('remarkFilePathLinks — explicit markdown links', () => {
         expect(link?.children?.[0]?.value).toBe('the docs')
     })
 
-    it('rewrites a relative link with a line suffix, stripping it from the target', () => {
+    it('rewrites a relative link with its line suffix', () => {
         const nodes = transformNodes([linkNode('web/src/router.tsx:42')])
-        expect(linkedPath(nodes.find((n) => n.type === 'link')!)).toBe('web/src/router.tsx')
+        expect(linkedPath(nodes.find((n) => n.type === 'link')!)).toBe('web/src/router.tsx:42')
     })
 
     it('rewrites ./ prefixed relative file links', () => {

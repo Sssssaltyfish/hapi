@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { MACHINE_DISPLAY_NAME_MAX_LENGTH } from '@hapi/protocol'
+import { fileAccessSchema } from '@hapi/protocol/fileAccess'
 import { z } from 'zod'
 import {
     getSettingsFile,
@@ -31,7 +32,8 @@ const endpointSchema = z.object({
     displayName: nativeDisplayNameSchema.optional(),
     token: z.string().optional(),
     defaultCwd: z.string().min(1).max(4096).optional(),
-    fileAccess: z.enum(['workspace', 'host']).optional()
+    fileAccess: fileAccessSchema.optional(),
+    allowedRoots: z.array(z.string()).max(32).optional()
 }).strict()
 const nameSchema = z.object({
     id: z.string(),

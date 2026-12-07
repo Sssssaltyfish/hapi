@@ -1283,6 +1283,7 @@ export type WorkspaceReadFileRequest = {
     cwd: string
     path: string
     maxBytes?: number
+    sessionPreview?: boolean
 }
 
 export type WorkspaceListDirectoryRequest = {

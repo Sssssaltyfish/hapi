@@ -9,6 +9,7 @@ import type {
     StatFilesResponse,
 } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
+import type { FileAccess } from '@hapi/protocol/fileAccess'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
 import { runGitCommand } from './handlers/git'
 import { run as runRipgrep, runFileSearch, type FileSearchOptions } from '@/modules/ripgrep/index'
@@ -21,6 +22,7 @@ import { getErrorMessage, rpcError } from './rpcResponses'
  * these handlers remain focused on read-only file operations.
  */
 export type WorkspaceFilePathPolicy = {
+    readonly workspaceRoots?: readonly string[]
     resolveForCheck: (path: string) => Promise<string>
     isWithinSpawnRoots: (path: string) => boolean
 }
@@ -29,6 +31,7 @@ type WorkspaceReadFileRequest = {
     cwd?: unknown
     path?: unknown
     maxBytes?: unknown
+    sessionPreview?: unknown
 }
 
 type WorkspaceListDirectoryRequest = {
@@ -98,9 +101,12 @@ async function resolveWorkspacePath(
     pathPolicy: WorkspaceFilePathPolicy,
     cwdValue: unknown,
     pathValue: unknown,
-    options?: { allowEmptyPath?: boolean },
+    options?: { allowEmptyPath?: boolean; fileAccess?: FileAccess },
 ): Promise<ResolvedWorkspacePath> {
-    const cwd = await resolveWorkspaceCwd(pathPolicy, cwdValue)
+    const host = options?.fileAccess === 'host'
+    const cwd = host && typeof cwdValue === 'string' && isAbsolute(cwdValue)
+        ? { cwd: cwdValue }
+        : await resolveWorkspaceCwd(pathPolicy, cwdValue)
     if ('error' in cwd) {
         return cwd
     }
@@ -111,10 +117,11 @@ async function resolveWorkspacePath(
     }
 
     const path = await pathPolicy.resolveForCheck(resolve(cwd.cwd, rawPath || '.'))
-    if (!pathPolicy.isWithinSpawnRoots(path)) {
+    if (!host && !pathPolicy.isWithinSpawnRoots(path)) {
         return { error: OUTSIDE_WORKSPACE_ERROR }
     }
-    if (!isWithinRoot(cwd.cwd, path)) {
+    const machineRoots = options?.fileAccess === 'machine' && Boolean(pathPolicy.workspaceRoots?.length)
+    if (!host && !machineRoots && !isWithinRoot(cwd.cwd, path)) {
         return { error: OUTSIDE_SESSION_WORKSPACE_ERROR }
     }
 
@@ -168,11 +175,14 @@ async function listDirectory(path: string): Promise<ListDirectoryResponse> {
 export function registerWorkspaceFileHandlers(
     rpcHandlerManager: RpcHandlerManager,
     pathPolicy: WorkspaceFilePathPolicy,
+    fileAccess: FileAccess = 'workspace',
 ): void {
     rpcHandlerManager.registerHandler<WorkspaceReadFileRequest, FileReadResponse>(
         RPC_METHODS.WorkspaceReadFile,
         async (data) => {
-            const resolved = await resolveWorkspacePath(pathPolicy, data.cwd, data.path)
+            const resolved = await resolveWorkspacePath(pathPolicy, data.cwd, data.path, {
+                fileAccess: data.sessionPreview === true ? fileAccess : 'workspace',
+            })
             if ('error' in resolved) {
                 return rpcError(resolved.error)
             }

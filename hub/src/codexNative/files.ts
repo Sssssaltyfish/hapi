@@ -32,7 +32,10 @@ export async function nativeFilePath(
     const path = paths.resolve(cwd, target)
     if (config.fileAccess !== 'host') {
         const compare = (value: string) => (paths === win32 ? value.toLowerCase() : value)
-        const roots = [cwd, ...(config.allowedRoots ?? [])].map((root) => paths.resolve(root))
+        // Endpoints configured with allowedRoots before the scope was named
+        // retain that behavior when no explicit scope is set.
+        const extraRoots = config.fileAccess === 'workspace' ? [] : config.allowedRoots ?? []
+        const roots = [cwd, ...extraRoots.filter(root => paths.isAbsolute(root))].map(root => paths.resolve(root))
         const root = roots.find((root) => {
             const relative = paths.relative(compare(root), compare(path))
             return relative === '' || (!relative.startsWith(`..${paths.sep}`) && relative !== '..' && !paths.isAbsolute(relative))
