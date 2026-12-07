@@ -1,9 +1,9 @@
-import { useCallback, type ComponentPropsWithoutRef } from 'react'
+import type { ComponentPropsWithoutRef } from 'react'
 import { useHappyChatContext, useOptionalHappyChatContext } from '@/components/AssistantChat/context'
 import { InlineMediaPlayer } from '@/components/AssistantChat/messages/InlineMediaPlayer'
 import { ImagePreview } from '@/components/ImagePreview'
 import { parseCodexNativeSessionId } from '@/codex-native/session-key'
-import { mediaSourceCacheKey, useMediaSource } from '@/hooks/useMediaSource'
+import { useSessionMediaSource } from '@/hooks/useMediaSource'
 import { formatReadFileError } from '@/lib/files-i18n'
 import { getInlineMediaMimeType, isInlineVideoMimeType } from '@/lib/generatedInlineMedia'
 import { resolveSessionMarkdownHref } from '@/lib/markdown-href-policy'
@@ -54,8 +54,8 @@ type PreviewProps = {
     galleryId?: string
 }
 
-function MediaPreview({ src, mimeType, label, imageProps, linkedImage, galleryId, onError, sourceRevision }: Omit<PreviewProps, 'source'> & {
-    src: string; mimeType: string; onError?: () => boolean; sourceRevision?: number
+export function MediaPreview({ src, mimeType, label, imageProps, linkedImage, galleryId, onError, sourceRevision, fileName, fileSize }: Omit<PreviewProps, 'source'> & {
+    src: string; mimeType: string; onError?: () => boolean; sourceRevision?: number; fileName?: string; fileSize?: number
 }) {
     const { t } = useTranslation()
     if (mimeType.startsWith('image/')) {
@@ -66,7 +66,8 @@ function MediaPreview({ src, mimeType, label, imageProps, linkedImage, galleryId
         const name = label || t('media.displayed.image')
         return <ImagePreview
             src={src}
-            fileName={name}
+            fileName={fileName ?? name}
+            fileSize={fileSize}
             label={name}
             galleryId={galleryId}
             sourceRevision={sourceRevision}
@@ -85,10 +86,7 @@ function LocalMediaPreview({ source, ...preview }: PreviewProps) {
     const { api, sessionId, metadata } = useHappyChatContext()
     const { t } = useTranslation()
     const { src, mimeType } = source
-    const load = useCallback((signal: AbortSignal) => api.createSessionMediaUrl(sessionId, { path: src, mimeType }, signal),
-        [api, sessionId, src, mimeType])
-    const cacheKey = mediaSourceCacheKey(api, sessionId, { path: src, mimeType }, metadata?.nativeCodex)
-    const { url, error, onPlaybackError, sourceRevision } = useMediaSource(load, cacheKey)
+    const { url, error, onPlaybackError, sourceRevision } = useSessionMediaSource(api, sessionId, src, mimeType, metadata?.nativeCodex)
 
     if (url) return <MediaPreview {...preview} src={url} mimeType={mimeType} onError={onPlaybackError} sourceRevision={sourceRevision} />
     if (error !== undefined) return <span className="my-2 block text-sm text-[var(--app-hint)]" role="status">

@@ -37,6 +37,7 @@ export const RPC_METHODS = {
     UploadAbort: 'uploadAbort',
     DeleteUpload: 'deleteUpload',
     WorkspaceReadFile: 'workspace-read-file',
+    WorkspaceReadMedia: 'workspace-read-media',
     WorkspaceListDirectory: 'workspace-list-directory',
     WorkspaceStatFiles: 'workspace-stat-files',
     WorkspaceGitStatus: 'workspace-git-status',

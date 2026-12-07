@@ -1188,14 +1188,18 @@ export type GeneratedImageResponse = {
 
 export const MEDIA_CHUNK_BYTES = 256 * 1024
 
-export type MediaSource = { path: string } | { generatedImageId: string }
+export type MediaSource = { path: string; publishedArtifact?: true } | { generatedImageId: string }
 
-export type ReadMediaRequest = MediaSource & {
+type MediaRangeRequest = {
     range?: { offset: number; length: number; version: string }
 }
 
+export type ReadMediaRequest = MediaSource & MediaRangeRequest
+
+export type WorkspaceReadMediaRequest = { cwd: string; path: string; sessionPreview?: boolean } & MediaRangeRequest
+
 export type ReadMediaResponse =
-    | { success: true; size: number; version: string; mimeType?: string; content?: string }
+    | { success: true; size: number; version: string; modified?: number; mimeType?: string; content?: string }
     | { success: false; error: string }
 
 export type UploadFileResponse = {
