@@ -80,15 +80,17 @@ function renderCard(block: ToolGroupBlock, options?: {
     isSyncingTail?: boolean
     isLoadingMore?: boolean
     displayMode?: TerminalToolDisplayMode
+    codexPlan?: { id: string; implement: () => Promise<void> }
 }) {
     const loadOlderMessagesPreservingScroll = options?.loadOlder
         ?? vi.fn(async () => 'terminal-stop' as const)
     const ui = (nextBlock: ToolGroupBlock, displayMode = options?.displayMode ?? 'compact', sessionId = 'session-1') => (
         <I18nProvider>
             <HappyChatProvider value={{
-                api: {} as never,
+                api: { implementCodexPlan: options?.codexPlan?.implement } as never,
                 sessionId,
-                metadata: { path: 'repo', host: 'local' },
+                metadata: { path: 'repo', host: 'local', ...(options?.codexPlan ? { flavor: 'codex' } : {}) },
+                codexPlanProposalId: options?.codexPlan?.id,
                 terminalToolDisplayMode: displayMode,
                 showSessionSummaryInChat: false,
                 disabled: false,
@@ -109,6 +111,23 @@ function renderCard(block: ToolGroupBlock, options?: {
 describe('ToolGroupCard', () => {
     afterEach(() => {
         cleanup()
+    })
+
+    it.each(['minimal', 'compact', 'detailed'] as const)('reveals plan Markdown in %s view and keeps the active action visible while folded', async displayMode => {
+        const plan = makeToolBlock('proposal', 'ExitPlanMode', { plan: '# Review the settings\n\n- Confirm the behavior.' })
+        const [block] = buildVisibleChatBlocks([plan], { hasMoreMessages: false, groupingMode: 'grouped', toolGroupsCollapsed: true })
+        if (!isToolGroupBlock(block)) throw new Error('expected proposal group')
+        const implement = vi.fn(async () => {})
+        renderCard(block, { displayMode, codexPlan: { id: plan.tool.id, implement } })
+
+        const toggle = screen.getByRole('button', { name: /plan proposal/i })
+        expect(toggle).toHaveAttribute('aria-expanded', 'false')
+        expect(screen.queryByText('Confirm the behavior.')).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Implement plan' }))
+        await waitFor(() => expect(implement).toHaveBeenCalledWith('session-1', plan.tool.id))
+        fireEvent.click(toggle)
+        expect(await screen.findByRole('heading', { name: 'Review the settings' })).toBeInTheDocument()
+        expect(screen.getByText('Confirm the behavior.')).toBeInTheDocument()
     })
 
     it('renders a collapsed target-first header', () => {

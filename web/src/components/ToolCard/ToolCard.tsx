@@ -21,7 +21,7 @@ import { getToolResultViewComponent } from '@/components/ToolCard/views/_results
 import { formatTaskChildLabel, TaskStateIcon } from '@/components/ToolCard/helpers'
 import { toolDurationMs } from '@/components/ToolCard/toolDuration'
 import { formatDuration, formatMessageTimestampTitle } from '@/chat/presentation'
-import { isTerminalToolBlock } from '@/chat/toolGroups'
+import { isPlanProposalTool, isTerminalToolBlock } from '@/chat/toolGroups'
 import type { TerminalToolDisplayMode } from '@/hooks/useToolDisplayPreferences'
 import { usePointerFocusRing } from '@/hooks/usePointerFocusRing'
 import { getInputStringAny, truncate } from '@/lib/toolInputUtils'
@@ -568,7 +568,7 @@ function ToolCardInner(props: ToolCardProps) {
     const inlineDetailInvokerRef = useRef<HTMLElement | null>(null)
 
     const footer = <>
-        {(toolName === 'ExitPlanMode' || toolName === 'exit_plan_mode') && !permission ? <CodexPlanFooter planId={props.block.tool.id} /> : null}
+        {isPlanProposalTool(toolName) && !permission ? <CodexPlanFooter planId={props.block.tool.id} /> : null}
         {isAskUserQuestion && permission?.status === 'pending' ? (
             <AskUserQuestionFooter api={props.api} sessionId={props.sessionId} tool={props.block.tool} disabled={props.disabled} onDone={props.onDone} />
         ) : isRequestUserInput && permission?.status === 'pending' ? (

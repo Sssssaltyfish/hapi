@@ -300,6 +300,24 @@ describe('Codex activity headings', () => {
 })
 
 describe('buildVisibleChatBlocks', () => {
+    it('folds plans by preference in grouped and classified views, while approval stays separate', () => {
+        const read = makeToolBlock('read', 'Read')
+        const plan = makeToolBlock('plan', 'ExitPlanMode', { plan: '# Proposal' })
+        const approval = makeToolBlock('approval', 'exit_plan_mode', { plan: '# Approve me' })
+        approval.tool.permission = { id: 'approval-request', status: 'pending' }
+        approval.tool.state = 'pending'
+        const blocks = [read, plan, approval]
+        for (const collapsed of [true, false]) {
+            const options = { hasMoreMessages: false, toolGroupsCollapsed: collapsed }
+            expect(buildVisibleChatBlocks(blocks, { ...options, groupingMode: 'grouped' }))
+                .toMatchObject([{ kind: 'tool-group', tools: [read, plan], defaultOpen: !collapsed }, approval])
+            expect(buildVisibleChatBlocks(blocks, { ...options, groupingMode: 'classified' }))
+                .toMatchObject([read, { kind: 'tool-group', tools: [plan], defaultOpen: !collapsed }, approval])
+        }
+        expect(buildVisibleChatBlocks([read], { hasMoreMessages: false, groupingMode: 'grouped' })).toEqual([read])
+        expect(buildVisibleChatBlocks(blocks, { hasMoreMessages: false, groupingMode: 'legacy' })).toBe(blocks)
+    })
+
     it.each([
         ['canonical tools', [
             makeToolBlock('read-1', 'Read'),

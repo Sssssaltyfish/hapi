@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { getToolGroupEntries, getToolGroupEntryAnchor, isActiveNativeCodexReasoning, isNativeCodexReasoning, type ToolGroupBlock } from '@/chat/toolGroups'
+import { getToolGroupEntries, getToolGroupEntryAnchor, isActiveNativeCodexReasoning, isNativeCodexReasoning, isPlanProposalTool, type ToolGroupBlock } from '@/chat/toolGroups'
 import type { ChatToolCall, ToolCallBlock } from '@/chat/types'
 import { getCodexCommandActions, type CodexCommandAction } from '@/chat/codexCommandPresentation'
 import type { SessionMetadataSummary } from '@/types/api'
@@ -11,6 +11,8 @@ import { useResponseAnnotationSession } from '@/components/AssistantChat/Respons
 import { NativeReasoning, NativeReasoningPreview } from '@/components/AssistantChat/messages/NativeReasoning'
 import { CompactCodexAgentToolRow, getToolTimingDetails, ToolDetailDialogContent, ToolInlinePreview, ToolStatusIcon, ToolTimingSummary, toolStatusColorClass } from '@/components/ToolCard/ToolCard'
 import { getToolPresentation } from '@/components/ToolCard/knownTools'
+import { CodexPlanFooter } from '@/components/ToolCard/CodexPlanFooter'
+import { PermissionFooter, permissionFooterContent } from '@/components/ToolCard/PermissionFooter'
 import type { TerminalToolDisplayMode } from '@/hooks/useToolDisplayPreferences'
 import { formatGroupedHeaderSummary, formatGroupedHeaderTitle, safeGroupedLabelValue } from '@/components/ToolCard/groupedPresentation'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -200,10 +202,12 @@ function GroupedToolRow(props: {
     metadata: SessionMetadataSummary | null
     mode: TerminalToolDisplayMode
     exploration: boolean
+    footer?: ReactNode
     onSelect: (id: string, invoker: HTMLElement) => void
 }) {
     const { block, mode, metadata } = props
     const minimal = mode === 'minimal'
+    const proposal = isPlanProposalTool(block.tool.name)
     const openDetails = (invoker: HTMLElement) => props.onSelect(block.id, invoker)
     const header = props.exploration && !minimal && block.tool.name !== 'CodexReasoning'
         ? <CodexExplorationRows tool={block} onSelect={openDetails} />
@@ -228,7 +232,8 @@ function GroupedToolRow(props: {
     return (
         <div className="flex min-w-0 flex-col gap-1" data-hapi-scroll-anchor={getToolGroupEntryAnchor(block)}>
             {header}
-            {mode === 'detailed' && <ToolInlinePreview block={block} metadata={metadata} className="mx-2" onOpenDetails={openDetails} />}
+            {(proposal || mode === 'detailed') && <ToolInlinePreview block={block} metadata={metadata} className="mx-2" onOpenDetails={openDetails} />}
+            {props.footer}
         </div>
     )
 }
@@ -272,6 +277,7 @@ export function ToolGroupCard(props: {
     }, [selectedTool, props.metadata, t])
 
     const toolCount = props.block.tools.length
+    const proposals = props.block.tools.filter(tool => isPlanProposalTool(tool.tool.name))
     const activityCount = entries.filter(entry => entry.kind === 'agent-event').length
     const browserCount = entries.filter(entry => entry.kind === 'agent-text').length
     const latestReasoning = entries.findLast(entry => entry.kind === 'agent-reasoning')
@@ -280,8 +286,9 @@ export function ToolGroupCard(props: {
         : ctx.liveRunnerReasoningId === latestReasoning.id)
     const running = runningTool || reasoningActive
     const reasoningPreview = reasoningActive ? latestReasoning.text : undefined
-    const primaryTitle = toolCount > 0 ? formatGroupedHeaderTitle(props.block, t)
-        : t(latestReasoning || browserCount ? 'toolGroup.workProcess' : 'toolGroup.agentActivity')
+    const primaryTitle = proposals.length === 1 && entries.length === 1 ? t('tool.plan.proposal')
+        : toolCount > 0 ? formatGroupedHeaderTitle(props.block, t)
+            : t(latestReasoning || browserCount ? 'toolGroup.workProcess' : 'toolGroup.agentActivity')
     const minimalState = props.block.summary.errorCount > 0 ? 'error'
         : props.block.summary.pendingCount > 0 ? 'pending'
             : running ? 'running' : 'completed'
@@ -426,6 +433,9 @@ export function ToolGroupCard(props: {
                                         metadata={props.metadata}
                                         mode={ctx.terminalToolDisplayMode}
                                         exploration={exploration}
+                                        footer={isPlanProposalTool(tool.tool.name) && permissionFooterContent(tool.tool.permission, tool.tool.name, tool.tool.input) ? (
+                                            <PermissionFooter api={ctx.api} sessionId={ctx.sessionId} metadata={props.metadata} tool={tool.tool} disabled={ctx.disabled} onDone={ctx.onRefresh} />
+                                        ) : undefined}
                                         onSelect={(id, invoker) => {
                                             detailInvoker.current = invoker
                                             setSelectedToolId(id)
@@ -437,6 +447,10 @@ export function ToolGroupCard(props: {
                     </CardContent>
                 )}
             </DisclosureContent>
+
+            {proposals.map(({ tool }) => !tool.permission && (
+                <CodexPlanFooter key={tool.id} planId={tool.id} className="mx-3 mb-3" />
+            ))}
 
             <Dialog open={selectedTool !== null} onOpenChange={(nextOpen) => {
                 if (!nextOpen) {

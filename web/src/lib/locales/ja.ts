@@ -798,6 +798,7 @@ export default {
   'tool.rejected': '拒否済み',
   'tool.cancel': 'キャンセル',
   'tool.exitPlan': 'プランモードを終了',
+  'tool.plan.proposal': 'プランの提案',
   'tool.plan.implement': 'プランを実装',
   'tool.plan.continue': 'プランを続ける',
   'tool.patch': 'パッチ',
