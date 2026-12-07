@@ -50,6 +50,7 @@ import type { SuggestionRequestContext } from '@/hooks/useActiveSuggestions'
 import { getRunnerWorkspaceSuggestions } from '@/hooks/queries/runnerWorkspaceSuggestions'
 import { agyRuleSuggestions } from '@/lib/agyRuleSuggestions'
 import { useSendMessage, type SendErrorInfo } from '@/hooks/mutations/useSendMessage'
+import { resolveQuoteInputCapability } from '@/lib/quoteInputCapabilities'
 import type { ComposerSendError } from '@/components/AssistantChat/HappyComposer'
 import { ApiError } from '@/api/client'
 import type { MessageDeliveryMode } from '@hapi/protocol'
@@ -750,9 +751,10 @@ function HapiSessionPage() {
         retryMessage,
         isSending,
     } = useSendMessage(api, sessionId, {
+        quoteInputFormat: resolveQuoteInputCapability(session?.metadata).format,
         isSessionThinking: session?.thinking ?? false,
+        onDraftSent: clearDraftsAfterSend,
         onSuccess: (sentSessionId) => {
-            clearDraftsAfterSend(sentSessionId, sessionId)
             // 中文注释：一旦用户已经在 Hapi 内继续这个 Codex 会话，就清除"刚从 Codex 导入"的标记。
             clearCodexImportedSession(session?.metadata?.codexSessionId)
             // A successful send supersedes any previously-rendered error

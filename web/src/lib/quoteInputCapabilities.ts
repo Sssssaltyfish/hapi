@@ -1,4 +1,4 @@
-import { appendBlockquote, appendResponseAnnotation, type ResponseAnnotation } from './responseAnnotations'
+import { appendBlockquote, appendResponseAnnotation, splitResponseAnnotations, type ResponseAnnotation } from './responseAnnotations'
 
 export type QuoteInputCapability = {
     format: 'codex-response-annotations' | 'hapi-response-annotations' | 'plain-text'
@@ -39,4 +39,13 @@ export function appendSelectionQuote(draft: string, selection: ResponseAnnotatio
     return capability.format !== 'plain-text'
         ? appendResponseAnnotation(draft, selection)
         : appendBlockquote(draft, selection.text)
+}
+
+/** File quotes stay editable in the draft even when the provider only accepts text. */
+export function formatQuoteInputText(text: string, format?: QuoteInputCapability['format']): string {
+    if (format !== 'plain-text') return text
+    const { body, annotations } = splitResponseAnnotations(text)
+    return annotations.reduce((message, selection) => (
+        appendBlockquote(message, selection.text) + (selection.annotation ?? '')
+    ), body)
 }

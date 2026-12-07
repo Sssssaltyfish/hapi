@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import type { GitCommandResponse } from '@/types/api'
@@ -31,8 +31,12 @@ import { parseCodexNativeSessionId } from '@/codex-native/session-key'
 import { readSessionFile } from '@/api/sessionFiles'
 import { useSession } from '@/hooks/queries/useSession'
 import { ResourceSelectionQuote } from '@/components/ResourceSelectionQuote'
-import { appendSelectionQuote, resolveQuoteInputCapability } from '@/lib/quoteInputCapabilities'
-import { getDraft, saveDraft } from '@/lib/composer-drafts'
+import { ResponseAnnotationCards } from '@/components/AssistantChat/ResponseAnnotationCards'
+import { useResponseAnnotationDraft } from '@/hooks/useResponseAnnotationDraft'
+import { appendResponseAnnotation, type ResponseAnnotation } from '@/lib/responseAnnotations'
+import { getDraft, subscribeDrafts } from '@/lib/composer-drafts'
+import { updateComposerDraftTextSnapshot } from '@/lib/composer-draft-transfer'
+import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 
 const MAX_COPYABLE_FILE_BYTES = 1_000_000
 const FILE_SCROLL_KEY_PREFIX = 'hapi-file-scroll-'
@@ -235,7 +239,14 @@ export default function FilePage() {
     const goBack = useAppGoBack()
     const { sessionId } = useParams({ from: '/sessions/$sessionId/file' })
     const navigate = useNavigate()
-    const returnToComposer = () => { void navigate({ to: '/sessions/$sessionId', params: { sessionId } }) }
+    const returnToComposer = () => { void navigate({ to: '/sessions/$sessionId', params: { sessionId }, ...PRESERVE_SESSION_SIDEBAR_SCROLL }) }
+    const readDraft = useCallback(() => getDraft(sessionId), [sessionId])
+    const draft = useSyncExternalStore(subscribeDrafts, readDraft, readDraft)
+    const writeDraft = useCallback((text: string) => updateComposerDraftTextSnapshot(sessionId, text), [sessionId])
+    const annotationDraft = useResponseAnnotationDraft(draft, writeDraft)
+    const addQuote = (annotation: ResponseAnnotation) => writeDraft(appendResponseAnnotation(readDraft(), annotation))
+    const quoteScope = useRef<HTMLDivElement>(null)
+    const touchQuoteContainer = useRef<HTMLDivElement>(null)
     const keyedNativeIdentity = parseCodexNativeSessionId(sessionId)
     const sessionQuery = useSession(api, sessionId)
     const nativeIdentity = keyedNativeIdentity ?? sessionQuery.session?.metadata?.nativeCodex ?? null
@@ -561,10 +572,7 @@ export default function FilePage() {
                             className="mb-3 rounded-md bg-amber-500/10 p-2 text-xs text-[var(--app-hint)]"
                         />
                     ) : null}
-                    <ResourceSelectionQuote source={`${displayMode === 'diff' ? 'Diff' : 'File'}: ${filePath}`} onQuote={annotation => {
-                        saveDraft(sessionId, appendSelectionQuote(getDraft(sessionId), annotation, resolveQuoteInputCapability(session?.metadata)))
-                        returnToComposer()
-                    }}>
+                    <div ref={quoteScope} className="min-w-0" data-hapi-resource-quote="true">
                     {missingPath ? (
                         <div className="text-sm text-[var(--app-hint)]">{t('file.page.missingPath')}</div>
                     ) : loading ? (
@@ -595,7 +603,8 @@ export default function FilePage() {
                         ) : (
                             decodedContent ? (
                                 htmlFile && !showMarkdownSource ? (
-                                    <HtmlFilePreview sessionId={sessionId} filePath={filePath} html={decodedContent} metadata={session?.metadata} onQuoted={returnToComposer} />
+                                    <HtmlFilePreview sessionId={sessionId} filePath={filePath} html={decodedContent}
+                                        onQuote={addQuote} touchQuoteContainer={touchQuoteContainer} />
                                 ) : markdownFile && !showMarkdownSource ? (
                                     <div className="markdown-content">
                                         {canCopyContent ? (
@@ -652,9 +661,26 @@ export default function FilePage() {
                     ) : (
                         <div className="text-sm text-[var(--app-hint)]">{t('file.page.noChanges')}</div>
                     )}
-                    </ResourceSelectionQuote>
+                    </div>
                 </div>
             </div>
+            <div ref={touchQuoteContainer} />
+            <ResourceSelectionQuote key={`${sessionId}:${filePath}:${staged}:${displayMode}:${markdownMode}`} scope={quoteScope}
+                source={`${displayMode === 'diff' ? 'Diff' : 'File'}: ${filePath}`} onQuote={addQuote} />
+            {annotationDraft.annotations.length > 0 ? <div className="shrink-0 border-t border-[var(--app-divider)] bg-[var(--app-bg)] pb-[var(--route-safe-area-bottom,env(safe-area-inset-bottom))]">
+                <div className="mx-auto w-full max-w-content px-4">
+                    <div className="max-h-[min(14rem,35dvh)] overflow-y-auto pt-2" data-hapi-nested-scroll="true">
+                        <ResponseAnnotationCards annotations={annotationDraft.annotations}
+                            onAnnotationChange={annotationDraft.setAnnotation} onRemove={annotationDraft.remove} />
+                    </div>
+                    <div className="flex justify-end py-1">
+                        <button type="button" onClick={returnToComposer}
+                            className="rounded-md px-2 py-1 text-xs text-[var(--app-link)] hover:bg-[var(--app-secondary-bg)]">
+                            {t('session.view.returnToChat')}
+                        </button>
+                    </div>
+                </div>
+            </div> : null}
         </div>
     )
 }

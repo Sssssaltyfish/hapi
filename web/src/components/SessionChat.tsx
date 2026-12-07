@@ -109,6 +109,7 @@ import {
 import { useTranslation } from '@/lib/use-translation'
 import { useOptionalAddToast } from '@/lib/toast-context'
 import { useSessionInputTranslation } from '@/hooks/useSessionInputTranslation'
+import { resolveQuoteInputCapability } from '@/lib/quoteInputCapabilities'
 import type { SendMessageAcceptance } from '@/hooks/mutations/useSendMessage'
 import { handoffComposerDraft, transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { SessionHeader } from '@/components/SessionHeader'
@@ -2792,6 +2793,7 @@ function SessionChatInner(props: SessionChatProps) {
                         key={`composer-${props.session.id}`}
                         sessionId={props.session.id}
                         canRestoreAttachments={props.session.active}
+                        quoteInputFormat={resolveQuoteInputCapability(props.session.metadata).format}
                         isAborting={isAborting}
                         attachmentsEnabled={attachmentAdapter !== undefined}
                         onUploadDraftSnapshot={(text, attachments) => {

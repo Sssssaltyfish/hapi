@@ -78,6 +78,7 @@ import type { AttachmentRetryHandler } from './AttachmentItem'
 import { useResponseAnnotationDraft } from '@/hooks/useResponseAnnotationDraft'
 import { ResponseAnnotationCards } from './ResponseAnnotationCards'
 import { splitResponseAnnotations } from '@/lib/responseAnnotations'
+import { formatQuoteInputText, type QuoteInputCapability } from '@/lib/quoteInputCapabilities'
 import { useLongPasteAttachment } from '@/hooks/useLongPasteAttachment'
 
 export interface TextInputState {
@@ -309,6 +310,7 @@ export function HappyComposer(props: {
     focusInputRef?: MutableRefObject<(() => void) | null>
     onUploadDraftSnapshot?: (text: string, attachments: AttachmentDraftInput[]) => void
     canRestoreAttachments?: boolean
+    quoteInputFormat?: QuoteInputCapability['format']
     /** False when SessionChat has no attachment adapter for this session. */
     attachmentsEnabled?: boolean
     attachmentsDisabled?: boolean
@@ -586,11 +588,12 @@ export function HappyComposer(props: {
         onTextChange: setComposerText,
         sendMessage: async (sessionId: string, text: string, deliveryMode?: MessageDeliveryMode) => {
             if (props.voiceTranscriptionApi) {
-                await sendVoiceMessage(props.voiceTranscriptionApi, sessionId, text, deliveryMode)
+                await sendVoiceMessage(props.voiceTranscriptionApi, sessionId, formatQuoteInputText(text, props.quoteInputFormat), deliveryMode)
             }
         }
     }), [
         props.voiceTranscriptionApi,
+        props.quoteInputFormat,
         voiceInput.provider,
         voiceInput.transcriptionMode,
         getCurrentComposerText,

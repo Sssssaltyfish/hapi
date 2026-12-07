@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { PropsWithChildren } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@/lib/i18n-context'
 import { formatFileMetadata } from '@/lib/file-metadata'
 import { encodeBase64 } from '@/lib/utils'
-import { getDraft, saveDraft } from '@/lib/composer-drafts'
+import { clearDraft, getDraft, saveDraft } from '@/lib/composer-drafts'
 import { splitResponseAnnotations } from '@/lib/responseAnnotations'
 import FilePage from './file'
 
@@ -20,13 +21,17 @@ const encodedPath = encodeBase64(filePath)
 const encodedContent = encodeBase64(sampleMarkdown)
 const fileSize = 1024
 const fileModified = 1_784_175_060_000
+let nextEntry = 0
+let route: { entryKey: string; path: string; line?: number }
 
 vi.mock('@tanstack/react-router', () => ({
+    useLocation: () => route.entryKey,
     useNavigate: () => navigateMock,
     useRouter: () => undefined,
     useParams: () => ({ sessionId: 'session-1' }),
     useSearch: () => ({
-        path: encodedPath,
+        path: route.path,
+        line: route.line,
         staged: undefined,
     }),
 }))
@@ -34,7 +39,7 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('@/lib/app-context', () => ({
     useAppContext: () => ({
         api: {
-            getSession: vi.fn(async () => ({ session: { id: 'session-1', metadata: { path: '/repo', host: 'local', flavor: 'agy', capabilities: { responseAnnotations: true } } } })),
+            getSession: vi.fn(async () => ({ session: { id: 'session-1', metadata: { path: '/repo', host: 'local', flavor: 'claude' } } })),
             getGitDiffFile: getGitDiffFileMock,
             readSessionFile: readSessionFileMock,
         },
@@ -69,18 +74,18 @@ function renderWithProviders() {
             queries: { retry: false },
         },
     })
-    return render(
+    const wrapper = ({ children }: PropsWithChildren) => (
         <QueryClientProvider client={queryClient}>
-            <I18nProvider>
-                <FilePage />
-            </I18nProvider>
+            <I18nProvider>{children}</I18nProvider>
         </QueryClientProvider>
     )
+    return render(<FilePage />, { wrapper })
 }
 
 describe('FilePage markdown preview', () => {
     beforeEach(() => {
         vi.clearAllMocks()
+        route = { entryKey: `entry-${++nextEntry}`, path: encodedPath }
         getGitDiffFileMock.mockResolvedValue({ success: true, stdout: '' })
         readSessionFileMock.mockResolvedValue({
             success: true,
@@ -150,24 +155,41 @@ describe('FilePage markdown preview', () => {
         expect(errorToggle).not.toHaveTextContent(tail)
     })
 
-    it('quotes selected source with its file and lines, preserving the draft and returning to chat', async () => {
+    it('keeps an editable file quote on the file page and restores it with the conversation draft', async () => {
         saveDraft('session-1', 'Review this')
-        renderWithProviders()
+        const view = renderWithProviders()
         await screen.findByTestId('markdown-preview')
         fireEvent.click(screen.getByRole('button', { name: 'Source' }))
         const code = await screen.findByRole('code')
         const range = document.createRange()
         range.setStart(code.firstChild!, 2)
         range.setEnd(code.firstChild!, 9)
+        Object.defineProperty(range, 'getClientRects', { value: () => [new DOMRect(180, 220, 80, 24)] })
         const selection = window.getSelection()!
         selection.removeAllRanges()
         selection.addRange(range)
         fireEvent(document, new Event('selectionchange'))
+        expect(screen.getByRole('toolbar')).toHaveStyle({ left: '180px', top: '186px' })
         fireEvent.click(screen.getByRole('button', { name: 'Quote selected text' }))
-        const draft = splitResponseAnnotations(getDraft('session-1'))
-        expect(draft.body).toBe('Review this')
-        expect(draft.annotations).toEqual([{ text: 'File: docs/README.md · L1–1\n\nHeading' }])
-        expect(navigateMock).toHaveBeenCalledWith({ to: '/sessions/$sessionId', params: { sessionId: 'session-1' } })
+        expect(navigateMock).not.toHaveBeenCalled()
+        expect(screen.getByRole('code')).toBe(code)
+        expect(screen.getByTestId('response-annotation-cards')).toHaveTextContent('File: docs/README.md · L1–1 Heading')
+        fireEvent.change(screen.getByRole('textbox', { name: 'Notes for quote 1' }), { target: { value: 'Explain the heading' } })
+        expect(splitResponseAnnotations(getDraft('session-1'))).toEqual({
+            body: 'Review this',
+            annotations: [{ text: 'File: docs/README.md · L1–1\n\nHeading', annotation: 'Explain the heading' }],
+        })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Return to conversation' }))
+        expect(navigateMock).toHaveBeenCalledWith(expect.objectContaining({ to: '/sessions/$sessionId', params: { sessionId: 'session-1' } }))
+        view.unmount()
+        const restoredView = renderWithProviders()
+        expect(screen.getByRole('textbox', { name: 'Notes for quote 1' })).toHaveValue('Explain the heading')
+        fireEvent.click(screen.getByRole('button', { name: 'Remove quote' }))
+        expect(screen.queryByTestId('response-annotation-cards')).not.toBeInTheDocument()
+        expect(getDraft('session-1')).toBe('Review this')
+        restoredView.unmount()
+        clearDraft('session-1')
     })
 
     it('uses the shared code-wrap preference for the source preview', async () => {

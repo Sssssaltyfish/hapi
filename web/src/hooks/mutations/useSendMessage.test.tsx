@@ -4,6 +4,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { useSendMessage, type SendMessageAcceptance } from './useSendMessage'
 import { ApiError, type ApiClient } from '@/api/client'
+import { appendResponseAnnotation } from '@/lib/responseAnnotations'
+import { clearDraftsAfterSend } from '@/lib/clearDraftsAfterSend'
+import { getDraft, saveDraft } from '@/lib/composer-drafts'
 
 vi.mock('@/lib/message-window-store', () => ({
     appendOptimisticMessage: vi.fn(),
@@ -63,6 +66,47 @@ describe('useSendMessage', () => {
 
         await waitFor(() => {
             expect(onSuccess).toHaveBeenCalledWith('session-A')
+        })
+    })
+
+    it('keeps a file quote saved while an accepted send is waiting for its POST response', async () => {
+        const sessionId = 'file-quote-after-send'
+        const request = deferred<void>()
+        const api = createMockApi(() => request.promise)
+        const onSuccess = vi.fn()
+        saveDraft(sessionId, 'First draft')
+        const { result } = renderHook(
+            () => useSendMessage(api, sessionId, { onDraftSent: clearDraftsAfterSend, onSuccess }),
+            { wrapper: createWrapper() },
+        )
+
+        await act(async () => { expect(await result.current.sendMessage('First draft')).toBeTruthy() })
+        const next = appendResponseAnnotation('', { text: 'File: README.md\n\nHeading' })
+        saveDraft(sessionId, next)
+        request.resolve()
+
+        await waitFor(() => expect(onSuccess).toHaveBeenCalledWith(sessionId))
+        expect(getDraft(sessionId)).toBe(next)
+    })
+
+    it('projects queued quotes to plain text for delivery and restores the editable draft on failure', async () => {
+        const draft = appendResponseAnnotation('Review this', { text: 'File: README.md\n\nHeading', annotation: 'Explain it' })
+        const error = new Error('Connection lost')
+        const sendMessage = vi.fn(async () => { throw error })
+        const onError = vi.fn()
+        const { result } = renderHook(
+            () => useSendMessage(createMockApi(sendMessage), 'session-A', { quoteInputFormat: 'plain-text', onError }),
+            { wrapper: createWrapper() },
+        )
+
+        const scheduledAt = Date.now() + 60_000
+        await act(async () => { await result.current.sendMessage(draft, undefined, scheduledAt) })
+
+        await waitFor(() => {
+            expect(sendMessage).toHaveBeenCalledExactlyOnceWith(
+                'session-A', 'Review this\n\n> File: README.md\n> \n> Heading\n\nExplain it', 'local-id-1', undefined, scheduledAt, 'queue',
+            )
+            expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: draft, error, scheduledAt, deliveryMode: 'queue' }))
         })
     })
 
@@ -842,10 +886,12 @@ describe('useSendMessage', () => {
         })
     })
 
-    it('preserves scheduledAt when retrying a failed scheduled message', async () => {
+    it('preserves scheduledAt and leaves the active draft alone when retrying a failed scheduled message', async () => {
         const sendMock = vi.fn(async () => {})
         const api = createMockApi(sendMock)
         const scheduledAt = Date.now() + 5 * 60_000
+        const onDraftSent = vi.fn()
+        const onSuccess = vi.fn()
 
         const { getMessageWindowState } = await import('@/lib/message-window-store')
         vi.mocked(getMessageWindowState).mockReturnValueOnce({
@@ -863,7 +909,7 @@ describe('useSendMessage', () => {
         } as never)
 
         const { result } = renderHook(
-            () => useSendMessage(api, 'session-A'),
+            () => useSendMessage(api, 'session-A', { onDraftSent, onSuccess }),
             { wrapper: createWrapper() },
         )
 
@@ -872,8 +918,9 @@ describe('useSendMessage', () => {
         })
 
         await waitFor(() => {
-            expect(sendMock).toHaveBeenCalled()
+            expect(onSuccess).toHaveBeenCalledWith('session-A')
         })
+        expect(onDraftSent).not.toHaveBeenCalled()
 
         // api.sendMessage(sessionId, text, localId, attachments, scheduledAt, deliveryMode)
         expect(sendMock).toHaveBeenCalledWith(
