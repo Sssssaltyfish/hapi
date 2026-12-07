@@ -20,7 +20,7 @@ afterEach(() => { window.getSelection()?.removeAllRanges(); vi.clearAllMocks(); 
 it('keeps touch quoting in a transient chat action row while preserving native menus and selection handles', () => {
     platform.isTouch = true
     const scope = createRef<HTMLDivElement>()
-    const { container } = render(<><div ref={scope}><div data-hapi-message-role="assistant">First selected words</div></div><SelectedTextQuote scope={scope} /></>)
+    const { container } = render(<><div ref={scope}><div data-hapi-message-role="assistant" data-hapi-quote-body>First selected words</div></div><SelectedTextQuote scope={scope} /></>)
     expect(screen.queryByRole('toolbar')).toBeNull()
     const node = scope.current!.firstChild!.firstChild!
     const range = document.createRange()
@@ -57,7 +57,7 @@ it('keeps touch quoting in a transient chat action row while preserving native m
 it('keeps source navigation and side questions for a code block in an ordinary reply', () => {
     context.metadata = { flavor: 'codex', nativeCodex: {} }
     const scope = createRef<HTMLDivElement>()
-    render(<><div ref={scope}><div data-hapi-message-role="assistant"><div data-hapi-response-item-id="real-native-id"><pre data-hapi-code-block="true">Before selected after</pre></div></div></div><SelectedTextQuote scope={scope} onSideQuestion={vi.fn()} /></>)
+    render(<><div ref={scope}><div data-hapi-message-role="assistant"><div data-hapi-quote-body data-hapi-response-item-id="real-native-id"><pre data-hapi-code-block="true">Before selected after</pre></div></div></div><SelectedTextQuote scope={scope} onSideQuestion={vi.fn()} /></>)
     const node = scope.current!.querySelector('pre')!.firstChild!
     const range = document.createRange()
     range.setStart(node, 7)
@@ -80,7 +80,7 @@ it('keeps source navigation and side questions for a code block in an ordinary r
 it.each(['codex', 'agy'])('keeps source-free selection cards for runner %s without inventing item IDs', (flavor) => {
     context.metadata = { flavor, capabilities: { responseAnnotations: flavor === 'agy' } }
     const scope = createRef<HTMLDivElement>()
-    render(<><div ref={scope}><div data-hapi-message-role="assistant">Runner response</div></div><SelectedTextQuote scope={scope} /></>)
+    render(<><div ref={scope}><div data-hapi-message-role="assistant" data-hapi-quote-body>Runner response</div></div><SelectedTextQuote scope={scope} /></>)
     const range = document.createRange()
     range.selectNodeContents(scope.current!.firstChild!)
     window.getSelection()!.addRange(range)
@@ -91,7 +91,7 @@ it.each(['codex', 'agy'])('keeps source-free selection cards for runner %s witho
 
 it('quotes selected assistant text into the existing draft without submitting', () => {
     const scope = createRef<HTMLDivElement>()
-    render(<><div ref={scope}><div data-hapi-message-role="assistant">Line one<br />Line two</div></div><SelectedTextQuote scope={scope} /></>)
+    render(<><div ref={scope}><div data-hapi-message-role="assistant" data-hapi-quote-body>Line one<br />Line two</div></div><SelectedTextQuote scope={scope} /></>)
     const range = document.createRange()
     range.selectNodeContents(scope.current!.firstChild!)
     window.getSelection()!.addRange(range)
@@ -105,7 +105,7 @@ it('quotes selected assistant text into the existing draft without submitting', 
 it('opens a side question with the selection and leaves the main draft alone', () => {
     const scope = createRef<HTMLDivElement>()
     const ask = vi.fn()
-    render(<><div ref={scope}><p data-hapi-message-role="assistant">Why here?</p></div><SelectedTextQuote scope={scope} onSideQuestion={ask} /></>)
+    render(<><div ref={scope}><p data-hapi-message-role="assistant" data-hapi-quote-body>Why here?</p></div><SelectedTextQuote scope={scope} onSideQuestion={ask} /></>)
     const range = document.createRange()
     range.selectNodeContents(scope.current!.firstChild!)
     window.getSelection()!.addRange(range)
@@ -123,4 +123,20 @@ it('does not quote a selection outside this conversation', () => {
     window.getSelection()!.addRange(range)
     fireEvent(document, new Event('selectionchange'))
     expect(screen.queryByRole('button', { name: 'Quote selected text' })).toBeNull()
+})
+
+it('only offers actions for reply text and tool output within the same assistant message', () => {
+    const scope = createRef<HTMLDivElement>()
+    render(<><div ref={scope}><div data-hapi-message-role="assistant">
+        <p data-hapi-quote-body>The answer</p><time>09:15</time>
+        <div data-hapi-code-block><span>Tool status</span><code data-hapi-resource-text>actual output</code></div>
+    </div></div><SelectedTextQuote scope={scope} /></>)
+    for (const [label, eligible] of [['The answer', true], ['09:15', false], ['Tool status', false], ['actual output', true]] as const) {
+        const range = document.createRange()
+        range.selectNodeContents(screen.getByText(label))
+        window.getSelection()!.removeAllRanges()
+        window.getSelection()!.addRange(range)
+        fireEvent(document, new Event('selectionchange'))
+        expect(Boolean(screen.queryByRole('toolbar'))).toBe(eligible)
+    }
 })

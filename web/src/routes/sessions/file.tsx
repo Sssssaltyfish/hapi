@@ -494,6 +494,13 @@ function FileView({ entryKey }: { entryKey: string }) {
                                 >
                                     {t('file.page.tab.preview')}
                                 </button>
+                                {markdownFile && !showMarkdownSource && canCopyContent ? (
+                                    <button type="button" className={`ml-auto ${downloadClassName}`}
+                                        onClick={() => copyContent(decodedContent)}
+                                        title={t('file.page.copyContent')} aria-label={t('file.page.copyContent')}>
+                                        {contentCopied ? <CheckIcon className="h-3.5 w-3.5" /> : <CopyIcon className="h-3.5 w-3.5" />}
+                                    </button>
+                                ) : null}
                             </>
                         ) : null}
                     </div>
@@ -550,17 +557,7 @@ function FileView({ entryKey }: { entryKey: string }) {
                                     <HtmlFilePreview sessionId={sessionId} filePath={filePath} html={decodedContent}
                                         onQuote={addQuote} touchQuoteContainer={touchQuoteContainer} />
                                 ) : markdownFile && !showMarkdownSource ? (
-                                    <div className="markdown-content">
-                                        {canCopyContent ? (
-                                            <div className="mb-3 overflow-hidden rounded-md">
-                                                <FileContentHeader
-                                                    label={t('file.page.tab.preview')}
-                                                    copied={contentCopied}
-                                                    copyLabel={t('file.page.copyContent')}
-                                                    onCopy={() => copyContent(decodedContent)}
-                                                />
-                                            </div>
-                                        ) : null}
+                                    <div className="markdown-content" data-hapi-quote-body="true">
                                         <MarkdownRenderer
                                             content={decodedContent}
                                             standalone

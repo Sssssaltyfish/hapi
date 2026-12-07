@@ -71,7 +71,7 @@ export const NativeReasoning = memo(function NativeReasoning({ block, active = i
     }, [block.id, expansion, followsPreference, inline, open, saved])
 
     return (
-        <div data-hapi-scroll-anchor={getToolGroupEntryAnchor(block)} data-hapi-share-exclude="true" className={cn('min-w-0', className)}>
+        <div data-hapi-scroll-anchor={getToolGroupEntryAnchor(block)} data-hapi-quote-body="true" data-hapi-share-exclude="true" className={cn('min-w-0', className)}>
             <div ref={widthRef} className="relative min-w-0 overflow-hidden">
                 {!hasBlockStructure && (
                     <span
