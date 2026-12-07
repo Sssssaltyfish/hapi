@@ -1,7 +1,6 @@
 import { useEffect, useState, type RefObject } from 'react'
-import { createPortal } from 'react-dom'
 import { useAui, useAuiState } from '@assistant-ui/react'
-import { useTranslation } from '@/lib/use-translation'
+import { selectionEndRect, selectionQuotePosition, SelectionQuoteToolbar, type SelectionQuotePosition } from '@/components/SelectionQuoteToolbar'
 import { useOptionalHappyChatContext } from './context'
 import { responseAnnotationFromRange, type ResponseAnnotation } from '@/lib/responseAnnotations'
 import { appendSelectionQuote, resolveQuoteInputCapability } from '@/lib/quoteInputCapabilities'
@@ -9,14 +8,13 @@ import { usePlatform } from '@/hooks/usePlatform'
 import { subscribeSelectionChange } from '@/lib/selection-events'
 import { resourceAnnotationFromRange } from '@/lib/resource-selection'
 
-type QuoteSelection = { annotation: ResponseAnnotation; position?: { left: number; top: number } }
+type QuoteSelection = { annotation: ResponseAnnotation; position?: SelectionQuotePosition }
 
 export function SelectedTextQuote({ scope, onSideQuestion }: { scope: RefObject<HTMLElement | null>; onSideQuestion?: (text: string) => void }) {
     const api = useAui()
     const draft = useAuiState(state => state.composer.text)
     const ctx = useOptionalHappyChatContext()
     const { isTouch } = usePlatform()
-    const { t } = useTranslation()
     const [selected, setSelected] = useState<QuoteSelection | null>(null)
     useEffect(() => {
         const update = () => {
@@ -48,11 +46,7 @@ export function SelectedTextQuote({ scope, onSideQuestion }: { scope: RefObject<
                 setSelected({ annotation })
                 return
             }
-            const rects = typeof range.getClientRects === 'function' ? Array.from(range.getClientRects()) : []
-            const rect = rects.at(-1) ?? (typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : start.getBoundingClientRect())
-            const left = Math.max(8, Math.min(rect.left, window.innerWidth - (onSideQuestion ? 200 : 150)))
-            const top = rect.top >= 40 ? rect.top - 34 : Math.min(window.innerHeight - 36, rect.bottom + 6)
-            setSelected({ annotation, position: { left, top } })
+            setSelected({ annotation, position: selectionQuotePosition(selectionEndRect(range, start), Boolean(onSideQuestion)) })
         }
         const unsubscribe = subscribeSelectionChange(update)
         document.addEventListener('scroll', update, true)
@@ -68,19 +62,10 @@ export function SelectedTextQuote({ scope, onSideQuestion }: { scope: RefObject<
         window.getSelection()?.removeAllRanges()
         setSelected(null)
     }
-    const actions = <div role="toolbar" aria-label={t('message.quoteSelection')}
-        data-hapi-selection-actions="true" style={selected.position}
-        className={isTouch ? 'flex shrink-0 select-none items-center gap-1 px-3 py-1' : 'fixed z-50 flex select-none rounded-md bg-[var(--app-bg)] shadow-md'}
-        onPointerDown={event => event.preventDefault()} onMouseDown={event => event.preventDefault()}>
-        <button type="button" className="rounded-md px-2 py-1 text-xs hover:bg-[var(--app-secondary-bg)]" onClick={() => {
+    return <SelectionQuoteToolbar position={selected.position}
+        onQuote={() => {
             api.composer().setText(appendSelectionQuote(draft, selected.annotation, resolveQuoteInputCapability(ctx?.metadata)))
             clear()
-        }}>{t('message.quoteSelection')}</button>
-        {onSideQuestion && <button type="button" className="rounded-md px-2 py-1 text-xs hover:bg-[var(--app-secondary-bg)]"
-            onClick={() => { onSideQuestion(selected.annotation.text); clear() }}>/btw</button>}
-    </div>
-    // This component is mounted immediately after the transcript viewport.
-    // The touch action stays outside the selectable content and reserves its
-    // own compact row, avoiding a second popup beside the native selection UI.
-    return isTouch ? actions : createPortal(actions, document.body)
+        }}
+        onSideQuestion={onSideQuestion ? () => { onSideQuestion(selected.annotation.text); clear() } : undefined} />
 }

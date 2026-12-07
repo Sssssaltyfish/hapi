@@ -13,6 +13,10 @@ import { usePlatform } from '@/hooks/usePlatform'
 import type { MessageDeliveryMode } from '@hapi/protocol'
 import { getRetryDeliveryMode } from '@/lib/messageDelivery'
 import { optimisticUserMessage } from '@/lib/optimisticUserMessage'
+import { formatQuoteInputText, type QuoteInputCapability } from '@/lib/quoteInputCapabilities'
+import { captureDraftForSend, type SentComposerDraft } from '@/lib/clearDraftsAfterSend'
+import { getDraft } from '@/lib/composer-drafts'
+import { getLiveComposerDraft } from '@/hooks/useComposerDraft'
 
 type SendMessageInput = {
     sessionId: string
@@ -22,6 +26,7 @@ type SendMessageInput = {
     attachments?: AttachmentMetadata[]
     scheduledAt?: number | null
     deliveryMode: MessageDeliveryMode
+    composerDrafts?: SentComposerDraft[]
 }
 
 export type SendMessageAcceptance = {
@@ -91,12 +96,14 @@ export type SessionResolvedContext = {
 }
 
 type UseSendMessageOptions = {
+    quoteInputFormat?: QuoteInputCapability['format']
     resolveSessionId?: (sessionId: string) => Promise<ResolvedSession>
     onSessionResolved?: (
         sessionId: string,
         context: SessionResolvedContext,
     ) => void | Promise<void | SessionResolution>
     onBlocked?: (reason: BlockedReason) => void
+    onDraftSent?: (drafts: readonly SentComposerDraft[]) => void
     onSuccess?: (sessionId: string) => void
     onError?: (info: SendErrorInfo) => void
     isSessionThinking?: boolean
@@ -176,6 +183,11 @@ export function useSendMessage(
     const isSessionThinkingRef = useRef(options?.isSessionThinking ?? false)
     isSessionThinkingRef.current = options?.isSessionThinking ?? false
 
+    const completeSend = (input: SendMessageInput) => {
+        if (input.composerDrafts) options?.onDraftSent?.(input.composerDrafts)
+        options?.onSuccess?.(input.sessionId)
+    }
+
     const mutation = useMutation({
         mutationFn: async (input: SendMessageInput) => {
             if (!api) {
@@ -183,7 +195,7 @@ export function useSendMessage(
             }
             await api.sendMessage(
                 input.sessionId,
-                input.text,
+                formatQuoteInputText(input.text, options?.quoteInputFormat),
                 input.localId,
                 input.attachments,
                 input.scheduledAt,
@@ -203,7 +215,7 @@ export function useSendMessage(
                     ? 'sent' : context?.successStatus ?? 'sent'
             )
             haptic.notification('success')
-            options?.onSuccess?.(input.sessionId)
+            completeSend(input)
         },
         onError: (error, input) => {
             const echo = findMessageByLocalId(input.sessionId, input.localId)
@@ -211,7 +223,7 @@ export function useSendMessage(
                 // The hub already published the row or the runner consumed it.
                 // A lost POST response must not restore a duplicate draft.
                 updateMessageStatus(input.sessionId, input.localId, echo.invokedAt == null ? 'queued' : 'sent')
-                options?.onSuccess?.(input.sessionId)
+                completeSend(input)
                 return
             }
             // Attachment sends keep the legacy failed-bubble UX: the
@@ -270,6 +282,9 @@ export function useSendMessage(
         const createdAt = Date.now()
         let targetSessionId = sessionId
         let sendAttachments = attachments
+        const liveText = getLiveComposerDraft(sessionId)?.getText().trim()
+        const ownsText = !liveText || liveText === text.trim()
+        const composerDrafts = options?.onDraftSent ? [captureDraftForSend(sessionId, attachments?.map(item => item.id) ?? [], ownsText)] : undefined
         if (options?.resolveSessionId) {
             resolveGuardRef.current = true
             setIsResolving(true)
@@ -290,6 +305,14 @@ export function useSendMessage(
                     }
                     if (resolution?.attachments) {
                         sendAttachments = resolution.attachments
+                    }
+                    if (composerDrafts && options.onSessionResolved) {
+                        // A resume can persist the submitted snapshot under its
+                        // target ID. Claim that copy only while it still matches.
+                        const moved = captureDraftForSend(targetSessionId, sendAttachments?.map(item => item.id) ?? [],
+                            ownsText && getDraft(targetSessionId).trim() === text.trim())
+                        if (targetSessionId !== sessionId) composerDrafts.push(moved)
+                        else if (moved.savedRevision !== undefined) composerDrafts[0] = moved
                     }
                 }
             } catch (error) {
@@ -327,6 +350,7 @@ export function useSendMessage(
             attachments: sendAttachments,
             scheduledAt,
             deliveryMode,
+            composerDrafts,
         })
         return { attemptId: localId }
     }
