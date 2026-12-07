@@ -330,11 +330,18 @@ export function isInteractiveToolBlock(block: ToolCallBlock): boolean {
         || block.children.some(child => child.kind === 'tool-call' && isInteractiveToolBlock(child))
 }
 
+export function isPlanProposalTool(name: string): boolean {
+    return name === 'ExitPlanMode' || name === 'exit_plan_mode'
+}
+
 export function isEligibleForToolGrouping(block: ToolCallBlock, groupingMode?: ToolGroupingMode): boolean {
     const normalizedName = normalizeToolIdentifier(block.tool.name)
+    if (isInteractiveToolBlock(block)) return false
+    if (isPlanProposalTool(block.tool.name)) {
+        return groupingMode === 'grouped' || groupingMode === 'classified'
+    }
     if (PLAN_TOOL_NAMES.has(normalizedName)) return false
     if (MILESTONE_TOOL_NAMES.has(normalizedName)) return false
-    if (isInteractiveToolBlock(block)) return false
     if (isSubagentToolName(block.tool.name) || AGENT_TOOL_NAMES.has(normalizedName)) {
         return groupingMode === 'grouped' || (groupingMode !== undefined
             && blockMetadata(block)?.nativeCodexRecord === true && NATIVE_ROUTINE_AGENT_TOOL_NAMES.has(normalizedName))
@@ -376,7 +383,7 @@ function getGroupingEntry(block: ChatBlock, groupingMode: ToolGroupingMode | und
         return groupReasoning && !isInteractiveToolBlock(block) ? block : null
     }
     if (block.kind === 'tool-call' && isEligibleForToolGrouping(block, groupingMode)) {
-        if (groupingMode === 'classified' && !isCodexExplorationTool(block)) return null
+        if (groupingMode === 'classified' && !isPlanProposalTool(block.tool.name) && !isCodexExplorationTool(block)) return null
         return block
     }
     if (block.kind === 'agent-reasoning' && groupReasoning) return block
@@ -482,7 +489,8 @@ export function buildVisibleChatBlocks(
             && ((index === 0 && options.hasMoreMessages) || cursor === blocks.length)
             ? previousGroups.find(group => group.steps?.some(({ block }) => block.kind === 'agent-event' && block.id === entry.id))
             : undefined
-        if (entries.length < 2 && groupingFamily !== 'codex-exploration' && !clippedActivityGroup) {
+        const isStandaloneProposal = entry.kind === 'tool-call' && isPlanProposalTool(entry.tool.name)
+        if (entries.length < 2 && !isStandaloneProposal && groupingFamily !== 'codex-exploration' && !clippedActivityGroup) {
             visibleBlocks.push(block)
             continue
         }

@@ -957,6 +957,7 @@ export default {
   'tool.rejected': 'Отклонено',
   'tool.cancel': 'Отмена',
   'tool.exitPlan': 'Выйти из режима плана',
+  'tool.plan.proposal': 'Предложенный план',
   'tool.plan.implement': 'Реализовать план',
   'tool.plan.continue': 'Продолжить планирование',
   'tool.patch': 'Патч',

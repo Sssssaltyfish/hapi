@@ -33,7 +33,7 @@ function latestActiveReasoning(entries: NativeItemEntry[], activeTurnId?: string
     return undefined
 }
 
-type ProjectionCache = WeakMap<NativeItemEntry, { messages: DecryptedMessage[]; activeReasoningId?: string }>
+type ProjectionCache = WeakMap<NativeItemEntry, { messages: DecryptedMessage[]; activeReasoningId?: string; planStreaming: boolean }>
 
 /** Reuse the projection of immutable entries retained by this native chat. */
 export function createNativeItemProjector() {
@@ -113,18 +113,21 @@ export function projectNativeItems(
     for (const entry of entries) {
         const { item } = entry
         const activeReasoningId = activeReasoning?.entry === entry ? activeReasoning.id : undefined
+        const completed =
+            entry.completedAtMs != null || item.status === 'completed' || item.status === 'failed'
+        // Older plan items may have neither a status nor a timestamp.
+        const planStreaming = item.type === 'plan' && activeTurnId !== undefined && entry.turnId === activeTurnId
+            && !completed && entry.textStreamCompleted !== true
         // Question tools depend on replies and runtime state outside this entry.
         const entryCache = item.type === 'agentMessage' && Array.isArray(item.questions) ? undefined : cache
         const cached = entryCache?.get(entry)
-        if (cached && cached.activeReasoningId === activeReasoningId) {
+        if (cached && cached.activeReasoningId === activeReasoningId && cached.planStreaming === planStreaming) {
             for (const message of cached.messages) messages.push(message)
             continue
         }
         const messageStart = messages.length
         const id = `native:${item.id}`
         const at = entry.startedAtMs ?? entry.completedAtMs ?? entry.observedAtMs ?? 0
-        const completed =
-            entry.completedAtMs != null || item.status === 'completed' || item.status === 'failed'
         const savedPath = item.type === 'imageGeneration' && completed && item.status !== 'failed'
             && typeof item.savedPath === 'string' && item.savedPath.trim() ? item.savedPath : undefined
         const collaboration = item.type === 'collabAgentToolCall' ? nativeCollaborationTool(item) : null
@@ -251,7 +254,7 @@ export function projectNativeItems(
                 item.status === 'failed' || Boolean(item.error))
         } else if (item.type === 'plan') {
             const text = nativeText(item.text)
-            if (text) add(id, at, { type: 'message', message: text, turn_id: entry.turnId })
+            if (text.trim()) tool(id, at, 'ExitPlanMode', { plan: text }, null, !planStreaming, entry.turnId, entry.completedAtMs)
         } else {
             tool(
                 id,
@@ -264,7 +267,7 @@ export function projectNativeItems(
                 entry.completedAtMs
             )
         }
-        entryCache?.set(entry, { messages: messages.slice(messageStart), activeReasoningId })
+        entryCache?.set(entry, { messages: messages.slice(messageStart), activeReasoningId, planStreaming })
     }
     for (const request of requests) {
         const id = String(request.id)

@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import { normalizeDecryptedMessage } from '@/chat/normalize'
 import { reduceChatBlocks } from '@/chat/reducer'
+import { buildVisibleChatBlocks } from '@/chat/toolGroups'
 import type { NormalizedMessage } from '@/chat/types'
 import { buildMaterializedTimelineRows } from '@/lib/assistant-runtime'
 import { StableChatTimeline } from '@/lib/stable-chat-timeline'
@@ -114,6 +115,27 @@ it('keeps native patch paths, diffs and failure output through the chat pipeline
             input: { changes: { [path]: change } },
             result: { status: 'failed', stderr: 'Hunk did not match' },
         },
+    }])
+})
+
+it('folds a streamed Native plan in place and retains the final Markdown without requesting approval', () => {
+    const plan = { id: 'plan', type: 'plan', text: '# Draft plan' }
+    const draftEntry = { turnId: 'turn', startedAtMs: 100, item: plan }
+    const project = createNativeItemProjector()
+    const show = (entry: NativeItemEntry, activeTurnId?: string) => {
+        const { messages, requests } = project([entry], [], true, undefined, activeTurnId)
+        const normalized = messages.map(normalizeDecryptedMessage).filter((message): message is NormalizedMessage => message !== null)
+        const { blocks } = reduceChatBlocks(normalized, { requests })
+        expect(requests).toEqual({})
+        return buildVisibleChatBlocks(blocks, { hasMoreMessages: false, groupingMode: 'grouped', toolGroupsCollapsed: true })
+    }
+    const draft = show(draftEntry, 'turn')
+    expect(draft).toMatchObject([{ kind: 'tool-group', tools: [{ tool: { state: 'running' } }] }])
+    expect(show(draftEntry)).toMatchObject([{ kind: 'tool-group', tools: [{ tool: { state: 'completed' } }] }])
+    const final = show({ ...draftEntry, textStreamCompleted: true, item: { ...plan, text: '# Final plan' } }, 'turn')
+    expect(final).toMatchObject([{
+        kind: 'tool-group', id: draft[0].id, defaultOpen: false,
+        tools: [{ tool: { name: 'ExitPlanMode', state: 'completed', input: { plan: '# Final plan' } } }],
     }])
 })
 
