@@ -17,8 +17,8 @@ export interface Suggestion {
     sessionMention?: { id: string; title: string }
     /** An interactive row that changes the menu instead of inserting text. */
     action?: { expanded: boolean; onSelect: () => void }
-    /** Native commands share the normal composer submit path when selected. */
-    submitOnSelect?: boolean
+    /** Run this command independently of the surrounding composer draft. */
+    invokeOnSelect?: boolean
 }
 
 export interface SuggestionRequestContext {
@@ -36,6 +36,7 @@ interface SuggestionInput {
     autoSelectFirst: boolean
     allowEmptyQuery: boolean
     version: number
+    queryVersion: number
 }
 
 interface SuggestionOptions {
@@ -43,6 +44,7 @@ interface SuggestionOptions {
     autoSelectFirst?: boolean  // If true, automatically select first item when suggestions appear
     wrapAround?: boolean       // If true, wrap around when reaching top/bottom
     allowEmptyQuery?: boolean  // If true, allow empty string queries
+    keepResultsOnHandlerChange?: boolean // Keep results for the current query while its source refreshes
 }
 
 /**
@@ -109,7 +111,8 @@ export function useActiveSuggestions(
         clampSelection = true,
         autoSelectFirst = true,
         wrapAround = true,
-        allowEmptyQuery = false
+        allowEmptyQuery = false,
+        keepResultsOnHandlerChange = false,
     } = options
 
     const latestInputRef = useRef<SuggestionInput>({
@@ -119,6 +122,7 @@ export function useActiveSuggestions(
         autoSelectFirst,
         allowEmptyQuery,
         version: 0,
+        queryVersion: 0,
     })
     const expandedGroups = useRef(new Set<SuggestionGroup>())
 
@@ -141,6 +145,7 @@ export function useActiveSuggestions(
                 autoSelectFirst,
                 allowEmptyQuery,
                 version: latestInput.version + 1,
+                queryVersion: latestInput.query === query ? latestInput.queryVersion : latestInput.queryVersion + 1,
             }
         }
     }, [query, handler, clampSelection, autoSelectFirst, allowEmptyQuery])
@@ -296,14 +301,15 @@ export function useActiveSuggestions(
 
     const stateMatchesInput = state.input !== null
         && state.input.query === query
-        && state.input.handler === handler
         && state.input.clampSelection === clampSelection
         && state.input.autoSelectFirst === autoSelectFirst
         && state.input.allowEmptyQuery === allowEmptyQuery
-        && state.input.version === currentInputVersion
+        && ((state.input.handler === handler && state.input.version === currentInputVersion)
+            || (keepResultsOnHandlerChange && latestInput.query === query
+                && state.input.queryVersion === latestInput.queryVersion))
 
-    // Hide published suggestions as soon as a new input renders. Keep the old state
-    // internally so the replacement result can still preserve selection by key.
+    // A new query always hides previous results. A catalog refresh for the same
+    // query can leave its current rows visible until the replacement arrives.
     if (query === null || (!allowEmptyQuery && query === '') || !stateMatchesInput) {
         return [[], -1, moveUp, moveDown, clear, expandGroup] as const
     }

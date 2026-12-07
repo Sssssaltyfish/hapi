@@ -18,8 +18,8 @@ it('uses typed goal actions and the existing collaboration mode API without send
     await act(async () => { await result.current.controlGoal({ action: 'pause' }) })
     expect(controlCodexGoal).toHaveBeenCalledExactlyOnceWith('session', { action: 'pause' })
     expect(result.current.goal?.status).toBe('paused')
-    await act(async () => { await result.current.leavePlan() })
-    expect(setCollaborationMode).toHaveBeenCalledExactlyOnceWith('session', 'default')
+    await act(async () => { await result.current.setPlan(false); await result.current.setPlan(true) })
+    expect(setCollaborationMode.mock.calls).toEqual([['session', 'default'], ['session', 'plan']])
 })
 
 it('opens the editor for a missing goal and keeps edit mutations separate from resume', async () => {

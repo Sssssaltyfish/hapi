@@ -11,15 +11,17 @@ const STOP_CHARACTERS = ['\n', ',', '(', ')', '[', ']', '{', '}', '<', '>', ';',
 
 /** Rich-composer mirror uses U+FFFC for session atoms — hard word boundary. */
 const MENTION_MIRROR_CHAR = '\uFFFC'
+const SLASH_WORD = /^\/(?:[_:-]*[a-z0-9][\w:-]*)?/i
 
 function isHardStopChar(char: string): boolean {
-    return char === MENTION_MIRROR_CHAR || STOP_CHARACTERS.includes(char)
+    return char === MENTION_MIRROR_CHAR || STOP_CHARACTERS.includes(char) || /[，。！？；：（）【】《》、]/u.test(char)
 }
 
 function isPrefixBoundaryBefore(content: string, index: number): boolean {
     if (index === 0) return true
     const prev = content.charAt(index - 1)
-    return prev === ' ' || prev === '\n' || prev === MENTION_MIRROR_CHAR
+    if (content[index] === '@' || content[index] === '/') return /\s/u.test(prev)
+    return /\s/u.test(prev) || (prev !== '.' && isHardStopChar(prev))
 }
 
 interface Selection {
@@ -59,7 +61,7 @@ function findActiveWordStart(
             return Math.max(startIndex, periodIndex) + 1
         }
         // Soft space boundary (same as historical textarea behavior).
-        if (char === ' ') {
+        if (/\s/u.test(char)) {
             if (spaceIndex >= 0) {
                 return Math.max(spaceIndex, periodIndex) + 1
             }
@@ -69,6 +71,7 @@ function findActiveWordStart(
         }
         // Prefix at a word boundary
         if (prefixes.includes(char) && isPrefixBoundaryBefore(content, startIndex)) {
+            if (char === '/' && spaceIndex >= 0) return spaceIndex + 1
             return char === '@' || periodIndex < 0 ? startIndex : periodIndex + 1
         }
         startIndex--
@@ -89,7 +92,6 @@ function findActiveWordEnd(
     if (wordStartPos !== undefined && wordStartPos >= 0 && wordStartPos < content.length) {
         isFilePath = content.charAt(wordStartPos) === '@'
     }
-
     while (endIndex < content.length) {
         const char = content.charAt(endIndex)
 
@@ -99,7 +101,7 @@ function findActiveWordEnd(
             continue
         }
 
-        if (char === ' ' || isHardStopChar(char)) {
+        if (/\s/u.test(char) || isHardStopChar(char)) {
             break
         }
         endIndex++
@@ -134,23 +136,13 @@ export function findActiveWord(
     // Check if the word starts with one of our prefixes
     if (activeWordPart.length > 0) {
         const firstChar = activeWordPart.charAt(0)
-        if (prefixes.includes(firstChar)) {
-            // Find where the word ends after the cursor
-            // Pass the start position to help determine if this is a file path
-            const endIndex = findActiveWordEnd(content, selection.end, startIndex)
+        if (prefixes.includes(firstChar) && isPrefixBoundaryBefore(content, startIndex)) {
+            const endIndex = firstChar === '/'
+                ? startIndex + (SLASH_WORD.exec(content.slice(startIndex))?.[0].length ?? 0)
+                : findActiveWordEnd(content, selection.end, startIndex)
+            if (endIndex < selection.end) return undefined
             const fullWord = content.substring(startIndex, endIndex)
 
-            // Don't return just the prefix character alone
-            if (activeWordPart.length === 1 && fullWord.length === 1) {
-                return {
-                    word: fullWord,
-                    activeWord: activeWordPart,
-                    offset: startIndex,
-                    length: fullWord.length,
-                    activeLength: activeWordPart.length,
-                    endOffset: endIndex
-                } // Return single prefix to show suggestions immediately
-            }
             return {
                 word: fullWord,
                 activeWord: activeWordPart,

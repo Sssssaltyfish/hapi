@@ -141,6 +141,20 @@ describe('RichComposerInput controlled synchronization', () => {
         window.getSelection()?.removeAllRanges()
     })
 
+    it('updates the mirror when the caret moves without a mouse or keyboard event', () => {
+        const value = '保留草稿 /pl 后续'
+        const onMirrorChange = vi.fn()
+        render(<RichComposerInput value={value} onValueChange={() => {}} onMirrorChange={onMirrorChange} />)
+
+        const editor = screen.getByTestId('rich-composer-input')
+        editor.focus()
+        const tokenEnd = '保留草稿 /pl'.length
+        placeCaret(editor.firstChild as Text, tokenEnd)
+        fireEvent(document, new Event('selectionchange'))
+
+        expect(onMirrorChange).toHaveBeenLastCalledWith({ text: value, selection: { start: tokenEnd, end: tokenEnd } })
+    })
+
     it('preserves a middle-caret DOM input through its synchronous controlled echo and accepts later external replacement', () => {
         render(<SynchronousControlledHarness />)
 

@@ -825,7 +825,7 @@ function SessionChatInner(props: SessionChatProps) {
             const filtered = suggestions.filter(value => value.text !== '/btw' || value.source !== 'builtin')
             if (sideQuestionSupported && 'btw'.startsWith(query.slice(1).toLowerCase()) && !filtered.some(value => value.text === '/btw')) {
                 filtered.push({ key: '/btw', text: '/btw', label: '/btw', source: 'builtin',
-                    description: t('sideQuestion.description'), submitOnSelect: true })
+                    description: t('sideQuestion.description'), invokeOnSelect: true })
             }
             return filtered
         }
@@ -3053,6 +3053,9 @@ function SessionChatInner(props: SessionChatProps) {
                                 return sideQuestion.ask(btw[1] ?? '') ? 'handled' : 'failed'
                             }
                             if (native?.onSubmitCommand) return native.onSubmitCommand(text)
+                            if (runnerControls.enabled && /^\s*\/plan\s*$/i.test(text)) {
+                                return runnerControls.setPlan(true).then(success => success ? 'handled' as const : 'failed' as const)
+                            }
                             if (runnerControls.goalControlsAvailable) {
                                 const command = parseCodexThreadCommand(text)
                                 if (command?.command === 'goal' && command.action === 'show') {

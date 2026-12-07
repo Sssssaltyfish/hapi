@@ -79,8 +79,8 @@ export function useSlashCommands(
         // the /slash-commands RPC can stall for its full 30s timeout when the
         // CLI is wedged, and the menu must show cached + built-in commands
         // immediately - the refreshed list flows in via query state.
-        if (queryText === '/') {
-            void query.refetch()
+        if (queryText === '/' && api && sessionId) {
+            void query.refetch({ cancelRefetch: false })
         }
 
         const searchTerm = queryText.startsWith('/')
@@ -94,8 +94,9 @@ export function useSlashCommands(
             description: cmd.description ?? (cmd.source === 'builtin' ? undefined : 'Custom command'),
             content: cmd.content,
             source: cmd.source,
-            submitOnSelect: cmd.source === 'builtin' && (
+            invokeOnSelect: cmd.source === 'builtin' && (
                 (agentType === 'codex' && (cmd.name === 'plan' || cmd.name === 'goal'))
+                || (agentType !== 'codex' && cmd.name === 'approve')
                 || (agentType === 'agy' && (cmd.name === 'artifact' || cmd.name === 'diff' || isAgyReportCommand(cmd.name)))
             )
         })
@@ -118,7 +119,7 @@ export function useSlashCommands(
             .filter(item => item.score < Infinity)
             .sort((a, b) => a.score - b.score)
             .map(({ cmd }) => suggestion(cmd))
-    }, [agentType, commands, query.refetch])
+    }, [agentType, api, commands, query.refetch, sessionId])
 
     return {
         commands,

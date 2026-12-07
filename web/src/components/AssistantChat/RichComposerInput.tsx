@@ -49,7 +49,8 @@ export type RichComposerInputHandle = {
     ) => { text: string; selection: ComposerSelection }
     applyPlainSuggestion: (
         suggestionText: string,
-        prefixes?: string[]
+        prefixes?: string[],
+        addSpace?: boolean
     ) => { text: string; selection: ComposerSelection }
 }
 
@@ -740,6 +741,22 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         }
     }, [onMirrorChange, onValueChange])
 
+    const emitSelection = useCallback(() => {
+        const root = rootRef.current
+        if (!root || composingRef.current || !root.contains(document.activeElement)) return
+        const selection = window.getSelection()
+        if (!selection?.rangeCount || !root.contains(selection.anchorNode) || !root.contains(selection.focusNode)) return
+        onMirrorChange({
+            text: mirrorComposerSegments(segmentsFromEditor(root)),
+            selection: getMirrorSelection(root),
+        })
+    }, [onMirrorChange])
+
+    useEffect(() => {
+        document.addEventListener('selectionchange', emitSelection)
+        return () => document.removeEventListener('selectionchange', emitSelection)
+    }, [emitSelection])
+
     const recordNativeEdit = useCallback((root: HTMLElement, inputType: string) => {
         const kind = inputType.startsWith('insert')
             ? 'insert'
@@ -861,14 +878,14 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
             const serialized = commitSegments(root, result.segments, result.selection)
             return { text: serialized, selection: result.selection }
         },
-        applyPlainSuggestion: (suggestionText, prefixes = ['@', '/', '$']) => {
+        applyPlainSuggestion: (suggestionText, prefixes = ['@', '/', '$'], addSpace = true) => {
             const root = rootRef.current
             if (!root) {
                 return { text: value, selection: { start: value.length, end: value.length } }
             }
             const segments = segmentsFromEditor(root)
             const selection = getMirrorSelection(root)
-            const result = insertPlainTextInComposerSegments(segments, selection, suggestionText, prefixes)
+            const result = insertPlainTextInComposerSegments(segments, selection, suggestionText, prefixes, addSpace)
             recordUndo(segments, selection)
             const serialized = commitSegments(root, result.segments, result.selection)
             return { text: serialized, selection: result.selection }
@@ -1151,24 +1168,8 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
                     onEdit?.()
                     emitFromDom()
                 }}
-                onKeyUp={() => {
-                    const root = rootRef.current
-                    if (!root || composingRef.current) return
-                    const segments = segmentsFromEditor(root)
-                    onMirrorChange({
-                        text: mirrorComposerSegments(segments),
-                        selection: getMirrorSelection(root),
-                    })
-                }}
-                onMouseUp={() => {
-                    const root = rootRef.current
-                    if (!root) return
-                    const segments = segmentsFromEditor(root)
-                    onMirrorChange({
-                        text: mirrorComposerSegments(segments),
-                        selection: getMirrorSelection(root),
-                    })
-                }}
+                onKeyUp={emitSelection}
+                onMouseUp={emitSelection}
             />
             {mentionTooltip && typeof document !== 'undefined'
                 ? createPortal(
