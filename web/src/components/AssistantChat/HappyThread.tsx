@@ -1164,7 +1164,7 @@ export function HappyThread(props: {
     }, [])
 
     const isReadyForAutomaticCoverage = useCallback((): boolean => {
-        return !isSyncingTailRef.current
+        return !pendingReadingPositionRef.current && !isSyncingTailRef.current
             && !isLoadingMoreRef.current
             && appliedMessagesVersionRef.current === messagesVersionRef.current
             && !(rawMessagesCountRef.current > 0 && isAwaitingInitialTailCommit())
@@ -1387,6 +1387,10 @@ export function HappyThread(props: {
         let wheelLatched = false
 
         const cancelSearchRecentering = () => {
+            if (pendingReadingPositionRef.current) {
+                pendingReadingPositionRef.current = null
+                userCancelledInitialTailRef.current = true
+            }
             for (const timer of searchTargetScrollTimersRef.current) {
                 window.clearTimeout(timer)
             }
@@ -1423,6 +1427,12 @@ export function HappyThread(props: {
 
         const handleScroll = () => {
             const { scrollTop, scrollHeight, clientHeight } = viewport
+            // Materializing a saved row can briefly put the viewport at a
+            // history edge. Only a reader gesture may interrupt restoration.
+            if (pendingReadingPositionRef.current) {
+                lastScrollTopRef.current = scrollTop
+                return
+            }
             const previousScrollTop = lastScrollTopRef.current
             const movingUp = scrollTop < previousScrollTop
             const movingDown = scrollTop > previousScrollTop
@@ -2016,18 +2026,19 @@ export function HappyThread(props: {
             if (!viewport) return
             initialScrollSessionRef.current = props.sessionId
             const sessionId = props.sessionId
-            const isCurrent = () => sessionIdRef.current === sessionId && pendingReadingPositionRef.current === saved
+            const isCurrent = () => viewport.isConnected && sessionIdRef.current === sessionId && pendingReadingPositionRef.current === saved
             void (async () => {
-                if (saved.anchor) {
-                    let found = await virtualThreadRef.current?.ensureRow(saved.anchor.id, isCurrent)
-                    if (!found && saved.historyLocator && isCurrent()) {
-                        await virtualThreadRef.current?.hydrateLocator(saved.historyLocator)
-                        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-                        found = await virtualThreadRef.current?.ensureRow(saved.anchor.id, isCurrent)
-                    }
+                const { anchor, historyLocator } = saved
+                const thread = virtualThreadRef.current
+                let aligned = false
+                if (anchor && thread) {
+                    aligned = await thread.ensureRow(anchor.id, isCurrent, {
+                        reveal: element => restoreScrollAnchor(element, anchor),
+                        locate: historyLocator ? () => thread.hydrateLocator(historyLocator) : undefined,
+                    })
                 }
                 if (!isCurrent()) return
-                if (!saved.anchor || !restoreScrollAnchor(viewport, saved.anchor)) viewport.scrollTop = saved.scrollTop
+                if (!aligned && !(anchor && restoreScrollAnchor(viewport, anchor))) viewport.scrollTop = saved.scrollTop
                 pendingReadingPositionRef.current = null
                 lastScrollTopRef.current = viewport.scrollTop
                 setShowScrollToBottom(true)

@@ -9,11 +9,11 @@ export const PRESERVE_SESSION_SIDEBAR_SCROLL = {
 
 export const SESSION_SIDEBAR_HIDDEN = 'hidden' as const
 
-export function sessionFileNavigation(sessionId: string, fromFileBrowser: boolean) {
+export function sessionFileNavigation(sessionId: string) {
     return {
         to: '/sessions/$sessionId/file' as const,
         params: { sessionId },
-        ...(fromFileBrowser ? { state: { sessionFileParent: sessionId } } : {}),
+        state: { sessionFileParent: sessionId },
         ...PRESERVE_SESSION_SIDEBAR_SCROLL,
     }
 }

@@ -7,7 +7,9 @@
  */
 
 import { COMMON_FILE_EXTENSIONS, decodeFilePathCandidateHref, decodeFilePathHref } from '@/lib/remark-file-path-links'
-import { isWindowsAbsolutePath, resolveAbsoluteFilePath, resolveLexicalPath } from '@/lib/file-path'
+import { isWindowsAbsolutePath, isWithinWorkspace, resolveAbsoluteFilePath, resolveLexicalPath } from '@/lib/file-path'
+
+export { isWithinWorkspace } from '@/lib/file-path'
 
 export type MarkdownHrefDecision =
     | { action: 'navigate' }
@@ -125,18 +127,6 @@ export function expandTildePath(path: string, workspacePath: string | null | und
     if (!home) return null
     return path === '~' ? home : resolveAbsoluteFilePath(home, path.slice(2))
 }
-export function isWithinWorkspace(absPath: string, workspacePath: string): boolean {
-    const windows = isWindowsAbsolutePath(workspacePath)
-    const normalize = (value: string) => {
-        const path = resolveLexicalPath(value, windows)
-        return windows ? path?.replace(/\\/g, '/').toLowerCase() : path
-    }
-    const target = normalize(absPath)
-    const root = normalize(workspacePath)
-    if (!target || !root) return false
-    return target === root || target.startsWith(root.replace(/\/$/, '') + '/')
-}
-
 function isRepoRelativeCandidate(path: string): boolean {
     if (path.includes('://')) return false
     if (path.startsWith('/') || path.startsWith('~/') || path === '~') return false

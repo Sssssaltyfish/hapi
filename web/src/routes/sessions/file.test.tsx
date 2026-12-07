@@ -22,7 +22,7 @@ const encodedContent = encodeBase64(sampleMarkdown)
 const fileSize = 1024
 const fileModified = 1_784_175_060_000
 let nextEntry = 0
-let route: { entryKey: string; path: string; line?: number }
+let route: { entryKey: string; path: string; line?: number; staged?: boolean }
 
 vi.mock('@tanstack/react-router', () => ({
     useLocation: () => route.entryKey,
@@ -32,7 +32,7 @@ vi.mock('@tanstack/react-router', () => ({
     useSearch: () => ({
         path: route.path,
         line: route.line,
-        staged: undefined,
+        staged: route.staged,
     }),
 }))
 
@@ -134,6 +134,7 @@ describe('FilePage markdown preview', () => {
     })
 
     it('collapses long preview errors until clicked', async () => {
+        route.staged = false
         const tail = 'FULL ERROR TAIL'
         const longError = `Command failed: git diff --no-ext-diff -- TASKS.md ${'diagnostic '.repeat(30)}${tail}`
         getGitDiffFileMock.mockResolvedValue({ success: false, error: longError })
@@ -235,5 +236,43 @@ describe('FilePage markdown preview', () => {
         })
         const secondScrollRegion = document.querySelector('[data-hapi-file-scroll="true"]') as HTMLElement
         expect(secondScrollRegion.scrollTop).toBe(123)
+    })
+
+    it('returns to each history entry’s view and position when navigating between files', async () => {
+        route.staged = true
+        const markdownEntry = route
+        const textEntry = { entryKey: 'linked-text', path: encodeBase64('guide.txt'), line: 10 }
+        getGitDiffFileMock.mockResolvedValue({ success: true, stdout: '@@ -1 +1 @@\n-before\n+after' })
+        readSessionFileMock.mockImplementation(async (_: string, path: string) => ({
+            success: true,
+            content: path === filePath ? encodedContent : encodeBase64('Linked text'),
+        }))
+        const view = renderWithProviders()
+        await screen.findByText('after')
+        fireEvent.click(screen.getByRole('button', { name: 'File' }))
+        await screen.findByTestId('markdown-preview')
+        const currentScrollRegion = () => view.container.querySelector<HTMLElement>('[data-hapi-file-scroll]')!
+        currentScrollRegion().scrollTop = 123
+
+        const goToEntry = (entry: typeof route) => {
+            route = entry
+            view.rerender(<FilePage />)
+        }
+        goToEntry(textEntry)
+        expect(await screen.findByRole('code')).toHaveTextContent('Linked text')
+        currentScrollRegion().scrollTop = 456
+
+        goToEntry(markdownEntry)
+        await screen.findByTestId('markdown-preview')
+        expect(currentScrollRegion().scrollTop).toBe(123)
+
+        goToEntry(textEntry)
+        expect(await screen.findByRole('code')).toHaveTextContent('Linked text')
+        expect(currentScrollRegion().scrollTop).toBe(456)
+
+        // Opening the same Markdown file again should use its initial diff view.
+        goToEntry({ ...markdownEntry, entryKey: 'fresh-markdown' })
+        await screen.findByText('after')
+        expect(currentScrollRegion().scrollTop).toBe(0)
     })
 })

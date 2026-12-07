@@ -57,3 +57,31 @@ export function resolveAbsoluteFilePath(
         ? joinPosix(root, relativePath)
         : joinWindows(root, relativePath)
 }
+
+export function isWithinWorkspace(absPath: string, workspacePath: string): boolean {
+    const windows = isWindowsAbsolutePath(workspacePath)
+    const normalize = (value: string) => {
+        const path = resolveLexicalPath(value, windows)
+        return windows ? path?.replace(/\\/g, '/').toLowerCase() : path
+    }
+    const target = normalize(absPath)
+    const root = normalize(workspacePath)
+    if (!target || !root) return false
+    return target === root || target.startsWith(root.replace(/\/$/, '') + '/')
+}
+
+/** Git checks the session's own working directory even when file preview can read elsewhere. */
+export function isWorkspaceFile(path: string, workspace: string | undefined): boolean {
+    if (!path || !workspace) return false
+    if (workspace.startsWith('/')) {
+        return isWithinWorkspace(resolveAbsoluteFilePath(workspace, path), workspace)
+    }
+    if (!isWindowsAbsolutePath(workspace) || /^[A-Za-z]:(?![\\/])/.test(path)) return false
+
+    const windowsPath = path.replace(/\//g, '\\')
+    if (windowsPath.startsWith('\\') && !isWindowsAbsolutePath(windowsPath)) {
+        const volume = /^[A-Za-z]:|^\\\\[^\\]+\\[^\\]+/.exec(workspace.replace(/\//g, '\\'))?.[0]
+        return Boolean(volume && isWithinWorkspace(volume + windowsPath, workspace))
+    }
+    return isWithinWorkspace(resolveAbsoluteFilePath(workspace, windowsPath), workspace)
+}
