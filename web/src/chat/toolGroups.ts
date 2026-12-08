@@ -7,6 +7,7 @@ import { isAskUserQuestionToolName } from '@/components/ToolCard/askUserQuestion
 import { isRequestUserInputToolName } from '@/components/ToolCard/requestUserInput'
 import { getInputStringAny } from '@/lib/toolInputUtils'
 import { isAgyPtcToolName } from '@/chat/agyPtc'
+import { resolveToolNameAlias } from '@/components/ToolCard/toolNameAliases'
 
 export type ToolGroupActionKind = 'read' | 'search' | 'command' | 'mutation' | 'web' | 'other'
 export type ToolGroupingMode = 'grouped' | 'classified' | 'legacy'
@@ -76,14 +77,7 @@ type ToolGroupingOptions = ToolGroupingPreferences & {
 
 const PLAN_TOOL_NAMES = new Set([
     'todowrite',
-    'updateplan',
-    'exitplanmode',
-    'codexreasoning'
-])
-
-const MILESTONE_TOOL_NAMES = new Set([
-    'skill',
-    'agyerror',
+    'updateplan'
 ])
 
 const AGENT_TOOL_NAMES = new Set([
@@ -107,9 +101,8 @@ const INTERACTIVE_TOOL_NAMES = new Set([
     'codexpermission'
 ])
 
-const NATIVE_ROUTINE_AGENT_TOOL_NAMES = new Set(['sendinput', 'sendmessage', 'followuptask', 'waitagent'])
-
 const READ_TOOL_NAMES = new Set([
+    'skill',
     'read',
     'notebookread',
     'readfile',
@@ -118,6 +111,7 @@ const READ_TOOL_NAMES = new Set([
 ])
 
 const SEARCH_TOOL_NAMES = new Set([
+    'toolsearch',
     'search',
     'grep',
     'glob',
@@ -207,7 +201,7 @@ export function getToolGroupActionKind(block: ToolCallBlock): ToolGroupActionKin
     if (COMMAND_NATIVE_KINDS.has(nativeKind)) return 'command'
     if (MUTATION_NATIVE_KINDS.has(nativeKind)) return 'mutation'
 
-    const name = normalizeToolIdentifier(block.tool.name)
+    const name = normalizeToolIdentifier(resolveToolNameAlias(block.tool.name))
     if (WEB_TOOL_NAMES.has(name)) return 'web'
     if (READ_TOOL_NAMES.has(name)) return 'read'
     if (SEARCH_TOOL_NAMES.has(name)) return 'search'
@@ -331,29 +325,23 @@ export function isInteractiveToolBlock(block: ToolCallBlock): boolean {
 }
 
 export function isPlanProposalTool(name: string): boolean {
-    return name === 'ExitPlanMode' || name === 'exit_plan_mode'
+    const normalized = normalizeToolIdentifier(name)
+    return normalized === 'exitplanmode' || normalized === 'cursorcreateplan'
+}
+
+export function isUserShellTool(block: ToolCallBlock): boolean {
+    return getInputStringAny(block.tool.input, ['command_source', 'commandSource'])?.toLowerCase() === 'usershell'
 }
 
 export function isEligibleForToolGrouping(block: ToolCallBlock, groupingMode?: ToolGroupingMode): boolean {
-    const normalizedName = normalizeToolIdentifier(block.tool.name)
-    if (isInteractiveToolBlock(block)) return false
-    if (isPlanProposalTool(block.tool.name)) {
-        return groupingMode === 'grouped' || groupingMode === 'classified'
+    if (isInteractiveToolBlock(block) || isUserShellTool(block)) return false
+    const name = normalizeToolIdentifier(block.tool.name)
+    if (name === 'agyerror' || name === 'codexreasoning') return false
+    if (groupingMode === undefined) {
+        return !isPlanProposalTool(block.tool.name) && !PLAN_TOOL_NAMES.has(name)
+            && !isSubagentToolName(block.tool.name) && !AGENT_TOOL_NAMES.has(name)
     }
-    if (PLAN_TOOL_NAMES.has(normalizedName)) return false
-    if (MILESTONE_TOOL_NAMES.has(normalizedName)) return false
-    if (isSubagentToolName(block.tool.name) || AGENT_TOOL_NAMES.has(normalizedName)) {
-        return groupingMode === 'grouped' || (groupingMode !== undefined
-            && blockMetadata(block)?.nativeCodexRecord === true && NATIVE_ROUTINE_AGENT_TOOL_NAMES.has(normalizedName))
-    }
-    // User-initiated Codex shell commands are audit boundaries rather than
-    // agent activity; keep them standalone in every display mode.
-    if (block.tool.name === 'CodexBash'
-        && getInputStringAny(block.tool.input, ['command_source', 'commandSource'])?.toLowerCase() === 'usershell') return false
-    if (groupingMode === 'classified' && block.tool.name === 'CodexBash' && getCodexCommandActions(block).length > 0) {
-        return isCodexExplorationTool(block)
-    }
-    return true
+    return groupingMode !== 'legacy'
 }
 
 function blockMetadata(block: ChatBlock): Record<string, unknown> | undefined {
@@ -379,24 +367,36 @@ function getGroupingEntry(block: ChatBlock, groupingMode: ToolGroupingMode | und
     if (groupingMode === undefined) {
         return block.kind === 'tool-call' && isEligibleForToolGrouping(block) ? block : null
     }
-    if (block.kind === 'tool-call' && block.tool.name === 'CodexReasoning') {
-        return groupReasoning && !isInteractiveToolBlock(block) ? block : null
+    switch (block.kind) {
+        case 'tool-call':
+            if (block.tool.name === 'CodexReasoning') return groupReasoning && !isInteractiveToolBlock(block) ? block : null
+            return isEligibleForToolGrouping(block, groupingMode) ? block : null
+        case 'agent-reasoning': return groupReasoning ? block : null
+        case 'agent-text': return getBrowserCompletionTitle(block.text) ? block : null
+        case 'agent-event': return isAgentActivityEvent(block.event) ? block : null
+        case 'user-text':
+        case 'cli-output':
+        case 'generated-image':
+        case 'codex-review':
+            return null
+        default:
+            block satisfies never
+            return null
     }
-    if (block.kind === 'tool-call' && isEligibleForToolGrouping(block, groupingMode)) {
-        if (groupingMode === 'classified' && !isPlanProposalTool(block.tool.name) && !isCodexExplorationTool(block)) return null
-        return block
-    }
-    if (block.kind === 'agent-reasoning' && groupReasoning) return block
-    if (block.kind === 'agent-text' && getBrowserCompletionTitle(block.text)) return block
-    if (block.kind === 'agent-event' && isAgentActivityEvent(block.event)
-        && blockMetadata(block)?.nativeCodexRecord === true) return block
-    return null
 }
 
-function getGroupingFamily(block: ToolGroupEntry, groupingMode?: ToolGroupingMode): 'default' | 'codex-exploration' | undefined {
+type GroupingFamily = 'default' | 'codex-exploration' | 'exploration' | 'agent' | 'plan' | ToolGroupActionKind
+
+function getGroupingFamily(block: ToolGroupEntry, groupingMode?: ToolGroupingMode): GroupingFamily | undefined {
     if (block.kind !== 'tool-call' || block.tool.name === 'CodexReasoning') return undefined
     if (groupingMode === 'grouped') return 'default'
-    return isCodexExplorationTool(block) ? 'codex-exploration' : 'default'
+    if (isCodexExplorationTool(block)) return 'codex-exploration'
+    if (groupingMode !== 'classified') return 'default'
+    const name = normalizeToolIdentifier(block.tool.name)
+    if (isPlanProposalTool(block.tool.name) || PLAN_TOOL_NAMES.has(name)) return 'plan'
+    if (isSubagentToolName(block.tool.name) || AGENT_TOOL_NAMES.has(name)) return 'agent'
+    const kind = getToolGroupActionKind(block)
+    return kind === 'read' || kind === 'search' ? 'exploration' : kind
 }
 
 export function getToolGroupEntries(group: ToolGroupBlock): readonly ToolGroupEntry[] {
@@ -419,7 +419,7 @@ function createToolGroupId(
     entries: readonly ToolGroupEntry[],
     needsOlderHistory: boolean,
     previousGroups: ToolGroupBlock[],
-    groupingFamily: 'default' | 'codex-exploration',
+    groupingFamily: GroupingFamily,
     groupingMode?: ToolGroupingMode
 ): string {
     const firstId = entries[0].id
@@ -524,7 +524,7 @@ export function buildVisibleChatBlocks(
             historyState: needsOlderHistory ? 'needs-older-history' : 'complete',
             needsOlderHistory,
             activityTitle,
-            presentationMode: groupingFamily ?? clippedActivityGroup?.presentationMode ?? 'default',
+            presentationMode: groupingFamily === 'codex-exploration' ? groupingFamily : clippedActivityGroup?.presentationMode ?? 'default',
             roundSummary: tools[0]?.roundSummary ?? reasoningRoundSummary,
             summary: summarizeToolGroup(tools)
         })

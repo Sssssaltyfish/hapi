@@ -261,16 +261,16 @@ describe('countUnseenBlocks', () => {
 
     it('does not count group members as new after switching display modes', () => {
         const seed = [userMsg('u1', 'go', BASE_AT)]
-        const reads = [
+        const tools = [
             toolCall('read-0', 'Read', BASE_AT + 1, { file_path: '/a.ts' }),
-            toolCall('read-1', 'Read', BASE_AT + 2, { file_path: '/b.ts' }),
+            toolCall('edit-1', 'Edit', BASE_AT + 2, { file_path: '/b.ts' }),
         ]
-        const grouped = visible([...seed, ...reads], false, 'grouped')
+        const grouped = visible([...seed, ...tools], false, 'grouped')
         expect(grouped.at(-1)?.kind).toBe('tool-group')
 
         const watermark = createUnseenWatermark(grouped)
-        const classified = visible([...seed, ...reads], false, 'classified')
-        expect(classified.slice(-2).map((block) => block.id)).toEqual(['tc-read-0', 'tc-read-1'])
+        const classified = visible([...seed, ...tools], false, 'classified')
+        expect(classified.slice(-2).map((block) => block.id)).toEqual(['tc-read-0', 'tc-edit-1'])
         expect(countUnseenBlocks(classified, watermark)).toBe(0)
     })
 })

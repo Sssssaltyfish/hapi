@@ -1,17 +1,6 @@
 import type { AgentEvent, ChatBlock, ToolCallBlock } from '@/chat/types'
-import { isInteractiveToolBlock } from '@/chat/toolGroups'
+import { isInteractiveToolBlock, isPlanProposalTool, isUserShellTool } from '@/chat/toolGroups'
 import { getAssistantResponseGroups, hasUnambiguousResponseOwner } from '@/chat/responseGroups'
-import { getInputStringAny } from '@/lib/toolInputUtils'
-
-// Plan proposals are decisions the user acts on, not intermediate work.
-const PLAN_PROPOSAL_TOOL_NAMES = new Set([
-    'exitplanmode',
-    'cursorcreateplan'
-])
-
-function normalizeToolName(value: string): string {
-    return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '')
-}
 
 function isUserRoundBoundary(block: ChatBlock): boolean {
     return block.kind === 'user-text'
@@ -19,11 +8,7 @@ function isUserRoundBoundary(block: ChatBlock): boolean {
 }
 
 function isConciseVisibleTool(block: ToolCallBlock): boolean {
-    if (isInteractiveToolBlock(block)) return true
-    if (PLAN_PROPOSAL_TOOL_NAMES.has(normalizeToolName(block.tool.name))) return true
-    // User-initiated Codex shell commands are user input, not agent activity.
-    if (getInputStringAny(block.tool.input, ['command_source', 'commandSource'])?.toLowerCase() === 'usershell') return true
-    return false
+    return isInteractiveToolBlock(block) || isPlanProposalTool(block.tool.name) || isUserShellTool(block)
 }
 
 function isConciseVisibleEvent(event: AgentEvent): boolean {
