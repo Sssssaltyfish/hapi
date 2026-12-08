@@ -122,6 +122,7 @@ describe('runner intentional-stop marker cleanup', () => {
         // 'sess-gone' and the generation probe verifies it as alive.
         writeFileSync(`${configuration.runnerStateFile}.resume-processes.json`, JSON.stringify([
             { requestedSessionId: 'sess-gone', pid: PID_GONE, processStartMarker: 'generation' },
+            { requestedSessionId: 'sess-reopen', confirmedSessionId: 'sess-reopen', pid: 5010, processStartMarker: 'generation', flavor: 'claude' },
         ]))
         runnerPromise = startRunner()
         await vi.waitFor(() => expect(handlers.stopSession).toBeTypeOf('function'))
@@ -184,6 +185,20 @@ describe('runner intentional-stop marker cleanup', () => {
         expect(mocks.reportChildExit).toHaveBeenCalledWith(
             expect.objectContaining({ sid: 'sess-new', pid: PID_GONE })
         )
+    })
+
+    it('starts a new child immediately when reopening an adopted Claude session after archive', async () => {
+        handlers.onHappySessionWebhook('sess-reopen', {
+            path: home, host: 'localhost', hostPid: 5010, hostStartMarker: 'generation', startedBy: 'runner', flavor: 'claude',
+        } as never)
+        await expect(handlers.stopSession('sess-reopen')).resolves.toBe('stopped')
+        const child = makeFakeChild(5011)
+        mocks.spawnHappyCLI.mockReturnValue(child)
+        const reopen = handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-reopen' })
+        await confirmSpawn(reopen, 'sess-reopen', 5011)
+        await expect(reopen).resolves.toEqual({ type: 'success', sessionId: 'sess-reopen' })
+        expect(mocks.spawnHappyCLI).toHaveBeenCalledOnce()
+        child.emit('exit', 0, null)
     })
 
     it('still suppresses the exit of a child the stop killed intentionally', async () => {
