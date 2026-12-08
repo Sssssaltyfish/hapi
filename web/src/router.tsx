@@ -821,6 +821,7 @@ function HapiSessionPage() {
 
     // Get agent type from session metadata for slash commands
     const agentType = session?.metadata?.flavor ?? 'claude'
+    const claudeAgents = agentType === 'claude' ? session?.metadata?.claudeAgents : undefined
     const workspacePath = session?.metadata?.path
     const {
         commands: slashCommands,
@@ -865,8 +866,15 @@ function HapiSessionPage() {
                 toggleInactive: () => setMentionInactiveCollapsed(!mentionInactiveCollapsed),
             })
 
+            const agentSearch = search.toLowerCase().replace(/^agent-/, '')
+            const agentHits = claudeAgents?.filter(agent => agent.name.toLowerCase().includes(agentSearch))
+                .map(agent => ({
+                    group: 'agents' as const, key: `claude-agent:${agent.name}`, text: `@agent-${agent.name}`,
+                    label: agent.name, description: agent.description,
+                })) ?? []
+            const localHits = [...sessionHits, ...agentHits]
             if (api && sessionId && (workspacePath || agentType === 'codex' || agentType === 'copilot')) {
-                return fileSuggestions(JSON.stringify([sessionId, agentType, workspacePath, search]), sessionHits,
+                return fileSuggestions(JSON.stringify([sessionId, agentType, workspacePath, search]), localHits,
                     async () => {
                         const [files, rules] = await Promise.all([
                             getRunnerWorkspaceSuggestions(api, queryClient, sessionId, workspacePath, agentType, search, context.signal),
@@ -880,7 +888,7 @@ function HapiSessionPage() {
                     },
                     context)
             }
-            return sessionHits
+            return localHits
         }
         if (query.startsWith('$')) {
             return (await getSkillSuggestions(query)).map(suggestion => ({ ...suggestion, group: 'skills' as const }))
@@ -889,6 +897,7 @@ function HapiSessionPage() {
     }, [
         agentType,
         fileSuggestions,
+        claudeAgents,
         api,
         queryClient,
         sessionId,

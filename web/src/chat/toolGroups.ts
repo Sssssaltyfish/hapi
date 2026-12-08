@@ -7,6 +7,7 @@ import { isAskUserQuestionToolName } from '@/components/ToolCard/askUserQuestion
 import { isRequestUserInputToolName } from '@/components/ToolCard/requestUserInput'
 import { getInputStringAny } from '@/lib/toolInputUtils'
 import { isAgyPtcToolName } from '@/chat/agyPtc'
+import { claudeTaskSummary } from '@/chat/claudeTasks'
 import { resolveToolNameAlias } from '@/components/ToolCard/toolNameAliases'
 
 export type ToolGroupActionKind = 'read' | 'search' | 'command' | 'mutation' | 'web' | 'other'
@@ -77,7 +78,8 @@ type ToolGroupingOptions = ToolGroupingPreferences & {
 
 const PLAN_TOOL_NAMES = new Set([
     'todowrite',
-    'updateplan'
+    'updateplan',
+    'taskcreate', 'taskget', 'tasklist', 'taskupdate',
 ])
 
 const AGENT_TOOL_NAMES = new Set([
@@ -229,6 +231,8 @@ function getPrimaryUrlTarget(block: ToolCallBlock): string | null {
 }
 
 function getPrimaryOtherTarget(block: ToolCallBlock): string | null {
+    const task = claudeTaskSummary(block.tool.name, block.tool.input)
+    if (task) return task.detail ?? task.title
     if (isAgyPtcToolName(block.tool.name)) {
         return getInputStringAny(block.tool.input, ['title', 'toolSummary']) ?? 'PTC'
     }

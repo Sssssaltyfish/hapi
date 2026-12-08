@@ -7,6 +7,7 @@ import { extractTodoChecklist, extractUpdatePlanChecklist } from '@/components/T
 import { basename, resolveDisplayPath } from '@/utils/path'
 import { getInputStringAny, truncate } from '@/lib/toolInputUtils'
 import { getGoalToolName } from '@/components/ToolCard/goalTools'
+import { claudeTaskLabels, claudeTaskSummary } from '@/chat/claudeTasks'
 import { parseCursorAskQuestionInput } from '@/components/ToolCard/cursorAskQuestion'
 import { resolveToolNameAlias } from '@/components/ToolCard/toolNameAliases'
 import {
@@ -202,6 +203,13 @@ const cursorAskQuestionPresentation = questionToolPresentation(
     (input) => parseCursorAskQuestionInput(input).questions
 )
 
+const taskPresentations = Object.fromEntries(Object.entries(claudeTaskLabels).map(([tool, label]) => [tool, {
+    icon: () => <ClipboardIcon className={DEFAULT_ICON_CLASS} />,
+    title: ({ input }: ToolOpts) => claudeTaskSummary(tool, input)?.title ?? label,
+    subtitle: ({ input }: ToolOpts) => claudeTaskSummary(tool, input)?.detail ?? null,
+    minimal: true,
+}]))
+
 export const knownTools: Record<string, {
     icon: (opts: ToolOpts) => ReactNode
     title: (opts: ToolOpts) => string
@@ -275,6 +283,7 @@ export const knownTools: Record<string, {
         subtitle: (opts) => getInputStringAny(opts.input, ['description']) ?? null,
         minimal: false
     },
+    ...taskPresentations,
     TeamDelete: {
         icon: () => <UsersIcon className={DEFAULT_ICON_CLASS} />,
         title: () => 'Delete Team',
