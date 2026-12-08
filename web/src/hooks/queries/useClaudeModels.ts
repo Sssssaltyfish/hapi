@@ -7,8 +7,7 @@ const NO_MODELS: ClaudeModelSummary[] = []
 
 /**
  * The models a machine's `claude` CLI offers. While loading, on failure, or on
- * a runner without discovery the list is empty and callers keep their
- * built-in presets, so a selection is never lost to a missing catalog.
+ * a runner without discovery the pickers retain Default and the saved selection.
  */
 export function useClaudeModels(args: {
     api: ApiClient | null

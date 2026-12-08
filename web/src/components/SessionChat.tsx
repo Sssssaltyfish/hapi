@@ -1527,8 +1527,7 @@ function SessionChatInner(props: SessionChatProps) {
         machineId: sessionMachineId,
         enabled: agentFlavor === 'claude' && props.session.active && Boolean(sessionMachineId)
     })
-    // Until the catalog arrives (or on a runner without discovery) this stays
-    // undefined and the composer keeps its built-in Claude presets.
+    // While discovery is pending, the composer keeps Default and the current selection.
     const claudeModelOptions = useMemo(() => (
         agentFlavor === 'claude' && claudeModelsState.availableModels.length > 0
             ? getClaudeCatalogOptions(claudeModelsState.availableModels, t('misc.otherModels'))
