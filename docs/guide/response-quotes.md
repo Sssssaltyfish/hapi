@@ -2,7 +2,7 @@
 
 Select text in an assistant response and choose **Quote selected text**. The button follows the selection. HAPI chooses an input format for the integration carrying that conversation.
 
-In Codex, Codex Native and Antigravity sessions, each selection appears above the message body with its own **Notes for quote** field. You can edit or remove each quote independently. The draft and the sent message retain the selected text and notes. Select a passage in an answer and choose **/btw** to ask about it separately when the session supports side questions.
+In Codex, Codex Native and supported Antigravity and Claude Code runner sessions, each selection appears above the message body with its own **Notes for quote** field. You can edit or remove each quote independently. The draft and the sent message retain the selected text and notes. Select a passage in an answer and choose **/btw** to ask about it separately when the session supports side questions.
 
 ## Input protocols and evidence
 
@@ -11,7 +11,7 @@ Checked on 2026-11-01 against HAPI's integration code and the official sources b
 | Integration | What HAPI sends and what was verified | Current quote format |
 | --- | --- | --- |
 | Codex / Codex Native | Ordinary app-server text input containing the installed Desktop `response-annotations` envelope. It has per-selection `text`, optional `annotation`, and optional source item/range. [Installed protocol evidence](./codex-native-requests.md#selected-response-annotations). | Desktop envelope, quote cards, and per-selection notes. Native sources are attached only when the real item and offsets are known. |
-| Claude Code | HAPI's SDK bridge sends `message.content` as text. The official `SDKUserMessage` also documents generic content/paste inputs; the checked interface does not establish a prior-assistant selection ID/range protocol. `parent_tool_use_id` concerns tool/subagent attribution. [Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusermessage). | Plain text blockquote. No proprietary quote wrapper inferred from Claude's UI. |
+| Claude Code | The runner sends selected text and notes as ordinary Claude prompt context. HAPI keeps the source location in its own history for navigation. [Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusermessage). | HAPI quote cards with per-selection notes. Older runners receive a Markdown blockquote. |
 | Cursor Agent | ACP `session/prompt`. Cursor documents text prompts and extensions for questions, plans, todos, tasks and generated images. No selected-response input extension was verified in that documented set. Legacy HAPI sessions still pass text through `agent -p`. [Cursor ACP](https://cursor.com/docs/cli/acp). | Plain text blockquote. |
 | Grok Build | HAPI uses `grok agent stdio` and ACP prompts. The official integration surface is ACP, rather than the consumer Grok chat API. No selected-response primitive was verified on this path. [Headless and scripting](https://docs.x.ai/build/cli/headless-scripting). | Plain text blockquote. |
 | GitHub Copilot | HAPI uses `copilot --acp --stdio`. The official example sends text blocks to `session/prompt`; supported slash commands are separately advertised. [Copilot ACP server](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server). | Plain text blockquote. |
@@ -23,4 +23,4 @@ Checked on 2026-11-01 against HAPI's integration code and the official sources b
 
 ACP does have content `annotations`, but these are MCP metadata hints about content usage/display. They are distinct from Codex's response-selection records. ACP also provides resource links and capability-dependent embedded resources for general context. HAPI's common `PromptContent` adapter currently admits text, so sending a new resource block would require an explicit transport change and the agent's advertised support. HAPI does not fabricate resource URIs or reinterpret MCP annotations as response message IDs. [ACP v1 content specification](https://agentclientprotocol.com/protocol/v1/content).
 
-The quote capability resolver keeps this decision separate from the selection control. A newly verified provider input format can be added without copying Desktop's private syntax into unrelated integrations. No model-input smoke test was sent during this investigation.
+The quote capability resolver keeps this decision separate from the selection control. A newly verified provider input format can be added without copying Desktop's private syntax into unrelated integrations.
