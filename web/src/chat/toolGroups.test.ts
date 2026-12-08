@@ -300,6 +300,16 @@ describe('Codex activity headings', () => {
 })
 
 describe('buildVisibleChatBlocks', () => {
+    it('folds Claude discovery and unregistered tools without requiring a provider-specific card', () => {
+        const discovery = ['Skill', 'ToolSearch'].map(name => makeToolBlock(name, name))
+        const plugins = ['mcp__sample__one', 'mcp__sample__two'].map(name => makeToolBlock(name, name))
+        const blocks = [...discovery, ...plugins]
+        expect(buildVisibleChatBlocks(blocks, { hasMoreMessages: false, groupingMode: 'classified' }))
+            .toMatchObject([{ tools: discovery }, { tools: plugins }])
+        expect(buildVisibleChatBlocks(blocks, { hasMoreMessages: false, groupingMode: 'grouped' }))
+            .toMatchObject([{ tools: blocks }])
+    })
+
     it('folds plans by preference in grouped and classified views, while approval stays separate', () => {
         const read = makeToolBlock('read', 'Read')
         const plan = makeToolBlock('plan', 'ExitPlanMode', { plan: '# Proposal' })
@@ -343,14 +353,14 @@ describe('buildVisibleChatBlocks', () => {
             edit.tool.nativeKind = 'edit'
             return [read, search, command, edit]
         })()],
-    ])('keeps every %s card standalone in classified mode', (_label, tools) => {
+    ])('groups adjacent exploration across %s in classified mode', (_label, tools) => {
         const visible = buildVisibleChatBlocks(tools, {
             hasMoreMessages: false,
             groupingMode: 'classified'
         })
 
-        expect(visible).toEqual(tools)
-        expect(visible.every((block) => !isToolGroupBlock(block))).toBe(true)
+        expect(visible[0]).toMatchObject({ kind: 'tool-group', tools: tools.slice(0, 2) })
+        expect(visible.slice(1)).toEqual(tools.slice(2))
     })
 
     it('renders one or more structured Codex exploration commands as a collapsed exploration group', () => {
@@ -511,7 +521,7 @@ describe('buildVisibleChatBlocks', () => {
             groupingMode: 'grouped'
         })
 
-        expect(classified).toEqual([first, second])
+        expect(classified).toMatchObject([{ kind: 'tool-group', tools: [first, second] }])
         expect(grouped).toHaveLength(1)
         expect(isToolGroupBlock(grouped[0]) && grouped[0].presentationMode).toBe('default')
         expect(isToolGroupBlock(grouped[0]) && grouped[0].defaultOpen).toBe(false)
@@ -592,8 +602,8 @@ describe('buildVisibleChatBlocks', () => {
             groupingMode: 'classified'
         })
 
-        expect(visible).toEqual(blocks)
-        expect(visible.every((block) => !isToolGroupBlock(block))).toBe(true)
+        expect(visible.slice(0, 3)).toEqual(blocks.slice(0, 3))
+        expect(visible.slice(3)).toMatchObject([{ kind: 'tool-group', tools: blocks.slice(3) }])
     })
 
     it('keeps ordinary tools separated by assistant text in grouped mode', () => {

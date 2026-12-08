@@ -38,7 +38,7 @@ describe('stable logical chat timeline', () => {
         expect(rows.map(row => contents(row.message))).toEqual([['work'], ['answer']])
     })
 
-    it('keeps ordinary tools separate in classified mode as a response streams', () => {
+    it('folds a streamed tool into its activity group and removes it when reparented', () => {
         const tool = (id: string): ToolCallBlock => ({
             kind: 'tool-call', id, localId: null, createdAt: 1, children: [],
             tool: { id, name: 'Bash', state: 'completed', input: {}, createdAt: 1, startedAt: 1,
@@ -49,7 +49,7 @@ describe('stable logical chat timeline', () => {
         timeline.update(buildMaterializedTimelineRows([first]), undefined, undefined, undefined, { groupingMode: 'classified' })
         const second = tool('second')
         const [row] = timeline.update(buildMaterializedTimelineRows([first, second]), undefined, undefined, undefined, { groupingMode: 'classified' })
-        expect(row.message.content).toMatchObject([{ toolName: 'Bash' }, { toolName: 'Bash' }])
+        expect(row.message.content).toMatchObject([{ toolName: 'ToolGroup', artifact: { tools: [first, second] } }])
         const [nested] = timeline.update(buildMaterializedTimelineRows([{ ...first, children: [second] }]))
         expect(nested.message.content).toHaveLength(1)
     })
