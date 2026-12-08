@@ -816,6 +816,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         claudeEnvVars: session.claudeEnvVars,
                         onMessage,
                         onSideQuestionHandler: handler => { session.sideQuestionHandler = handler; },
+                        onCommandReportHandler: handler => { session.readCommandReport = handler; },
                         onDroppedResult: (message) => sdkToLogConverter.consumeResultForAccounting(message),
                         onSpawn: (fresh) => {
                             if (fresh) sdkToLogConverter.startFreshProcessBaseline();
@@ -1037,6 +1038,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     session.handleRemoteClearHook = null;
                     logger.debug('[remote]: launch finally');
                     session.sideQuestionHandler = null;
+                    session.readCommandReport = null;
                     contentStream.finish();
 
                     for (let [toolCallId, { parentToolCallId }] of ongoingToolCalls) {

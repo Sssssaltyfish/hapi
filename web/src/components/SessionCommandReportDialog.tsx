@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import type { AgyReportCommand } from '@hapi/protocol/slashCommands'
+import type { AgyReportCommand, ClaudeLiveReport, CommandReportEntry } from '@hapi/protocol/slashCommands'
 import type { CommandReport } from '@/lib/codexSlashCommands'
 import { useSkills } from '@/hooks/queries/useSkills'
 import type { ApiClient } from '@/api/client'
@@ -22,9 +22,7 @@ function ReleaseNotes({ text }: { text: string }) {
     </>
 }
 
-type Entry = { name: string; description?: string }
-
-function EntryList({ entries }: { entries: Entry[] }) {
+function EntryList({ entries }: { entries: CommandReportEntry[] }) {
     return <dl className="min-h-0 space-y-2 overflow-auto text-sm">
         {!entries.length && <div className="text-[var(--app-hint)]">—</div>}
         {entries.map(({ name, description }, index) => <div key={index} className="break-words">
@@ -60,8 +58,22 @@ function ClaudeSkillReport({ api, sessionId }: { api: ApiClient; sessionId: stri
     return <EntryList entries={skills} />
 }
 
+function ClaudeLiveReportView({ api, sessionId, command }: { api: ApiClient; sessionId: string; command: ClaudeLiveReport }) {
+    const { t } = useTranslation()
+    const query = useQuery({
+        queryKey: ['claude-command-report', sessionId, command],
+        queryFn: ({ signal }) => api.readClaudeCommandReport(sessionId, command, signal),
+        retry: false, refetchOnWindowFocus: false,
+    })
+    if (query.isPending) return <div role="status">{t('loading')}</div>
+    if (query.error) return <div role="alert">{query.error.message}
+        <button type="button" className="ml-2 text-[var(--app-link)]" onClick={() => void query.refetch()}>{t('button.retry')}</button>
+    </div>
+    return <EntryList entries={query.data} />
+}
+
 export function SessionCommandReportDialog({ api, sessionId, report, agents, onClose }: {
-    api: ApiClient; sessionId: string; report: CommandReport; agents?: Entry[]; onClose: () => void
+    api: ApiClient; sessionId: string; report: CommandReport; agents?: CommandReportEntry[]; onClose: () => void
 }) {
     const { t } = useTranslation()
     return <Dialog open onOpenChange={open => { if (!open) onClose() }}>
@@ -69,6 +81,8 @@ export function SessionCommandReportDialog({ api, sessionId, report, agents, onC
             <DialogHeader><DialogTitle>/{report.command}</DialogTitle></DialogHeader>
             {report.provider === 'agy' && <AgyReport api={api} sessionId={sessionId} command={report.command} />}
             {report.provider === 'claude' && report.command === 'skills' && <ClaudeSkillReport api={api} sessionId={sessionId} />}
+            {report.provider === 'claude' && (report.command === 'mcp' || report.command === 'hooks')
+                && <ClaudeLiveReportView api={api} sessionId={sessionId} command={report.command} />}
             {report.provider === 'claude' && report.command === 'agents' && (
                 agents ? <EntryList entries={agents} /> : <div role="status">{t('sessionConfig.unavailable')}</div>
             )}

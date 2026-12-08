@@ -1,4 +1,5 @@
 import { compareSessionSummaries } from '@hapi/protocol'
+import { ClaudeLiveReportSchema } from '@hapi/protocol/slashCommands'
 import { CodexGoalControlRequestSchema } from '@hapi/protocol/codexGoalControl'
 import { SideQuestionClientIdSchema, SideQuestionConflict, SideQuestionRequestSchema } from '@hapi/protocol/sideQuestion'
 import {
@@ -2498,6 +2499,20 @@ export function createSessionsRoutes(
                 success: false,
                 error: error instanceof Error ? error.message : 'Failed to list slash commands'
             })
+        }
+    })
+
+    app.get('/sessions/:id/claude-reports/:command', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const target = requireSessionFromParam(c, engine, { requireActive: true })
+        if (target instanceof Response) return target
+        const command = ClaudeLiveReportSchema.safeParse(c.req.param('command'))
+        if (target.session.metadata?.flavor !== 'claude' || !command.success) return c.json({ error: 'Unknown Claude report' }, 404)
+        try {
+            return c.json({ entries: await engine.readClaudeCommandReport(target.sessionId, command.data) })
+        } catch (error) {
+            return c.json({ error: error instanceof Error ? error.message : 'Claude report unavailable' }, 502)
         }
     })
 

@@ -50,6 +50,26 @@ afterEach(() => {
 })
 
 describe('Query', () => {
+    it('projects live reports without forwarding MCP credentials or hook commands', async () => {
+        const { Query } = await import('./query')
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        const query = new Query(stdin, stdout, Promise.resolve())
+        const check = async (command: 'hooks' | 'mcp', data: unknown) => {
+            const report = query.readCommandReport(command)
+            const request = JSON.parse(stdin.read().toString())
+            stdout.write(JSON.stringify({ type: 'control_response', response: {
+                request_id: request.request_id, subtype: 'success', response: data,
+            } }) + '\n')
+            return report
+        }
+        expect(await check('mcp', { mcpServers: [{ name: 'Files', status: 'connected', config: { headers: { Authorization: 'secret' } } }] }))
+            .toEqual([{ name: 'Files', description: 'connected' }])
+        expect(await check('hooks', { effective: { hooks: { PreToolUse: [{ matcher: 'Read', hooks: [{ type: 'command', command: 'private' }] }] } } }))
+            .toEqual([{ name: 'PreToolUse · Read', description: 'command' }])
+        stdout.end()
+    })
+
     it('routes context usage and permission mode responses independently', async () => {
         const { Query } = await import('./query')
         const stdin = new PassThrough()

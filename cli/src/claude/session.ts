@@ -8,6 +8,7 @@ import type { SessionEffort, SessionModel } from '@/api/types';
 import type { EnhancedMode } from './loop';
 import type { PermissionMode } from './loop';
 import type { LocalLaunchExitReason } from '@/agent/localLaunchPolicy';
+import type { Query } from './sdk/query';
 
 type LocalLaunchFailure = {
     message: string;
@@ -49,6 +50,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
     private queuedSteerHandler: ((id: string) => Promise<{ steered: boolean; pending?: boolean; error?: string }>) | null = null;
     private pendingSteer: ((id: string) => boolean) | null = null;
     sideQuestionHandler: ClaudeSideQuestionHandler | null = null;
+    readCommandReport: Query['readCommandReport'] | null = null;
 
     registerQueuedSteerHandler(handler: NonNullable<Session['queuedSteerHandler']>, pending: (id: string) => boolean): () => void {
         this.queuedSteerHandler = handler; this.pendingSteer = pending;
