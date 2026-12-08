@@ -1120,14 +1120,16 @@ export async function claudeRemote(opts: {
                     opts.onResultAccepted?.();
 
                     compactCompletion = (async () => {
-                        let compactSummary = await lookupCompactSummary(
-                            failure,
-                            sessionId,
-                            baseline,
-                            tokensBefore,
-                            tokensAfter,
-                            compactCompletionAbort.signal
-                        );
+                        // A CLI can acknowledge compaction without post_tokens. Ask that
+                        // same process for occupancy before admitting the next prompt.
+                        const usage = tokensAfter === undefined && failure === null && opts.onContextUsage
+                            ? response.getContextUsage(AbortSignal.any([compactCompletionAbort.signal, AbortSignal.timeout(2_000)]))
+                                .then(result => tokenCount(result.totalTokens), () => undefined)
+                            : tokensAfter;
+                        const [summary, contextTokens] = await Promise.all([lookupCompactSummary(
+                            failure, sessionId, baseline, tokensBefore, tokensAfter, compactCompletionAbort.signal
+                        ), usage]);
+                        let compactSummary = summary;
                         if (compactCompletionAbort.signal.aborted) {
                             throw new AbortError('Compaction completion aborted');
                         }
@@ -1138,7 +1140,7 @@ export async function claudeRemote(opts: {
                             ? undefined
                             : buildCompactCompletionEvent(failure, tokensBefore, tokensAfter);
                         logger.debug(`[claudeRemote] ${compactSummary ? `compact summary promoted (${compactSummary.summary.length} chars)` : completionEvent}`);
-                        return { completionEvent, compactSummary, contextTokens: tokensAfter };
+                        return { completionEvent, compactSummary, contextTokens };
                     })();
                     continue;
                 }
