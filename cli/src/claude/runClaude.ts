@@ -25,6 +25,7 @@ import { PermissionModeSchema } from '@hapi/protocol/schemas';
 import { formatAttachmentsForClaude, formatMessageWithAttachments } from '@/utils/attachmentFormatter';
 import { splitResponseAnnotations } from '@hapi/protocol/codexInputContext';
 import { appendSelectedContext } from '@/modules/common/selectedContext';
+import { ClaudeLiveReportSchema } from '@hapi/protocol/slashCommands';
 import { normalizeClaudeSessionModel } from './model';
 import { normalizeClaudeSessionEffort } from './effort';
 import { normalizeHookPermissionMode } from './utils/hookPermissionMode';
@@ -821,6 +822,12 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
     let currentAllowedTools: string[] | undefined = undefined; // Track current allowed tools
     let currentDisallowedTools: string[] | undefined = undefined; // Track current disallowed tools
 
+    session.rpcHandlerManager.registerHandler(RPC_METHODS.ClaudeCommandReport, async (raw: unknown) => {
+        const command = ClaudeLiveReportSchema.parse(raw);
+        const read = currentSessionRef.current?.readCommandReport;
+        if (!read) throw new Error('This report needs a running remote Claude conversation.');
+        return read(command);
+    });
     session.rpcHandlerManager.registerHandler(RPC_METHODS.SideQuestion, async (raw: unknown) => {
         const request = SideQuestionRequestSchema.parse(raw);
         return sideQuestions.ask(sessionInfo.id, request, async signal => {

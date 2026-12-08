@@ -1,4 +1,10 @@
 import type { SlashCommand } from './apiTypes'
+import { z } from 'zod'
+
+export const ClaudeLiveReportSchema = z.enum(['mcp', 'hooks'])
+export type ClaudeLiveReport = z.infer<typeof ClaudeLiveReportSchema>
+export const CommandReportEntriesSchema = z.array(z.object({ name: z.string(), description: z.string().optional() }))
+export type CommandReportEntry = z.infer<typeof CommandReportEntriesSchema>[number]
 
 export const AGY_REPORT_COMMANDS = {
     skills: 'List available skills',

@@ -113,6 +113,7 @@ export async function claudeRemote(opts: {
     bootstrapMode?: EnhancedMode,
 
     onSideQuestionHandler?: (handler: import('./session').ClaudeSideQuestionHandler | null) => void,
+    onCommandReportHandler?: (handler: import('./session').Session['readCommandReport']) => void,
 
     // Dynamic parameters
     nextMessage: (correlatesResults?: boolean, signal?: AbortSignal) => Promise<{ message: string, mode: EnhancedMode } | null>,
@@ -520,6 +521,7 @@ export async function claudeRemote(opts: {
     }
 
     opts.onSideQuestionHandler?.((question, signal) => response.askSideQuestion(question, signal));
+    opts.onCommandReportHandler?.(command => response.readCommandReport(command));
 
     // plan/auto are enforced by Claude itself, so a mid-turn switch into or out
     // of them must reach the running process; otherwise it waits for a restart.
@@ -1201,6 +1203,7 @@ export async function claudeRemote(opts: {
     } finally {
         closeSteering();
         opts.onSideQuestionHandler?.(null);
+        opts.onCommandReportHandler?.(null);
         nextMessageAbort.abort();
         if (nextMessageFetch) await nextMessageFetch;
         messages.end();

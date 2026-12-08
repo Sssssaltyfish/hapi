@@ -19,6 +19,7 @@ export const RPC_METHODS = {
     AgentAvailability: 'agent-availability',
     AgentQuotas: 'agent-quotas',
     AgyCommandReport: 'agy-command-report',
+    ClaudeCommandReport: 'claude-command-report',
     CursorChatStoreStatus: 'cursor-chat-store-status',
     GitStatus: 'git-status',
     GitDiffNumstat: 'git-diff-numstat',

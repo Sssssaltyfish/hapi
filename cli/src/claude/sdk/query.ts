@@ -36,6 +36,8 @@ import type { Writable } from 'node:stream'
 import { logger } from '@/ui/logger'
 import type { PermissionModeOf, Flavors } from '@hapi/protocol/types'
 import { appendMcpConfigArg } from '../utils/mcpConfig'
+import { claudeReportEntries } from './commandReport'
+import type { ClaudeLiveReport } from '@hapi/protocol/slashCommands'
 
 const DEFAULT_PROMPT_FAILURE_CLEANUP_TIMEOUT_MS = 3_000
 
@@ -239,6 +241,13 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
             detail: 'summary'
         }, this.childStdin, signal) as { response?: { model?: string, maxTokens?: number, totalTokens?: number } }
         return response.response ?? {}
+    }
+
+    async readCommandReport(command: ClaudeLiveReport) {
+        if (!this.childStdin) throw new Error('Claude control input is unavailable.')
+        const subtype = command === 'mcp' ? 'mcp_status' : 'get_settings'
+        const reply = await this.request({ subtype }, this.childStdin, AbortSignal.timeout(10_000))
+        return claudeReportEntries(command, reply.response)
     }
 
     /**
