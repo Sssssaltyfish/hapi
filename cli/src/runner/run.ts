@@ -1379,6 +1379,19 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         return base;
       };
 
+      // An adopted child has no exit listener. Once stop proves this PID is
+      // gone, retire its spawn acknowledgement before answering the hub.
+      const finishExitedPid = (pid: number, status: 'stopped' | 'already_gone') => {
+        onChildExited(pid);
+        rememberVerifiedExit(sessionId);
+        return finishWithOrphanSweep(status);
+      };
+
+      // KillSession can finish between the liveness and start-marker probes.
+      // An unreadable marker on a live PID still cannot authorize a signal.
+      const unconfirmedPid = (pid: number, status: 'unknown' | 'still_alive') =>
+        isProcessAlive(pid) ? status : finishExitedPid(pid, 'already_gone');
+
       const { findRuntime } = await import('@/codex/shared/registry');
       const sharedRuntime = await findRuntime(sessionId);
       if (sharedRuntime) {
@@ -1439,6 +1452,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             hasActiveSharedRoots: pidHasActiveSharedRoots(liveForPid, pid),
           });
           if (decision === 'already_gone') {
+            onChildExited(pid);
             rememberVerifiedExit(sessionId);
             return 'already_gone';
           }
@@ -1462,12 +1476,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             && !await prepareSessionStop(logicalId, pid, opts?.processStartMarker)) return 'still_alive';
           // Preparation can outlive the target generation. Recheck after that
           // await before signalling a raw PID that the OS may have reused.
-          if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
+          if (!isProcessAlive(pid)) return await finishExitedPid(pid, 'already_gone');
           if (getProcessStartMarker(pid) !== opts?.processStartMarker) return 'unknown';
           if (!(await killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)))) return 'still_alive';
           terminated.add(pid);
-          rememberVerifiedExit(sessionId);
-          return await finishWithOrphanSweep('stopped');
+          return await finishExitedPid(pid, 'stopped');
         }
         return 'unknown';
       }
@@ -1539,6 +1552,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             // Require a persisted start marker; without it (or on mismatch), do
             // not kill by tracked PID — fall through to argv discovery.
             if (!session.childProcess) {
+              if (!isProcessAlive(pid)) return await finishExitedPid(pid, 'already_gone');
               const persisted = persistedResumeProcesses.get(pid);
               if (!persisted?.processStartMarker) {
                 logger.debug(
@@ -1549,9 +1563,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
                 if (orphan === 'stopped') return 'stopped';
                 return 'unknown';
               }
-              const generation = probeRecoveredProcessGeneration(pid, persisted);
-              if (generation === 'quarantined') return 'still_alive';
+              const generation = probeRecoveredProcessGeneration(pid, persisted, undefined, true);
+              if (generation === 'quarantined') return await unconfirmedPid(pid, 'still_alive');
               if (generation === 'exited') {
+                if (!isProcessAlive(pid)) return await finishExitedPid(pid, 'already_gone');
                 logger.debug(
                   `[RUNNER RUN] Adopted PID ${pid} generation mismatch; dropping stale tracking for ${sessionId}`
                 );
@@ -1563,9 +1578,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               if (!await prepareSessionStop(sessionId, pid, persistedResumeProcesses.get(pid)?.processStartMarker)) return 'still_alive';
               // Preparation can outlive the target generation (same recheck as
               // the raw-PID path): never signal a dead or recycled PID.
-              if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
+              if (!isProcessAlive(pid)) return await finishExitedPid(pid, 'already_gone');
               const trackedMarker = persistedResumeProcesses.get(pid)?.processStartMarker;
-              if (trackedMarker && getProcessStartMarker(pid) !== trackedMarker) return 'unknown';
+              if (trackedMarker && getProcessStartMarker(pid) !== trackedMarker) return await unconfirmedPid(pid, 'unknown');
               const reportStop: Parameters<typeof killProcessTreeByPid>[2] = report => {
                 logger.debug('[RUNNER RUN] Windows tree stop confirmation', { sessionId, pid, ...report });
               };
@@ -1587,7 +1602,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             // For externally started sessions, try to kill by PID
             try {
               if (!await prepareSessionStop(sessionId, pid)) return 'still_alive';
-              if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
+              if (!isProcessAlive(pid)) return await finishExitedPid(pid, 'already_gone');
               if (!(await killProcess(pid, false, signalDeadlines.get(pid)))) return 'still_alive';
               terminated.add(pid);
               logger.debug(`[RUNNER RUN] Requested termination for external session PID ${pid}`);
@@ -1613,15 +1628,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             logger.debug(`[RUNNER RUN] Session ${sessionId} process ${pid} is still alive after stop request`);
             return 'still_alive';
           }
-          if (session.happySessionId) rememberVerifiedExit(session.happySessionId);
-          if (session.requestedHappySessionId) rememberVerifiedExit(session.requestedHappySessionId);
-          rememberVerifiedExit(`PID-${pid}`);
-          pidToTrackedSession.delete(pid);
-          pidToRequestedSessionId.delete(pid);
-          pidToConfirmedSessionId.delete(pid);
-          if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
-          logger.debug(`[RUNNER RUN] Removed terminated session ${sessionId} from tracking`);
-          return await finishWithOrphanSweep('stopped');
+          return await finishExitedPid(pid, 'stopped');
         }
       }
 
@@ -1640,9 +1647,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         if (requestedSessionId !== sessionId && confirmedSessionId !== sessionId) continue;
         if (isProcessAlive(pid)) {
           if (!persisted) return 'still_alive';
-          const generation = probeRecoveredProcessGeneration(pid, persisted);
-          if (generation === 'quarantined') return 'still_alive';
+          const generation = probeRecoveredProcessGeneration(pid, persisted, undefined, true);
+          if (generation === 'quarantined') return await unconfirmedPid(pid, 'still_alive');
           if (generation === 'exited') {
+            if (!isProcessAlive(pid)) return await finishExitedPid(pid, 'already_gone');
             // PID reuse: drop the stale mapping, but do NOT claim already_gone
             // or write a verified-exit tombstone — the HAPI CLI for this session
             // may still be alive under a different PID (#1910). Continue so
@@ -1669,27 +1677,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (!await prepareSessionStop(sessionId, pid, persisted.processStartMarker)) return 'still_alive';
           // Preparation can outlive the target generation (same recheck as
           // the raw-PID path): never signal a dead or recycled PID.
-          if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
-          if (persisted.processStartMarker && getProcessStartMarker(pid) !== persisted.processStartMarker) return 'unknown';
+          if (!isProcessAlive(pid)) return await finishExitedPid(pid, 'already_gone');
+          if (persisted.processStartMarker && getProcessStartMarker(pid) !== persisted.processStartMarker) return await unconfirmedPid(pid, 'unknown');
           if (!(await killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)))) return 'still_alive';
           terminated.add(pid);
-          if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
-          if (confirmedSessionId) rememberVerifiedExit(confirmedSessionId);
-          rememberVerifiedExit(`PID-${pid}`);
-          pidToRequestedSessionId.delete(pid);
-          pidToConfirmedSessionId.delete(pid);
-          if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
-          releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
-          return await finishWithOrphanSweep('stopped');
+          return await finishExitedPid(pid, 'stopped');
         }
-        if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
-        if (confirmedSessionId) rememberVerifiedExit(confirmedSessionId);
-        rememberVerifiedExit(`PID-${pid}`);
-        pidToRequestedSessionId.delete(pid);
-        pidToConfirmedSessionId.delete(pid);
-        if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
-        releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
-        return await finishWithOrphanSweep('already_gone');
+        return await finishExitedPid(pid, 'already_gone');
       }
 
       // Maps missed (or marker-mismatch cleared a stale row). Scan live argv for
@@ -1788,9 +1782,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       pidToErrorAwaiter.get(pid)?.(`Session process PID ${pid} exited before startup was confirmed`);
       const session = pidToTrackedSession.get(pid);
       for (const id of Object.keys(session?.sharedSessions ?? {})) rememberVerifiedExit(id);
-      const requestedSessionId = session?.requestedHappySessionId ?? pidToRequestedSessionId.get(pid);
+      const persisted = persistedResumeProcesses.get(pid);
+      const requestedSessionId = session?.requestedHappySessionId ?? pidToRequestedSessionId.get(pid) ?? persisted?.requestedSessionId;
       if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
-      const confirmedSessionId = session?.happySessionId ?? pidToConfirmedSessionId.get(pid);
+      const confirmedSessionId = session?.happySessionId ?? pidToConfirmedSessionId.get(pid) ?? persisted?.confirmedSessionId;
       if (confirmedSessionId) rememberVerifiedExit(confirmedSessionId);
       rememberVerifiedExit(`PID-${pid}`);
       logger.debug(`[RUNNER RUN] Removing exited process PID ${pid} from tracking`);
