@@ -12,6 +12,7 @@ export interface SDKMetadata {
     tools?: string[]
     skills?: string[]
     slashCommands?: string[]
+    agents?: { name: string; description?: string }[]
 }
 
 const CATALOG_FLAGS = new Set([
@@ -28,6 +29,7 @@ const CATALOG_VALUE_FLAGS = new Set([
 ])
 const InitializeCatalogSchema = z.object({
     commands: z.array(z.object({ name: z.string().trim().min(1) })),
+    agents: z.array(z.object({ name: z.string(), description: z.string().optional() })).optional().catch(undefined),
     tools: z.array(z.string()).optional(),
     skills: z.array(z.string()).optional()
 })
@@ -95,7 +97,7 @@ export async function extractSDKMetadata(options: {
             }
         })
         const catalog = InitializeCatalogSchema.parse(await sdkQuery.initialize(abortController.signal))
-        return { tools: catalog.tools, skills: catalog.skills, slashCommands: catalog.commands.map(command => command.name) }
+        return { tools: catalog.tools, skills: catalog.skills, agents: catalog.agents, slashCommands: catalog.commands.map(command => command.name) }
     } catch (error) {
         logger.debug('[metadataExtractor] Error extracting SDK metadata:', error)
         return {}

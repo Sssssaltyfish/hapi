@@ -61,7 +61,7 @@ describe('Query', () => {
         const permissionMode = query.setPermissionMode('auto')
         const permissionRequest = JSON.parse(stdin.read().toString())
 
-        expect(contextRequest.request).toEqual({ subtype: 'get_context_usage' })
+        expect(contextRequest.request).toEqual({ subtype: 'get_context_usage', detail: 'summary' })
         expect(permissionRequest.request).toEqual({ subtype: 'set_permission_mode', mode: 'auto' })
 
         const usage = { model: 'claude-fable-5-1', maxTokens: 200_000 }

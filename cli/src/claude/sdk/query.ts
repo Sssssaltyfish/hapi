@@ -235,7 +235,8 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
         }
 
         const response = await this.request({
-            subtype: 'get_context_usage'
+            subtype: 'get_context_usage',
+            detail: 'summary'
         }, this.childStdin) as { response?: { model?: string, maxTokens?: number } }
         return response.response ?? {}
     }
