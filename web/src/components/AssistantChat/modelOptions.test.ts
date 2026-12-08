@@ -56,14 +56,10 @@ describe('getModelOptionsForFlavor', () => {
         expect(options.some((o) => o.value === 'gemini-2.5-flash')).toBe(true)
     })
 
-    it('returns Claude model options for claude flavor', () => {
+    it('offers only Default before the Claude catalog arrives', () => {
         const options = getModelOptionsForFlavor('claude')
         expect(options).toEqual([
             { value: null, label: 'Default' },
-            { value: 'opus', label: 'Opus' },
-            { value: 'fable', label: 'Fable' },
-            { value: 'sonnet', label: 'Sonnet' },
-            { value: 'haiku', label: 'Haiku' },
         ])
     })
 
@@ -304,10 +300,9 @@ describe('getClaudeLaunchModelOptions', () => {
 
     it('keeps a saved model selectable before the catalog arrives, without claiming it is gone', () => {
         const options = getClaudeLaunchModelOptions([], 'claude-opus-4-1', 'no longer listed', 'Other models')
-        expect(options.slice(0, 3)).toEqual([
+        expect(options).toEqual([
             { value: 'auto', label: 'Default' },
             { value: 'claude-opus-4-1', label: 'claude-opus-4-1' },
-            { value: 'opus', label: 'Opus' },
         ])
     })
 })
@@ -337,9 +332,8 @@ describe('getNextModelForFlavor', () => {
         expect(next).not.toBeNull()
     })
 
-    it('cycles Claude models', () => {
-        const next = getNextModelForFlavor('claude', null)
-        expect(next).not.toBeNull()
+    it('keeps the Claude model while discovery is pending', () => {
+        expect(getNextModelForFlavor('claude', 'gateway-model')).toBe('gateway-model')
     })
 
     it('cycles through the Claude catalog only', () => {

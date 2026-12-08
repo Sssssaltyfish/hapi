@@ -1,5 +1,8 @@
-import { spawn } from 'node:child_process'
-import { homedir } from 'node:os'
+import { execFile, spawn } from 'node:child_process'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
 import type { ClaudeModelSummary, ClaudeModelsResponse } from '@hapi/protocol/apiTypes'
 import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
 import { withBunRuntimeEnv } from '@/utils/bunRuntime'
@@ -48,7 +51,6 @@ const CLAUDE_MODELS_PROBE_ARGS = [
     '--verbose',
     '--setting-sources', 'user',
     '--strict-mcp-config',
-    '--settings', JSON.stringify({ disableAllHooks: true }),
 ] as const
 
 export type ClaudeModelsProbeLineResult =
@@ -134,9 +136,36 @@ export function parseClaudeModelsProbeLine(line: string): ClaudeModelsProbeLineR
     return { kind: 'models', models: parseClaudeCatalog(asRecord(response.response)?.models) }
 }
 
-function runClaudeModelsProbe(executable: string): Promise<ListClaudeModelsResponse> {
+// A runner with a custom gateway may supply the gateway's model IDs to
+// Claude's own picker. Claude still applies its model policy and supplies
+// the same labels and effort capabilities that it uses for normal sessions.
+async function probeGatewayModels(executable: string, command: string) {
+    const { stdout } = await promisify(execFile)(command, [], {
+        cwd: homedir(), timeout: 8_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true,
+    }).catch(() => { throw new Error('Claude model catalog command failed') })
+    let entries: unknown
+    try { entries = JSON.parse(stdout) } catch { throw new Error('Claude model catalog command returned invalid JSON') }
+    if (!Array.isArray(entries)) throw new Error('Expected an array from the Claude model catalog command')
+    const options = entries.flatMap(entry => {
+        const row = asRecord(entry)
+        const model = optionalString(row?.id)
+        return model ? [{ model, label: optionalString(row?.display_name) }] : []
+    })
+    if (!options.length) throw new Error('Claude model catalog command returned no models')
+    const dir = await mkdtemp(join(tmpdir(), 'hapi-claude-models-'))
+    try {
+        // A gateway lineup can exceed the Windows command-line length limit.
+        const path = join(dir, 'settings.json')
+        await writeFile(path, JSON.stringify({ disableAllHooks: true, modelPicker: { options, replaceBuiltInOptions: true } }))
+        return await runClaudeModelsProbe(executable, path)
+    } finally {
+        await rm(dir, { recursive: true, force: true })
+    }
+}
+
+function runClaudeModelsProbe(executable: string, settings = JSON.stringify({ disableAllHooks: true })): Promise<ListClaudeModelsResponse> {
     return new Promise((resolve, reject) => {
-        const child = spawn(executable, [...CLAUDE_MODELS_PROBE_ARGS], {
+        const child = spawn(executable, [...CLAUDE_MODELS_PROBE_ARGS, '--settings', settings], {
             cwd: homedir(),
             env: withBunRuntimeEnv(process.env, { allowBunBeBun: false }),
             stdio: ['pipe', 'pipe', 'pipe'],
@@ -232,28 +261,33 @@ export async function listClaudeModels(): Promise<ListClaudeModelsResponse> {
     // Keyed by executable: HAPI_CLAUDE_PATH can point a runner at a different
     // claude install, whose catalog is its own.
     const executable = getDefaultClaudeCodePath()
+    const catalogCommand = process.env.HAPI_CLAUDE_MODEL_CATALOG_COMMAND
+    const cacheKey = JSON.stringify([executable, catalogCommand])
     const now = Date.now()
-    const cached = cache.get(executable)
+    const cached = cache.get(cacheKey)
     if (cached && cached.expiresAt > now) {
         return cached.response
     }
 
-    const existing = inflight.get(executable)
+    const existing = inflight.get(cacheKey)
     if (existing) {
         return existing
     }
 
-    const pending = runClaudeModelsProbe(executable)
+    const probe = catalogCommand
+        ? probeGatewayModels(executable, catalogCommand)
+        : runClaudeModelsProbe(executable)
+    const pending = probe
         .then((response) => {
-            cache.set(executable, { expiresAt: Date.now() + CACHE_TTL_MS, response })
+            cache.set(cacheKey, { expiresAt: Date.now() + CACHE_TTL_MS, response })
             return response
         })
         .catch((error) => {
             throw new Error(getErrorMessage(error, 'Failed to list Claude models'))
         })
         .finally(() => {
-            inflight.delete(executable)
+            inflight.delete(cacheKey)
         })
-    inflight.set(executable, pending)
+    inflight.set(cacheKey, pending)
     return pending
 }

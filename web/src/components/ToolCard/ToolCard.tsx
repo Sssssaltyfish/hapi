@@ -215,9 +215,7 @@ const CLAUDE_SDK_MODEL_ID_PATTERN = /^claude-([a-z]+)-(\d+)-(\d+)(?:-\d{8})?$/
 /**
  * Formats a raw model id for compact display in the subagent badge.
  *
- * Reuses this repo's existing "friendly label, else raw fallback" idiom
- * (see `getClaudeComposerModelOptions` in claudeModelOptions.ts, which does
- * `getClaudeModelLabel(model) ?? model`): `getClaudeModelLabel` only maps the
+ * `getClaudeModelLabel` only maps the
  * short preset aliases ('sonnet'/'opus'/'fable'), not the full SDK model ids
  * a subagent's own `model` field actually carries, so this adds a second,
  * narrow fallback that extracts just the name + version from the SDK id

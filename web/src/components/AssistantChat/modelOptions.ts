@@ -3,10 +3,8 @@ import type { ClaudeModelSummary } from '@hapi/protocol/apiTypes'
 import { MODEL_OPTIONS } from '@/components/NewSession/types'
 import { groupAgyModelOptions } from '@/lib/agyModelOptions'
 import { CURSOR_AUTO_MODEL_LABEL } from '@/lib/cursorModelOptions'
-import { getClaudeComposerModelOptions, getNextClaudeComposerModel } from './claudeModelOptions'
-import type { ClaudeComposerModelOption } from './claudeModelOptions'
 
-export type ModelOption = ClaudeComposerModelOption
+export type ModelOption = { value: string | null; label: string; group?: string }
 
 function normalizeCurrentModel(model?: string | null): string | null {
     const trimmedModel = model?.trim()
@@ -51,17 +49,8 @@ function withCurrentModelOption(
 }
 
 function getClaudeModelOptions(currentModel?: string | null, customOptions?: ModelOption[]): ModelOption[] {
-    if (!customOptions || customOptions.length === 0) {
-        return getClaudeComposerModelOptions(currentModel)
-    }
-
-    // The machine's catalog is the CLI's own /model list, so it replaces the
-    // built-in presets rather than extending them. A CLI that offers a 1M
-    // variant as a separate choice lists it as its own row (`opus[1m]`), so
-    // the built-in `[1m]` presets would only add choices the CLI does not
-    // offer. A saved model it does not list stays as the current model.
     const listed: ModelOption[] = []
-    for (const option of customOptions) {
+    for (const option of customOptions ?? []) {
         const value = normalizeCurrentModel(option.value)
         if (value && !listed.some((existing) => existing.value === value)) {
             listed.push(option.group ? { value, label: option.label, group: option.group } : { value, label: option.label })
@@ -215,6 +204,7 @@ export function getNextModelForFlavor(
         return options[(currentIndex + 1) % options.length]?.value ?? null
     }
     if (flavor === 'claude') {
+        if (!customOptions?.length) return normalizeCurrentModel(currentModel)
         const options = getClaudeModelOptions(currentModel, customOptions)
         const currentIndex = options.findIndex((option) => option.value === (normalizeCurrentModel(currentModel) ?? null))
         if (currentIndex === -1) {
@@ -263,5 +253,5 @@ export function getNextModelForFlavor(
     if (flavor === 'pi') {
         return normalizeCurrentModel(currentModel)
     }
-    return getNextClaudeComposerModel(currentModel)
+    return normalizeCurrentModel(currentModel)
 }
