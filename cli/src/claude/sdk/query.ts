@@ -229,7 +229,7 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
      * Ask Claude for the active model's effective context window (what /context shows:
      * honors CLAUDE_CODE_DISABLE_1M_CONTEXT and settings autoCompactWindow).
      */
-    async getContextUsage(): Promise<{ model?: string, maxTokens?: number }> {
+    async getContextUsage(signal?: AbortSignal): Promise<{ model?: string, maxTokens?: number, totalTokens?: number }> {
         if (!this.childStdin) {
             throw new Error('getContextUsage requires --input-format stream-json')
         }
@@ -237,7 +237,7 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
         const response = await this.request({
             subtype: 'get_context_usage',
             detail: 'summary'
-        }, this.childStdin) as { response?: { model?: string, maxTokens?: number } }
+        }, this.childStdin, signal) as { response?: { model?: string, maxTokens?: number, totalTokens?: number } }
         return response.response ?? {}
     }
 
