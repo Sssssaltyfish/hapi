@@ -28,12 +28,6 @@ export function getBuiltinSlashCommands(agent: string) {
         { name: 'artifact', description: 'Open this conversation’s artifacts', source: 'builtin' },
         ...Object.entries(AGY_REPORT_COMMANDS).map(([name, description]) => ({ name, description, source: 'builtin' as const })),
     )
-    if (agent === 'agy' || agent === 'claude') commands.push({ name: 'diff', description: 'View current workspace changes', source: 'builtin' })
-    if (agent === 'claude') commands.push(
-        { name: 'skills', description: 'List skills available to this session', source: 'builtin' },
-        { name: 'agents', description: 'List available subagent types', source: 'builtin' },
-        { name: 'hooks', description: 'Show hook matchers from the running session’s settings', source: 'builtin' },
-        { name: 'mcp', description: 'Show this session’s MCP connections', source: 'builtin' },
-    )
+    if (agent === 'agy') commands.push({ name: 'diff', description: 'View current workspace changes', source: 'builtin' })
     return commands
 }

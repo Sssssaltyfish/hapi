@@ -13,14 +13,15 @@ describe('Claude skill catalog', () => {
 
     it('separates native skills from slash commands and keeps plugin namespaces', () => {
         expect(classifyClaudeSlashCatalog(
-            ['help', 'hapi', 'url-plugin:url-skill', 'ponytail:ponytail', 'review'],
+            [{ name: 'help' }, { name: 'hapi' }, { name: 'url-plugin:url-skill', description: 'Online skill' },
+                { name: 'ponytail:ponytail' }, { name: 'review', description: 'Review changes' }],
             discoveredSkills,
             ['hapi', 'url-plugin:url-skill', 'ponytail:ponytail']
         )).toEqual({
-            commands: ['help', 'review'],
+            commands: [{ name: 'help' }, { name: 'review', description: 'Review changes' }],
             skills: [
                 { name: 'hapi', description: 'Manage HAPI' },
-                { name: 'url-plugin:url-skill', description: undefined },
+                { name: 'url-plugin:url-skill', description: 'Online skill' },
                 { name: 'ponytail:ponytail', description: 'Keep code simple' }
             ]
         })

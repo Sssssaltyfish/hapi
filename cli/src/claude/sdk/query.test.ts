@@ -154,7 +154,7 @@ describe('Query', () => {
         const { extractSDKMetadata } = await import('./metadataExtractor')
         await expect(extractSDKMetadata({
             cwd: '/workspace', claudeArgs: ['--plugin-dir', '/plugins/example', '--settings=preferences.json', '--resume', 'ignored']
-        })).resolves.toMatchObject({ slashCommands: ['hapi-visualize'] })
+        })).resolves.toMatchObject({ slashCommands: [{ name: 'hapi-visualize', description: 'Make a visualization' }] })
 
         const [command, args, options] = spawnMock.mock.calls[0]!
         expect(command).toBe('claude')
