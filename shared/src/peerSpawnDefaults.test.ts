@@ -57,7 +57,6 @@ describe('mergePeerSpawnDefaults', () => {
             agent: 'cursor',
             permissionMode: 'yolo',
             models: {
-                claude: 'sonnet',
                 cursor: 'auto'
             }
         })
@@ -90,8 +89,7 @@ describe('resolvePeerSpawnConfig', () => {
     it('uses stock defaults when hub settings are unavailable', () => {
         expect(resolvePeerSpawnConfig({})).toEqual({
             agent: 'claude',
-            permissionMode: 'bypassPermissions',
-            model: 'sonnet'
+            permissionMode: 'bypassPermissions'
         })
     })
 
@@ -119,7 +117,6 @@ describe('resolvePeerSpawnConfig', () => {
         expect(resolvePeerSpawnConfig({ effort: 'high' })).toEqual({
             agent: 'claude',
             permissionMode: 'bypassPermissions',
-            model: 'sonnet',
             effort: 'high'
         })
     })

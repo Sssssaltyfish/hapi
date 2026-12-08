@@ -132,7 +132,6 @@ describe('GET/PUT /api/hub-settings', () => {
                 agent: 'cursor',
                 permissionMode: 'yolo',
                 models: {
-                    claude: 'sonnet',
                     cursor: 'auto'
                 }
             }
@@ -173,9 +172,7 @@ describe('GET/PUT /api/hub-settings', () => {
             peerSpawnDefaults: {
                 agent: 'codex',
                 permissionMode: 'default',
-                models: {
-                    claude: 'sonnet'
-                }
+                models: {}
             }
         })
     })
