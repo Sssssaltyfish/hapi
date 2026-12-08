@@ -1118,6 +1118,15 @@ export const toolResultViewRegistry: Record<string, ToolViewComponent> = {
     CodexDiff: CodexDiffResultView,
     CodexAgent: CodexAgentResultView,
     Skill: SkillResultView,
+    ToolSearch: (props) => {
+        const { result, state } = props.block.tool
+        if (state === 'error' || !Array.isArray(result) || !result.length || !result.every(item =>
+            isObject(item) && item.type === 'tool_reference' && typeof item.tool_name === 'string'
+        )) return <GenericResultView {...props} />
+        return renderText(result.map(item => item.tool_name).join('\n'), {
+            mode: 'code', language: 'text', collapseLongContent: props.surface === 'inline', surface: props.surface,
+        })
+    },
     spawn_agent: CodexAgentResultView,
     send_input: CodexAgentResultView,
     send_message: CodexAgentResultView,

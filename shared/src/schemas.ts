@@ -299,6 +299,7 @@ export const MetadataSchema = z.object({
     }).optional(),
     tools: z.array(z.string()).optional(),
     slashCommands: z.array(z.string()).optional(),
+    claudeAgents: z.array(z.object({ name: z.string(), description: z.string().optional() })).optional(),
     homeDir: z.string().optional(),
     happyHomeDir: z.string().optional(),
     happyLibDir: z.string().optional(),

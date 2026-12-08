@@ -136,6 +136,7 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
                 session.updateMetadata((currentMetadata) => ({
                     ...currentMetadata,
                     ...(sdkMetadata.tools !== undefined ? { tools: sdkMetadata.tools } : {}),
+                    claudeAgents: sdkMetadata.agents,
                     slashCommands: catalog.commands
                 }));
                 logger.debug('[start] Session metadata updated with SDK capabilities');

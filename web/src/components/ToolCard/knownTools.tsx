@@ -498,6 +498,12 @@ export const knownTools: Record<string, {
         subtitle: (opts) => formatChecklistCount(extractUpdatePlanChecklist(opts.input, opts.result), 'step'),
         minimal: (opts) => extractUpdatePlanChecklist(opts.input, opts.result).length === 0
     },
+    ToolSearch: {
+        icon: () => <SearchIcon className={DEFAULT_ICON_CLASS} />,
+        title: () => 'Tool Search',
+        subtitle: (opts) => getInputStringAny(opts.input, ['query']),
+        minimal: true
+    },
     Skill: {
         icon: () => <PuzzleIcon className={DEFAULT_ICON_CLASS} />,
         title: (opts) => {
