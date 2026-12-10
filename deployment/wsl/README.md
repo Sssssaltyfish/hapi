@@ -11,3 +11,10 @@ Before selecting Termix, put `TERMIX_ROOT` in private `~/.config/seia-wsl/termix
 HAPI Hub/Runner wrappers use `HAPI_SERVICE_ENV`, or optional `service-env.sh` beside the wrappers. Configure PATH, public URL, auth origin and any required provider setup there. Use separate explicit files when Hub and Runner need different settings. No proxy, NVM or provider gateway is automatically sourced. Restart the affected wrapper after changing its private environment; a running process does not reload it automatically.
 
 Shared authentication is optional and uses the handoff's current integration patch with each application's own login page. The retired machine-specific bootstrap and its patch are available only through Git history.
+
+## Windows SSH terminals in Termix
+
+Configure Windows shell startup separately from the WSL service environment. See
+[Termix Windows SSH startup](../docs/TERMIX_WINDOWS_SSH.md) for the portable
+PowerShell launcher, early PSReadLine module selection, host startup snippets and
+configuration persistence. Windows and WSL hosts keep independent settings.
