@@ -7,6 +7,8 @@ import { Button } from '@/components/ui/button'
 import { SelectControl } from '@/components/ui/select-control'
 import { randomId } from '@/lib/randomId'
 import { useTranslation } from '@/lib/use-translation'
+import { useSessionModelFilter } from '@/hooks/queries/useModelFilters'
+import { filterModelOptions } from '@/lib/modelFilters'
 
 export function BranchConversationDialog(props: {
     api: ApiClient
@@ -34,7 +36,8 @@ export function BranchConversationDialog(props: {
             if (agent === 'claude') {
                 const result = await props.api.getMachineClaudeModels(props.machineId)
                 if (!result.success) throw new Error(result.error ?? t('branch.modelsError'))
-                return (result.availableModels ?? []).map(item => ({ value: item.value, label: item.displayName ?? item.value }))
+                return (result.availableModels ?? []).filter(item => item.value !== 'default')
+                    .map(item => ({ value: item.value, label: item.displayName ?? item.value }))
             }
             const result = await props.api.getMachineCodexModels(props.machineId)
             if (!result.success) throw new Error(result.error ?? t('branch.modelsError'))
@@ -43,6 +46,8 @@ export function BranchConversationDialog(props: {
         retry: false,
         staleTime: 30_000
     })
+    const filter = useSessionModelFilter(props.api, agent)
+    const options = filterModelOptions(models.data ?? [], filter, model)
     const submit = async () => {
         const options = { agent, model: model || undefined, boundary, workspace,
             messageLocalId: props.messageLocalId, messageId: props.messageId, instruction: instruction.trim() }
@@ -80,7 +85,7 @@ export function BranchConversationDialog(props: {
                     <SelectControl aria-label={t('newSession.model')} className={control} value={model} disabled={pending || models.isFetching}
                         onChange={event => setModel(event.target.value)}>
                         <option value="">{t('branch.defaultModel')}</option>
-                        {models.data?.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
+                        {options.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
                     </SelectControl>
                 </label>
                 {models.error ? <p role="status" className="text-sm text-[var(--app-hint)]">{t('branch.modelsError')}</p> : null}

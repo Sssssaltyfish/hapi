@@ -41,9 +41,7 @@ export type ResolvedPeerSpawnDefaults = z.infer<typeof ResolvedPeerSpawnDefaults
 export const STOCK_PEER_SPAWN_DEFAULTS: ResolvedPeerSpawnDefaults = {
     agent: 'claude',
     permissionMode: 'yolo',
-    models: {
-        claude: 'sonnet'
-    }
+    models: {}
 }
 
 const YOLO_EQUIVALENTS: readonly PermissionMode[] = [
