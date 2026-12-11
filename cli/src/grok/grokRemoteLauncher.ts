@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { settleAcpLauncherShutdown } from '@/modules/common/remote/settleAcpLauncherShutdown'
 import React from 'react'
 import { logger } from '@/ui/logger'
+import { registerAcpSlashCommandCatalog } from '@/modules/common/slashCommands'
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge'
 import { convertAgentMessage } from '@/agent/messageConverter'
 import type { AgentMessage, McpServerStdio, PromptContent } from '@/agent/types'
@@ -173,6 +174,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
 
         if (this.shouldExit) return
         session.registerExistingNativeSession(acpSessionId)
+        registerAcpSlashCommandCatalog(session.client, backend, 'grok', session.path, acpSessionId)
         this.conversationHistory.setSession(acpSessionId, session.path)
         this.conversationHistory.setPublishCapabilities(async () => {
             const conversationHistory = this.conversationHistory.getCapabilitiesForMetadata()?.conversationHistory

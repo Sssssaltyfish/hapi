@@ -3,6 +3,7 @@ import type { AgentBackend, AgentMessage, AgentSessionConfig, FormElicitationReq
 import { asString, isObject } from '@hapi/protocol';
 import { AcpStdioTransport, isAcpIndeterminateError, type AcpStderrError } from './AcpStdioTransport';
 import { AcpMessageHandler, type AcpTextChunkMode } from './AcpMessageHandler';
+import { AcpSideQuestions } from './AcpSideQuestions';
 import { ACP_SESSION_UPDATE_TYPES, OPENCODE_CHILD_SESSION_UPDATES, OPENCODE_CHILD_UPDATE_METHOD } from './constants';
 import { thinkingHintFromSessionUpdate } from './shouldBumpThinkingFromSessionUpdate';
 import {
@@ -69,9 +70,10 @@ export type AcpSessionInfoUpdate = {
 
 export type AcpConfigOptionDescriptor = {
     id: string;
+    name?: string;
     category?: string;
     currentValue?: string;
-    options: Array<{ value: string; name?: string }>;
+    options: Array<{ value: string; name?: string; description?: string }>;
 };
 
 export type AcpAvailableCommand = {
@@ -90,13 +92,14 @@ export type AcpAvailableCommand = {
  * real choices, so they are flattened recursively. Non-objects and empty
  * values are dropped.
  */
-export function flattenConfigOptionChoices(rawOptions: unknown[]): Array<{ value: string; name?: string }> {
-    const choices: Array<{ value: string; name?: string }> = [];
+export function flattenConfigOptionChoices(rawOptions: unknown[]): Array<{ value: string; name?: string; description?: string }> {
+    const choices: Array<{ value: string; name?: string; description?: string }> = [];
     for (const entry of rawOptions) {
         if (!isObject(entry)) continue;
         const value = asString(entry.value);
         if (value) {
-            choices.push({ value, name: asString(entry.name) ?? undefined });
+            const description = asString(entry.description);
+            choices.push({ value, name: asString(entry.name) ?? undefined, ...(description ? { description } : {}) });
             continue;
         }
         const nested = Array.isArray(entry.options) ? entry.options : [];
@@ -159,6 +162,7 @@ export class AcpSdkBackend implements AgentBackend {
     private readonly pendingElicitations = new Set<PendingElicitation>();
     private readonly sessionModelsMetadata = new Map<string, AcpSessionModelsMetadata>();
     private readonly sessionConfigOptions = new Map<string, AcpConfigOptionDescriptor[]>();
+    private configOptionsListener: ((sessionId: string) => void) | null = null;
     private readonly sessionInfoRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private readonly initialAvailableCommands = new Map<string, AcpAvailableCommand>();
     private readonly sessionAvailableCommands = new Map<string, Map<string, AcpAvailableCommand>>();
@@ -166,6 +170,7 @@ export class AcpSdkBackend implements AgentBackend {
     private autoPermissionModeEnabled: boolean | null = null;
     private messageHandler: AcpMessageHandler | null = null;
     private activeSessionId: string | null = null;
+    private sideQuestions: AcpSideQuestions | null = null;
     private initializeResult: AcpInitializeResult | null = null;
     private initializeInFlight: Promise<void> | null = null;
     private initializeRetryAbort: AbortController | null = null;
@@ -185,7 +190,7 @@ export class AcpSdkBackend implements AgentBackend {
     private lastSessionUpdateAt = 0;
     private latestUsageUpdate: AcpUsageUpdate | null = null;
     private promptUsageCallback: ((msg: AgentMessage) => void) | null = null;
-    private usageUpdateListener: ((msg: AgentMessage) => void) | null = null;
+    private usageUpdateListener: { callback: (msg: AgentMessage) => void; scope: 'idle' | 'session' } | null = null;
     private sessionInfoUpdateListener: ((update: AcpSessionInfoUpdate) => void) | null = null;
     private userMessageChunkListener: ((text: string) => void) | null = null;
     /** Fired on foreground ACP state / permission so launchers can bump hub thinking (#1470). */
@@ -446,6 +451,19 @@ export class AcpSdkBackend implements AgentBackend {
         return Boolean(capabilities && Object.prototype.hasOwnProperty.call(capabilities, 'resume'));
     }
 
+    supportsSideQuestions(): boolean {
+        const capabilities = this.initializeResult?.agentCapabilities?.sessionCapabilities;
+        return this.options.flavor === 'agy' && isObject(capabilities?.fork) && isObject(capabilities?.close);
+    }
+
+    async askSideQuestion(sourceId: string, cwd: string, question: string, signal: AbortSignal): Promise<string> {
+        if (!this.transport || this.activeSessionId !== sourceId || !this.supportsSideQuestions()) {
+            throw new Error('This AGY session does not support side questions.');
+        }
+        this.sideQuestions ??= new AcpSideQuestions(this.transport);
+        return this.sideQuestions.ask(sourceId, cwd, question, signal);
+    }
+
     /**
      * Whether the initialize result advertises inline image prompt content
      * (`agentCapabilities.promptCapabilities.image`, e.g. DSH 0.2.2+).
@@ -467,8 +485,17 @@ export class AcpSdkBackend implements AgentBackend {
         return systemPrompt?.append === true;
     }
 
+    /** Read an advertised extension; method names and validation stay in adapters. */
+    getAgentExtensionCapability(key: string): unknown {
+        return this.initializeResult?.agentCapabilities?._meta?.[key];
+    }
+
     getSessionConfigOptions(sessionId: string): AcpConfigOptionDescriptor[] | undefined {
         return this.sessionConfigOptions.get(sessionId);
+    }
+
+    onSessionConfigOptionsUpdate(listener: (sessionId: string) => void): void {
+        this.configOptionsListener = listener;
     }
 
     getConfigOptionByCategory(sessionId: string, category: string): AcpConfigOptionDescriptor | undefined {
@@ -615,6 +642,10 @@ export class AcpSdkBackend implements AgentBackend {
             }
         );
 
+        if (this.options.flavor === 'dsh' && (!isObject(response)
+            || (response.sessionId !== undefined && response.sessionId !== config.sessionId))) {
+            throw new Error('Invalid session/resume response from DeepSeek Harness');
+        }
         const resumedSessionId = isObject(response) ? asString(response.sessionId) : null;
         const sessionId = resumedSessionId ?? config.sessionId;
         this.setActiveSessionId(sessionId);
@@ -794,9 +825,9 @@ export class AcpSdkBackend implements AgentBackend {
         this.availableCommandsUpdateListener = listener;
     }
 
-    /** Forwards ACP `usage_update` to the web status bar when no prompt is active (e.g. session resume). */
-    setUsageUpdateListener(listener: ((msg: AgentMessage) => void) | null): void {
-        this.usageUpdateListener = listener;
+    /** Session scope delivers context snapshots here even while a prompt is collecting its own usage. */
+    setUsageUpdateListener(listener: ((msg: AgentMessage) => void) | null, scope: 'idle' | 'session' = 'idle'): void {
+        this.usageUpdateListener = listener ? { callback: listener, scope } : null;
     }
 
     /** Forwards stable ACP session metadata updates independently of prompt streaming. */
@@ -1203,7 +1234,7 @@ export class AcpSdkBackend implements AgentBackend {
             return cancel;
         }
         const sessionId = asString(params.sessionId);
-        if (!sessionId || !isObject(params.requestedSchema)) {
+        if (!sessionId || !isObject(params.requestedSchema) || this.isOtherAgySession(sessionId)) {
             return cancel;
         }
 
@@ -1381,6 +1412,7 @@ export class AcpSdkBackend implements AgentBackend {
             }
         }
         if (!this.transport) return;
+        await this.sideQuestions?.close();
         for (const timer of this.sessionInfoRefreshTimers.values()) {
             clearTimeout(timer);
         }
@@ -1411,6 +1443,7 @@ export class AcpSdkBackend implements AgentBackend {
             agentEnded = (await this.transport.close()) === true;
         } finally {
             this.transport = null;
+            this.sideQuestions = null;
             // Delete transition: only once the agent process tree is confirmed
             // gone can no call of this session report any more. Otherwise
             // (kill unverified, close threw, or this process dies first) the
@@ -1654,6 +1687,7 @@ export class AcpSdkBackend implements AgentBackend {
         if (!isObject(params)) return;
         const sessionId = asString(params.sessionId);
         if (this.activeSessionId && sessionId && sessionId !== this.activeSessionId) {
+            this.sideQuestions?.update(sessionId, params.update);
             return;
         }
         this.lastSessionUpdateAt = Date.now();
@@ -1825,10 +1859,10 @@ export class AcpSdkBackend implements AgentBackend {
             contextWindow: update.contextWindow
         };
 
-        if (this.promptUsageCallback) {
-            this.promptUsageCallback(message);
-        } else if (this.usageUpdateListener) {
-            this.usageUpdateListener(message);
+        if (this.usageUpdateListener && (!this.promptUsageCallback || this.usageUpdateListener.scope === 'session')) {
+            this.usageUpdateListener.callback(message);
+        } else {
+            this.promptUsageCallback?.(message);
         }
     }
 
@@ -1885,8 +1919,13 @@ export class AcpSdkBackend implements AgentBackend {
         }
     }
 
+    /** Forks never inherit HAPI's approval rules or open questions in the main chat. */
+    private isOtherAgySession(sessionId: string | null): boolean {
+        return this.options.flavor === 'agy' && this.activeSessionId !== null && sessionId !== this.activeSessionId;
+    }
+
     private async handlePermissionRequest(params: unknown, requestId: string | number | null): Promise<unknown> {
-        if (!isObject(params)) {
+        if (!isObject(params) || this.isOtherAgySession(asString(params.sessionId))) {
             return { outcome: { outcome: 'cancelled' } };
         }
 
@@ -2129,6 +2168,7 @@ export class AcpSdkBackend implements AgentBackend {
                 const rawOptions = Array.isArray(entry.options) ? entry.options : [];
                 return {
                     id,
+                    name: asString(entry.name) ?? undefined,
                     category: asString(entry.category) ?? undefined,
                     currentValue: asString(entry.currentValue) ?? undefined,
                     options: flattenConfigOptionChoices(rawOptions)
@@ -2160,8 +2200,9 @@ export class AcpSdkBackend implements AgentBackend {
             });
         }
 
-        if (options.length > 0) {
+        if (options.length > 0 || (this.options.flavor === 'dsh' && Array.isArray(response.configOptions))) {
             this.sessionConfigOptions.set(sessionId, options);
+            this.configOptionsListener?.(sessionId);
         }
     }
 

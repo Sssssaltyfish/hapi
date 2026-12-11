@@ -15,7 +15,10 @@ export interface AcpSessionTitleController {
 }
 
 /** Creates a normalized, deduplicated native-title sink for a HAPI session. */
-export function createAcpSessionTitleSync(client: AcpSessionTitleClient): AcpSessionTitleController {
+export function createAcpSessionTitleSync(
+    client: AcpSessionTitleClient,
+    normalizeTitle: (title: unknown) => string | null = normalizeNativeSessionTitle
+): AcpSessionTitleController {
     let lastTitle: string | null = null;
     // Survives launcher recreation / session resume via session metadata, so a
     // manual change_title rename is not overwritten by later native titles.
@@ -23,11 +26,12 @@ export function createAcpSessionTitleSync(client: AcpSessionTitleClient): AcpSes
 
     return {
         syncNativeTitle: (title) => {
-            if (manual) {
+            const metadata = client.getMetadata();
+            if (manual || metadata?.titleLocked || metadata?.name?.trim() || metadata?.acpManualTitle) {
                 return;
             }
-            const normalizedTitle = normalizeNativeSessionTitle(title);
-            if (!normalizedTitle || normalizedTitle === lastTitle) {
+            const normalizedTitle = normalizeTitle(title);
+            if (!normalizedTitle || normalizedTitle === lastTitle || normalizedTitle === metadata?.summary?.text) {
                 return;
             }
             lastTitle = normalizedTitle;

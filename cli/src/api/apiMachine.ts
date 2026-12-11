@@ -37,6 +37,7 @@ import { getInvokedCwd } from '@/utils/invokedCwd'
 import { RpcHandlerManager } from './rpc/RpcHandlerManager'
 import { registerCommonHandlers } from '../modules/common/registerCommonHandlers'
 import { registerWorkspaceFileHandlers } from '../modules/common/workspaceFileHandlers'
+import { fileAccessSchema } from '@hapi/protocol/fileAccess'
 import { setAgyCatalogChangeListener } from '../modules/common/agyModels'
 import {
     listOpencodeModelsForCwd,
@@ -97,6 +98,8 @@ import {
 } from '@hapi/protocol/usageQuery'
 import { UsageQueryService } from '@/usageQuery/service'
 import { getAgentQuotasResponse } from '@/agent/agentQuotas'
+import { isAgyReportCommand } from '@hapi/protocol/slashCommands'
+import { readAgyCommandReport } from '@/agy/commandReport'
 
 export { normalizeWindowsDriveRoot } from './machinePathPolicy'
 
@@ -211,10 +214,8 @@ export class ApiMachineClient {
         })
 
         registerCommonHandlers(this.rpcHandlerManager, getInvokedCwd())
-        registerWorkspaceFileHandlers(this.rpcHandlerManager, {
-            resolveForCheck: (path) => this.pathPolicy.resolveForCheck(path),
-            isWithinSpawnRoots: (path) => this.pathPolicy.isWithinSpawnRoots(path),
-        })
+        registerWorkspaceFileHandlers(this.rpcHandlerManager, this.pathPolicy,
+            fileAccessSchema.default('workspace').parse(process.env.HAPI_FILE_ACCESS))
 
         // Only the machine daemon answers `<machineId>:listAgyModels`, so it is
         // the one process that can tell the hub its catalog moved.
@@ -258,6 +259,15 @@ export class ApiMachineClient {
                 return await this.usageQueryService.query(parsed.agent, parsed.force === true)
             }
         )
+
+        this.rpcHandlerManager.registerHandler(RPC_METHODS.AgyCommandReport, async (params: { command?: unknown; cwd?: string }) => {
+            if (!isAgyReportCommand(params?.command) || typeof params.cwd !== 'string' || !params.cwd.trim()) {
+                throw new Error('Expected an Antigravity report and a workspace path')
+            }
+            const cwd = await this.pathPolicy.resolveForCheck(params.cwd)
+            if (!this.pathPolicy.isWithinSpawnRoots(cwd)) throw new Error('Path is outside workspace roots')
+            return { text: await readAgyCommandReport(cwd, params.command) }
+        })
 
         this.rpcHandlerManager.registerHandler<AgentQuotasRequest, AgentQuotasResponse>(
             RPC_METHODS.AgentQuotas,

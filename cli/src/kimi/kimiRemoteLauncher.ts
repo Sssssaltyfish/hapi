@@ -1,6 +1,7 @@
 import React from 'react';
 import { settleAcpLauncherShutdown } from '@/modules/common/remote/settleAcpLauncherShutdown';
 import { createAcpSessionTitleSync, registerAcpSessionTitleSync } from '@/agent/acpSessionTitle';
+import { registerAcpSlashCommandCatalog } from '@/modules/common/slashCommands';
 import { logger } from '@/ui/logger';
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
 import { convertAgentMessage } from '@/agent/messageConverter';
@@ -133,6 +134,7 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
         }
         if (this.shouldExit) return;
         session.onSessionFound(acpSessionId);
+        registerAcpSlashCommandCatalog(session.client, backend, 'kimi', session.path, acpSessionId);
 
         this.permissionHandler = new KimiPermissionHandler(
             session.client,

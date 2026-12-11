@@ -36,8 +36,25 @@ describe('inspectPeer', () => {
         vi.clearAllMocks()
     })
 
+    it('checks an expected provider before fetching any messages', async () => {
+        const id = '00000000-0000-4000-8000-000000000001'
+        const session = { id, active: false, metadata: { flavor: 'claude' } }
+        const http = createHttpMock({
+            post: () => ({ status: 200, data: { token: 'jwt' } }),
+            get: url => url.endsWith('/api/sessions')
+                ? { status: 200, data: { sessions: [session] } }
+                : url.endsWith(`/api/sessions/${id}`)
+                    ? { status: 200, data: { session } }
+                    : (() => { throw new Error(`Conversation must not be requested: ${url}`) })(),
+        })
+        await expect(inspectPeer({ sessionIdPrefix: id, expectedFlavor: 'agy',
+            accessToken: 'tok', apiUrl: 'http://hub.test', http: http as never,
+        })).rejects.toMatchObject({ name: 'PeerFlavorMismatchError' })
+        expect(http.get.mock.calls.some(([url]) => url.endsWith('/messages'))).toBe(false)
+    })
+
     it('loads metadata and recent messages without calling resume', async () => {
-        const sessionId = '7d55ed21-8a9f-4309-b4f8-30069df36b4b'
+        const sessionId = '00000000-0000-4000-8000-000000000001'
         const http = createHttpMock({
             post: (url) => {
                 if (url.endsWith('/api/auth')) {
@@ -289,7 +306,7 @@ describe('inspectPeer', () => {
 describe('formatInspectPeerReport', () => {
     it('includes session id and message snippets for agent consumption', () => {
         const report = formatInspectPeerReport({
-            sessionId: '7d55ed21-8a9f-4309-b4f8-30069df36b4b',
+            sessionId: '00000000-0000-4000-8000-000000000001',
             name: 'hub runner version governance',
             active: true,
             thinking: false,
@@ -303,10 +320,10 @@ describe('formatInspectPeerReport', () => {
                 { id: '2', role: 'agent', text: 'world', createdAt: 2 }
             ]
         })
-        expect(report).toContain('7d55ed21-8a9f-4309-b4f8-30069df36b4b')
+        expect(report).toContain('00000000-0000-4000-8000-000000000001')
         expect(report).toContain('hub runner version governance')
         expect(report).toContain('[user] hello')
         expect(report).toContain('[agent] world')
-        expect(report).toContain('/sessions/7d55ed21-8a9f-4309-b4f8-30069df36b4b')
+        expect(report).toContain('/sessions/00000000-0000-4000-8000-000000000001')
     })
 })

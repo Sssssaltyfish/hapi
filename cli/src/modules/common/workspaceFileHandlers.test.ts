@@ -87,6 +87,22 @@ describe('workspace file RPC handlers', () => {
         })
     })
 
+    it('uses the configured preview scope only for session file reads', async () => {
+        const policy = new MachinePathPolicy({ workspaceRoots: [join(rootDir, 'src')] })
+        for (const [scope, permitted] of [['workspace', false], ['machine', false], ['host', true]] as const) {
+            const client = new RpcHandlerManager({ scopePrefix: 'machine-test' })
+            registerWorkspaceFileHandlers(client, policy, scope)
+            const request = { cwd: join(rootDir, 'src'), path: '../.env.example' }
+            expect((await callWorkspaceHandler(client, RPC_METHODS.WorkspaceReadFile, { ...request, sessionPreview: true })).success).toBe(permitted)
+            expect((await callWorkspaceHandler(client, RPC_METHODS.WorkspaceReadFile, request)).success).toBe(false)
+        }
+        const machine = new RpcHandlerManager({ scopePrefix: 'machine-test' })
+        registerWorkspaceFileHandlers(machine, new MachinePathPolicy({ workspaceRoots: [rootDir] }), 'machine')
+        expect(await callWorkspaceHandler(machine, RPC_METHODS.WorkspaceReadFile, {
+            cwd: join(rootDir, 'src'), path: '../.env.example', sessionPreview: true,
+        })).toMatchObject({ success: true, content: Buffer.from('EXAMPLE=true\n').toString('base64') })
+    })
+
     it('classifies archived-session workspace files and directories for path search', async () => {
         const stats = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceStatFiles, {
             cwd: rootDir,
