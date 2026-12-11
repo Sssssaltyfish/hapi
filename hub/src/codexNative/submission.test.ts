@@ -1,0 +1,69 @@
+import { expect, test } from 'bun:test'
+import type { NativeService } from './service'
+import { submitNativeMessage } from './submission'
+import type { NativeRecord } from './transport'
+
+const input = [{ type: 'text', text: 'same text', text_elements: [] }]
+function fixture() {
+    const history: NativeRecord[] = []
+    const queue: NativeRecord[] = []
+    const writes: string[] = []
+    let loseResponse = false
+    const native = {
+        items: async () => ({ data: history }),
+        isCreatingEmpty: () => false,
+        control: async (_thread: string, method: string, params: NativeRecord) => {
+            if (method === 'thread/queue/list') return { data: queue }
+            if (method === 'thread/turns/list') return { data: [{ status: 'completed' }] }
+            writes.push(method)
+            if (loseResponse) throw new Error('Native connection closed')
+            if (method === 'thread/queue/add') return { queuedSubmission: { id: 'submitted', ...params } }
+            return { turnId: params.expectedTurnId }
+        },
+    } as unknown as NativeService
+    return { native, history, queue, writes, loseResponse: () => { loseResponse = true } }
+}
+
+test('concurrent and later HTTP replays share the native acceptance after its queue entry disappeared', async () => {
+    const { native, writes } = fixture()
+    const send = (id: string) => submitNativeMessage(native, 'thread', input, id)
+    await Promise.all([send('one'), send('one')])
+    expect((await send('one')).accepted).toBe(true)
+    await send('different-client')
+    expect(writes).toEqual(['thread/queue/add', 'thread/queue/add'])
+    expect(() => submitNativeMessage(native, 'thread', [{ type: 'text', text: 'changed' }], 'one')).toThrow('different input')
+})
+
+test('fresh Hub recognizes accepted input and never resends a matching queued row during promotion', async () => {
+    const { native, history, queue, writes } = fixture()
+    const old = { id: 'history-id', clientId: 'one', content: input, type: 'userMessage' }
+    history.push({ turnId: 'running', item: old })
+    queue.push({ id: 'queued-id', clientUserMessageId: 'one', input })
+    await submitNativeMessage(native, 'thread', input, 'one')
+    await submitNativeMessage(native, 'thread', input, 'one', 'running', true)
+    expect(writes).toEqual([])
+    await submitNativeMessage(native, 'thread', input, 'other-id', 'running')
+    expect(writes).toEqual(['turn/steer'])
+})
+
+test('a pending steer in the initial snapshot is rechecked on the next replay', async () => {
+    const { native, history, writes } = fixture()
+    const item = { type: 'steeringUserMessage', id: 'item', clientId: 'existing', status: 'pending', content: input }
+    history.push({ item })
+    await expect(submitNativeMessage(native, 'thread', input, 'existing', 'turn')).rejects.toThrow('unconfirmed')
+    item.status = 'accepted'
+    expect(await submitNativeMessage(native, 'thread', input, 'existing', 'turn')).toEqual({ accepted: true })
+    expect(writes).toEqual([])
+})
+
+test('unknown dispatch outcome remains held until the same accepted native client ID appears', async () => {
+    const { native, history, loseResponse, writes } = fixture()
+    loseResponse()
+    const send = () => submitNativeMessage(native, 'thread', input, 'lost', 'turn')
+    await expect(send()).rejects.toThrow('closed')
+    history.push({ item: { id: 'different-item', clientId: 'lost', type: 'steeringUserMessage', status: 'pending', content: input } })
+    await expect(send()).rejects.toThrow('unconfirmed')
+    history.push({ item: { id: 'accepted-item', clientId: 'lost', type: 'steeringUserMessage', status: 'accepted', content: input } })
+    expect(await send()).toEqual({ accepted: true })
+    expect(writes).toEqual(['turn/steer'])
+})

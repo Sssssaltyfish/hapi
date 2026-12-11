@@ -8,6 +8,10 @@
  */
 
 import { BLOCKED_NOTIFY_STALE_MS, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { agyArtifacts } from './agyArtifacts'
+import { posix, win32 } from 'node:path'
+import type { AgyReportCommand } from '@hapi/protocol/slashCommands'
+import { isCodexDesktopOwned } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -20,6 +24,8 @@ import type { SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
 import type { CopilotReasoningEffortResponse, ImplementCodexPlanResult, KimiReasoningEffortResponse } from '@hapi/protocol/apiTypes'
 import type { AgentFlavor, BackgroundTask, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, ExternalRef, PermissionMode, Session, SyncEvent } from '@hapi/protocol/types'
+import type { ReadMediaRequest, ReadMediaResponse } from '@hapi/protocol/apiTypes'
+import { SideQuestionConflict, type SideQuestionRequest } from '@hapi/protocol/sideQuestion'
 import { hasConversationMessageContent, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import type { Server } from 'socket.io'
 import { createHash, randomUUID } from 'node:crypto'
@@ -46,12 +52,14 @@ import {
 import { SessionReceiptService } from './sessionReceiptService'
 
 import { isUserInputMessage } from '../store/sessionUserActivity'
+import { createPromptTitle } from './promptTitle'
 import { EventPublisher, type SyncEventListener } from './eventPublisher'
 import { MachineCache, type Machine } from './machineCache'
 import { MessageService, type RetryIndeterminateMessageResult } from './messageService'
+import { recoverPendingSteering } from './pendingSteering'
+import { runnerOutlinePage, type OutlineContinuation } from './conversationOutline'
 import { createTitleSuggestionService, type TitleSuggestionService } from './titleSuggestion'
 import { createInputTranslationService, type InputTranslationService } from './inputTranslation'
-import { createPromptTitle } from './promptTitle'
 import { resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
 import { buildForkSessionSummary } from './forkSessionSummary'
 import { isMachineSpawnPreallocatedStub } from '../store/sessions'
@@ -349,6 +357,7 @@ function sessionWork(session: Session): { blocked: boolean; background: boolean 
         background: (session.backgroundTasks?.length ?? 0) > 0
     }
 }
+const DESKTOP_SESSION_READ_ONLY = 'This thread is controlled by its owning desktop. Open its native session to make changes.'
 
 export class SyncEngine {
     private readonly archiveRequests = new Map<string, Promise<void>>()
@@ -368,8 +377,10 @@ export class SyncEngine {
     private readonly titleTurnCompletedIds = new Set<string>()
     private readonly rpcGateway: RpcGateway
     private inactivityTimer: NodeJS.Timeout | null = null
-    /** Sessions that emitted `session-ready` (Cursor ACP or validated Pi get_state). */
+    /** Sessions that emitted `session-ready` after native initialization. */
     private readonly sessionReadyIds = new Set<string>()
+    private readonly dshResumeInFlightIds = new Set<string>()
+    private readonly dshResumeQuarantinedIds = new Set<string>()
     /** Same-ID PTY rows with a resume currently in flight. */
     private readonly ptyResumeInFlightIds = new Set<string>()
     /** PTY rows kept fail-closed after a metadata write/clear failure. */
@@ -483,14 +494,12 @@ export class SyncEngine {
             if (event.type === 'message-received') {
                 if (isUserInputMessage(event.message.content)) {
                     this.sessionCache.refreshLastUserMessageAt(event.sessionId)
+                } else if (!this.sessionCache.getSession(event.sessionId)?.metadata?.promptTitle) {
+                    // An ACP transcript echo can be the only copy of the first
+                    // user prompt. It can seed a label without counting as activity.
+                    const title = createPromptTitle(event.message.content)
+                    if (title) this.sessionCache.updatePromptTitle(event.sessionId, title)
                 }
-                // A web-spawned ACP session's first prompt often reaches the
-                // hub only as a transcript echo from the CLI (the queued row
-                // itself never emits message-received). Echoes must not count
-                // as fresh user activity, but the provisional title is
-                // display-only and gated on the session being untitled, so
-                // they may still seed it.
-                this.recordPromptTitle(event.sessionId, event.message.content)
                 if (!this.sessionCache.getSession(event.sessionId)?.hasConversationContent
                     && hasConversationMessageContent(event.message.content)) {
                     this.sessionCache.refreshConversationContent(event.sessionId)
@@ -519,9 +528,16 @@ export class SyncEngine {
             this.sessionCache,
             this.titleSuggestionService
         )
-        this.rpcGateway = new RpcGateway(io, rpcRegistry)
+        this.rpcGateway = new RpcGateway(io, rpcRegistry, id => this.assertManagedSession(id))
         this.sessionCache.closeTurnsLeftOpen()
         this.reloadAll()
+        // Cold startup precedes the HTTP listener and worker reattachment.
+        // Persisted dispatches belong to the previous Hub and are unconfirmed.
+        for (const session of this.getSessions()) {
+            if (!isCodexDesktopOwned(session.metadata)) {
+                recoverPendingSteering(store, session.id, event => this.eventPublisher.emit(event))
+            }
+        }
         this.inactivityTimer = setInterval(() => this.expireInactive(), 5_000)
         // Hub start: undelivered opt-in wakes survive process restart as eligible
         // SQLite rows — requeue after caches are warm.
@@ -533,6 +549,10 @@ export class SyncEngine {
 
     setHubOwnerUserId(ownerUserId: string | number): void {
         this.hubOwnerUserId = String(ownerUserId)
+    }
+
+    private assertManagedSession(sessionId: string): void {
+        if (isCodexDesktopOwned(this.sessionCache.getSession(sessionId)?.metadata)) throw new Error(DESKTOP_SESSION_READ_ONLY)
     }
 
     stop(): void {
@@ -1780,8 +1800,19 @@ export class SyncEngine {
         return this.messageService.getMessageContext(sessionId, messageId)
     }
 
+    getSourceMessageContext(sessionId: string, messageId: string) {
+        return this.messageService.getSourceMessageContext(sessionId, messageId)
+    }
+
     getQueuedState(sessionId: string, localIds: string[]): QueuedStateResponse {
         return this.messageService.getQueuedState(sessionId, localIds)
+    }
+    getConversationOutline(sessionId: string, locator: Extract<OutlineContinuation, { kind: 'runner' }>, stopIds?: string[]) {
+        return runnerOutlinePage(page => this.messageService.getMessagesPage(sessionId, {
+            limit: 100,
+            before: page.beforeAt !== null && page.beforeSeq !== null ? { at: page.beforeAt, seq: page.beforeSeq } : null,
+            epoch: page.epoch,
+        }), locator, stopIds)
     }
 
     getSessionExport(sessionId: string, session: Session, options?: { force?: boolean }): HapiSessionExportResult {
@@ -1789,7 +1820,7 @@ export class SyncEngine {
     }
 
     getDeliverableMessagesAfter(sessionId: string, options: { afterSeq: number; limit: number; now: number }): DecryptedMessage[] {
-        if (this.openCodeRewindPending(sessionId)) return []
+        if (isCodexDesktopOwned(this.getSession(sessionId)?.metadata) || this.openCodeRewindPending(sessionId)) return []
         return this.messageService.getDeliverableMessagesAfter(sessionId, options)
     }
 
@@ -1893,6 +1924,15 @@ export class SyncEngine {
         // synchronous SQLite ingest (cold review m5).
         this.eventPublisher.emit(event)
 
+        // This is the runtime boundary, unlike MessageService's synthetic
+        // session-end consumption SSE. Title lookup runs after this chat event.
+        if (event.type === 'messages-consumed') {
+            void this.automaticTitleSuggestionService.onInputConsumed(event.sessionId, { localIds: event.localIds })
+        } else if (event.type === 'message-received' && event.message.invokedAt !== null
+            && isUserInputMessage(event.message.content)) {
+            void this.automaticTitleSuggestionService.onInputConsumed(event.sessionId, { messageId: event.message.id })
+        }
+
         if (event.type === 'message-received' && event.sessionId && 'message' in event && event.message) {
             if (extractMessageEventType(event) === 'ready') {
                 this.titleTurnCompletedIds.add(event.sessionId)
@@ -1956,6 +1996,7 @@ export class SyncEngine {
         collaborationMode?: CodexCollaborationMode
     }): void {
         const before = this.sessionCache.getSession(payload.sid) ?? this.sessionCache.refreshSession(payload.sid)
+        if (isCodexDesktopOwned(before?.metadata)) return
         // A buffered keepalive is not a reopen. Hub-archived rows can only be
         // revived after clearSessionArchiveMetadata; self-archived CLIs keep
         // their existing reconnect path. Drop before replaying queued prompts.
@@ -2203,6 +2244,7 @@ export class SyncEngine {
             this.triggerDedupIfNeeded(payload.sid)
         }
         this.sessionReadyIds.delete(payload.sid)
+        this.dshResumeQuarantinedIds.delete(payload.sid)
         this.piResumeQuarantinedIds.delete(payload.sid)
         this.piUnexpectedTempOriginalIds.delete(payload.sid)
         if (ownsPiAttempt || isPiAttemptChild) {
@@ -3012,6 +3054,7 @@ export class SyncEngine {
     }
 
     private expireInactive(): void {
+        this.sessionCache.flushActivityUpdates()
         const expired = this.sessionCache.expireInactive()
         // A session that just went away may be one somebody waits on; the
         // expiry does not pass through handleRealtimeEvent, so say it here.
@@ -3036,7 +3079,9 @@ export class SyncEngine {
         // Piggybacked on the inactivity tick; not a logical part of expireInactive
         // but shares its 5s cadence (avoids a second timer).
         const held = new Set(this.historyActionsInFlight)
-        for (const session of this.sessionCache.getSessions()) if (this.openCodeRewindPending(session.id)) held.add(session.id)
+        for (const session of this.sessionCache.getSessions()) {
+            if (isCodexDesktopOwned(session.metadata) || this.openCodeRewindPending(session.id)) held.add(session.id)
+        }
         this.messageService.releaseMatureScheduledMessages(Date.now(), held)
         void this.reconcileOpenCodeClears()
         this.reconcileDerivedToolWork()
@@ -3199,6 +3244,7 @@ export class SyncEngine {
             deliveryMode?: MessageDeliveryMode | 'default'
         }
     ): Promise<void> {
+        this.assertManagedSession(sessionId)
         if (this.historyActionsInFlight.has(sessionId) || this.openCodeRewindPending(sessionId)) {
             throw new Error('Conversation history action already in progress')
         }
@@ -3297,6 +3343,7 @@ export class SyncEngine {
         sessionId: string,
         messageId: string
     ): Promise<CancelQueuedMessageResult> {
+        this.assertManagedSession(sessionId)
         return this.messageService.cancelQueuedMessage(sessionId, messageId)
     }
 
@@ -3304,34 +3351,28 @@ export class SyncEngine {
         sessionId: string,
         messageId: string
     ): Promise<RetryIndeterminateMessageResult> {
+        this.assertManagedSession(sessionId)
         if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
         return this.messageService.retryIndeterminateMessage(sessionId, messageId)
     }
 
     /**
      * Ask the CLI to deliver one waiting-queue message into the active turn
-     * (native steer). Supported for Claude, Pi, Codex, OpenCode, Antigravity,
-     * and Cursor ACP sessions; the CLI's handler is registered per flavor. Legacy
-     * stream-json Cursor sessions and other flavors are rejected by the
-     * capability gate.
+     * when its adapter supports native steering.
      */
     async steerQueuedMessage(
         sessionId: string,
         messageId: string,
         options?: { automatic?: boolean }
     ): Promise<SteerQueuedMessageResponse> {
+        if (isCodexDesktopOwned(this.getSession(sessionId)?.metadata)) return { status: 'failed', error: DESKTOP_SESSION_READ_ONLY, localId: null }
         if (this.openCodeRewindPending(sessionId)) return { status: 'failed', error: 'OpenCode rewind requires reconciliation', localId: null }
         const session = this.getSession(sessionId)
         if (!session) {
             return { status: 'failed', error: 'Session not found', localId: null }
         }
         if (!isSteeringSupportedForSession(session.metadata)) {
-            // An agy session gets its ACP marker only once its CLI has picked
-            // the transport, a few seconds after spawn.
-            const error = session.metadata?.flavor === 'agy'
-                ? 'Antigravity is not running on agy acp (yet); Steer is not available'
-                : 'Steering is only supported for Claude, Pi, Codex, OpenCode, Antigravity, and Cursor ACP sessions'
-            return { status: 'failed', error, localId: null }
+            return { status: 'failed', error: 'The active agent adapter has not advertised steering support', localId: null }
         }
         if (session.agentState?.controlledByUser === true && !session.metadata?.capabilities?.concurrentClients) {
             return { status: 'failed', error: 'Steering is only available for remote sessions', localId: null }
@@ -3366,12 +3407,14 @@ export class SyncEngine {
         if (scheduledAt != null) {
             return { status: 'failed', error: 'Scheduled messages cannot be steered', localId }
         }
+        if (lookup.status === 'dispatching') return { status: 'pending', localId }
 
         let failure: string
         try {
             const result = await this.rpcGateway.steerQueuedMessage(sessionId, localId, options)
             const settled = this.store.messages.lookupQueuedMessage(sessionId, messageId)
             if (settled.status === 'invoked') return { status: 'invoked', message: settled.message }
+            if (result.pending) return { status: 'pending', localId }
             if (result.steered) {
                 return { status: 'steered', localId }
             }
@@ -3419,6 +3462,7 @@ export class SyncEngine {
     }
 
     private assertConversationHistoryIdle(session: Session, allowRunningHistoricalFork = false, requireActive = true): void {
+        if (isCodexDesktopOwned(session.metadata)) throw new Error(DESKTOP_SESSION_READ_ONLY)
         if (this.openCodeRewindPending(session.id)) throw new Error('OpenCode rewind requires reconciliation')
         if (requireActive && !session.active) {
             throw new Error('Session must be active')
@@ -3962,7 +4006,7 @@ export class SyncEngine {
         const metadata = source.metadata
         // An attached runtime is the desktop's own thread: fork it there,
         // not through HAPI.
-        if (metadata?.codexRuntime?.kind === 'attached') {
+        if (isCodexDesktopOwned(metadata)) {
             throw new Error('Fork external threads in the owning desktop, then use hapi attach')
         }
         if (metadata?.flavor !== 'codex' || !metadata.codexSessionId || !metadata.machineId || !metadata.path) {
@@ -5044,7 +5088,14 @@ export class SyncEngine {
         return 'ready'
     }
 
+    reconcileNativeArchive(sessionId: string): void {
+        this.sessionCache.handleSessionEnd({ sid: sessionId, time: Date.now() })
+        this.sessionCache.markSessionArchivedFromHub(sessionId, 'Archived in native Codex')
+        this.emitCliSessionMetadataUpdate(sessionId)
+    }
+
     async archiveSession(sessionId: string): Promise<void> {
+        this.assertManagedSession(sessionId)
         if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
         const existing = this.archiveRequests.get(sessionId)
         if (existing) return existing
@@ -5424,6 +5475,29 @@ export class SyncEngine {
         return await this.rpcGateway.implementCodexPlan(access.sessionId, planId)
     }
 
+    async controlCodexGoal(sessionId: string, namespace: string, request: import('@hapi/protocol/codexGoalControl').CodexGoalControlRequest): Promise<import('@hapi/protocol/codexGoalControl').CodexGoalControlResult> {
+        const access = this.sessionCache.resolveSessionAccess(sessionId, namespace)
+        if (!access.ok || !access.session.active || access.session.metadata?.flavor !== 'codex'
+            || !access.session.metadata.capabilities?.concurrentClients) throw new Error('An active shared Codex session is required')
+        return await this.rpcGateway.controlCodexGoal(access.sessionId, request)
+    }
+
+    private sideQuestionSession(sessionId: string, namespace: string): string {
+        const access = this.sessionCache.resolveSessionAccess(sessionId, namespace)
+        if (!access.ok || !access.session.active || access.session.metadata?.capabilities?.sideQuestion !== true) {
+            throw new SideQuestionConflict('This session cannot answer side questions.')
+        }
+        return access.sessionId
+    }
+
+    askSideQuestion(sessionId: string, namespace: string, request: SideQuestionRequest) {
+        return this.rpcGateway.askSideQuestion(this.sideQuestionSession(sessionId, namespace), request)
+    }
+
+    cancelSideQuestion(sessionId: string, namespace: string, clientId: string) {
+        return this.rpcGateway.cancelSideQuestion(this.sideQuestionSession(sessionId, namespace), clientId)
+    }
+
     async switchSession(sessionId: string, to: 'remote' | 'local'): Promise<void> {
         if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
         if (this.getSession(sessionId)?.metadata?.capabilities?.concurrentClients) throw new Error('control_mode_not_applicable')
@@ -5533,6 +5607,7 @@ export class SyncEngine {
     }
 
     async deleteSession(sessionId: string): Promise<void> {
+        this.assertManagedSession(sessionId)
         this.assertSessionDeletable(sessionId)
         await this.sessionCache.deleteSession(sessionId)
         this.titleTurnCompletedIds.delete(sessionId)
@@ -6213,8 +6288,8 @@ export class SyncEngine {
 
         const session = access.session
         const metadata = session.metadata
-        if (metadata?.codexRuntime?.kind === 'attached') {
-            return { type: 'error', message: 'Open this Codex session on the owning desktop to sync it, or use hapi attach for a manual bridge. HAPI cannot cold-resume it.', code: 'resume_unavailable' }
+        if (isCodexDesktopOwned(metadata)) {
+            return { type: 'error', message: DESKTOP_SESSION_READ_ONLY, code: 'resume_unavailable' }
         }
         if (!metadata || typeof metadata.path !== 'string' || metadata.path.length === 0) {
             return { type: 'error', message: 'Session metadata missing path', code: 'resume_unavailable' }
@@ -6607,7 +6682,7 @@ export class SyncEngine {
     /** Inactive session with directory path but no agent thread and no prior user turn. */
     private canFreshSpawnNeverStartedSession(session: Session, sessionId: string, namespace: string): boolean {
         const metadata = session.metadata
-        if (metadata?.codexRuntime?.kind === 'attached') return false
+        if (isCodexDesktopOwned(metadata)) return false
         if (!metadata || typeof metadata.path !== 'string' || metadata.path.length === 0) {
             return false
         }
@@ -6679,6 +6754,7 @@ export class SyncEngine {
         }
 
         let initialSession = access.session
+        if (isCodexDesktopOwned(initialSession.metadata)) return { type: 'error', message: DESKTOP_SESSION_READ_ONLY, code: 'resume_unavailable' }
         if (initialSession.metadata?.codexResumePending) {
             if (!await this.reconcileCodexResume(initialSession)) return { type: 'error', message: 'Codex resume startup is still unconfirmed', code: 'resume_failed', rollbackSafe: false }
             initialSession = this.sessionCache.getSessionByNamespace(sessionId, namespace) ?? initialSession
@@ -6718,6 +6794,8 @@ export class SyncEngine {
             this.ptyResumeQuarantinedIds.delete(access.sessionId)
             initialSession = this.sessionCache.getSessionByNamespace(access.sessionId, namespace) ?? initialSession
         }
+        const dshResumeError = this.getDshResumeError(access.sessionId)
+        if (dshResumeError) return dshResumeError
         if (initialSession.active) {
             return { type: 'success', sessionId: access.sessionId }
         }
@@ -6752,6 +6830,7 @@ export class SyncEngine {
         }
 
         const metadata = session.metadata!
+        const requiresDshNativeReady = flavor === 'dsh' && resumeToken !== undefined
 
         const targetMachine = this.resolveOnlineMachineForSession(
             session,
@@ -6767,6 +6846,9 @@ export class SyncEngine {
 
         if (flavor === 'pi' && resumeToken && targetMachine.runnerState?.capabilities?.piExistingSessionResume !== true) {
             return { type: 'error', message: 'Pi resume requires an upgraded runner', code: 'resume_failed' }
+        }
+        if (requiresDshNativeReady && targetMachine.runnerState?.capabilities?.dshExistingSessionResume !== true) {
+            return { type: 'error', message: 'DeepSeek Harness resume requires an upgraded runner', code: 'resume_failed' }
         }
 
         const requiresPiNativeReady = flavor === 'pi' && resumeToken !== undefined
@@ -6867,6 +6949,12 @@ export class SyncEngine {
         }
         let piResumeSucceeded = false
         let ptyResumeSucceeded = false
+        if (requiresDshNativeReady) {
+            const error = this.getDshResumeError(access.sessionId)
+            if (error) return error
+            this.dshResumeInFlightIds.add(access.sessionId)
+            this.sessionReadyIds.delete(access.sessionId)
+        }
         try {
             // #1911 M1: clear archived lifecycle immediately before spawn so the
             // CLI is not refused / cannot CAS-resurrect. Pi/PTY attempt rows
@@ -6910,6 +6998,9 @@ export class SyncEngine {
                     if (spawnResult.childStarted === false) this.writeCodexResumePending(access.sessionId, namespace, undefined)
                     else return { type: 'error', message: spawnResult.message, code: 'resume_failed', rollbackSafe: false }
                 }
+                if (requiresDshNativeReady) {
+                    return await this.stopUnreadyDshResume(targetMachine.id, access.sessionId, spawnResult.message)
+                }
                 if (requiresPiNativeReady) {
                     const stopped = await this.terminateInPlacePiResume(
                         targetMachine.id,
@@ -6927,6 +7018,10 @@ export class SyncEngine {
                     }
                 }
                 return { type: 'error', message: spawnResult.message, code: 'resume_failed' }
+            }
+
+            if (requiresDshNativeReady && spawnResult.sessionId !== access.sessionId) {
+                return { type: 'error', message: 'Runner did not reopen the existing DeepSeek Harness session', code: 'resume_failed' }
             }
 
             if (requiresPiNativeReady && spawnResult.sessionId !== access.sessionId) {
@@ -6947,6 +7042,9 @@ export class SyncEngine {
 
             const becameActive = await this.waitForSessionActive(spawnResult.sessionId)
             if (!becameActive) {
+                if (requiresDshNativeReady) {
+                    return await this.stopUnreadyDshResume(targetMachine.id, access.sessionId, 'DeepSeek Harness did not become active')
+                }
                 if (resumedStartingMode === 'pty') {
                     const current = this.sessionCache.getSessionByNamespace(access.sessionId, namespace)
                     const stopped = current
@@ -6978,6 +7076,7 @@ export class SyncEngine {
 
             const needsReadyBeforeSuccess = resumedStartingMode === 'pty'
                 || requiresPiNativeReady
+                || requiresDshNativeReady
                 || (
                     spawnResult.sessionId !== access.sessionId
                     && flavor === 'cursor'
@@ -6986,6 +7085,12 @@ export class SyncEngine {
             if (needsReadyBeforeSuccess) {
                 const readyResult = await this.waitForSessionReady(spawnResult.sessionId)
                 if (readyResult !== 'ready') {
+                    if (requiresDshNativeReady && resumedStartingMode !== 'pty') {
+                        if (readyResult === 'timeout') {
+                            return await this.stopUnreadyDshResume(targetMachine.id, access.sessionId, 'DeepSeek Harness native resume timed out')
+                        }
+                        return { type: 'error', message: 'DeepSeek Harness session ended before native resume completed', code: 'resume_failed' }
+                    }
                     if (resumedStartingMode === 'pty' && readyResult === 'timeout') {
                         let status: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
                         try {
@@ -7103,7 +7208,12 @@ export class SyncEngine {
                 }
             }
             return { type: 'success', sessionId: spawnResult.sessionId }
+        } catch (error) {
+            if (!requiresDshNativeReady) throw error
+            return await this.stopUnreadyDshResume(targetMachine.id, access.sessionId,
+                error instanceof Error ? error.message : 'DeepSeek Harness resume failed')
         } finally {
+            if (requiresDshNativeReady) this.dshResumeInFlightIds.delete(access.sessionId)
             if (resumedStartingMode === 'pty') {
                 this.ptyResumeInFlightIds.delete(access.sessionId)
                 // Do not clear a deliberate fail-closed `resuming` marker left
@@ -7198,6 +7308,7 @@ export class SyncEngine {
         }
 
         let session = access.session
+        if (isCodexDesktopOwned(session.metadata)) return { type: 'error', message: DESKTOP_SESSION_READ_ONLY, code: 'resume_unavailable' }
         if (session.metadata?.codexResumePending) {
             const result = await this.resumeSessionUnlocked(sessionId, namespace)
             return result.type === 'error' ? result : { type: 'success', sessionId: result.sessionId, resumed: true }
@@ -7257,6 +7368,8 @@ export class SyncEngine {
             return { type: 'error', message: 'Pi resume is already in progress', code: 'resume_failed' }
         }
 
+        const dshResumeError = this.getDshResumeError(access.sessionId)
+        if (dshResumeError) return dshResumeError
         if (session.active) {
             return { type: 'success', sessionId: access.sessionId, resumed: false }
         }
@@ -7553,6 +7666,33 @@ export class SyncEngine {
         return this.sessionReadyIds.has(session.id)
     }
 
+    private getDshResumeError(sessionId: string): Extract<ResumeSessionResult, { type: 'error' }> | undefined {
+        if (this.dshResumeQuarantinedIds.has(sessionId)) {
+            return { type: 'error', message: 'DeepSeek Harness resume cleanup is incomplete', code: 'resume_failed', rollbackSafe: false }
+        }
+        if (this.dshResumeInFlightIds.has(sessionId)) {
+            return { type: 'error', message: 'DeepSeek Harness resume is already in progress', code: 'resume_failed', rollbackSafe: false }
+        }
+        return undefined
+    }
+
+    private async stopUnreadyDshResume(machineId: string, sessionId: string, message: string): Promise<ResumeSessionResult> {
+        // Install the marker before asking the runner to stop. A concurrent
+        // session-end notification can then clear it even if the RPC fails.
+        this.dshResumeQuarantinedIds.add(sessionId)
+        const status = await this.rpcGateway.stopRunnerSession(machineId, sessionId).catch(() => 'unknown' as const)
+        if (status === 'already_gone') {
+            if (this.getSession(sessionId)?.active) {
+                this.handleSessionEnd({ sid: sessionId, time: Date.now(), reason: 'error' })
+            }
+        } else if ((status !== 'stopped' || !await this.waitForSessionInactive(sessionId))
+            && this.dshResumeQuarantinedIds.has(sessionId)) {
+            return { type: 'error', message: `${message}. The runner could not confirm that the child stopped.`, code: 'resume_failed', rollbackSafe: false }
+        }
+        this.dshResumeQuarantinedIds.delete(sessionId)
+        return { type: 'error', message, code: 'resume_failed' }
+    }
+
     private async terminateInPlacePiResume(
         machineId: string,
         sessionId: string,
@@ -7796,18 +7936,6 @@ export class SyncEngine {
         return true
     }
 
-    private recordPromptTitle(sessionId: string, content: unknown): void {
-        const metadata = this.sessionCache.getSession(sessionId)?.metadata
-        if (!metadata || metadata.name?.trim() || metadata.summary?.text?.trim() || metadata.promptTitle) return
-        const title = createPromptTitle(content)
-        if (!title) return
-        try {
-            this.sessionCache.updatePromptTitle(sessionId, title)
-        } catch {
-            // A display-only title must never interrupt message delivery.
-        }
-    }
-
     private triggerDedupIfNeeded(sessionId: string): void {
         const session = this.sessionCache.getSession(sessionId)
         if (session?.metadata) {
@@ -7907,6 +8035,14 @@ export class SyncEngine {
         return await this.rpcGateway.listMachineDirectory(machineId, path, includeHidden)
     }
 
+    readAgyCommandReport(machineId: string, cwd: string, command: AgyReportCommand) {
+        return this.rpcGateway.readAgyCommandReport(machineId, cwd, command)
+    }
+
+    getAgyArtifacts(machineId: string, home: string, conversationId: string) {
+        return agyArtifacts(this.rpcGateway, machineId, home, conversationId)
+    }
+
     async getGitStatus(sessionId: string, cwd?: string): Promise<RpcCommandResponse> {
         try {
             return await this.rpcGateway.getGitStatus(sessionId, cwd)
@@ -7944,6 +8080,23 @@ export class SyncEngine {
     }
 
     async readSessionFile(sessionId: string, path: string, options?: { maxBytes?: number }): Promise<RpcReadFileResponse> {
+        const session = this.sessionCache.getSession(sessionId)
+        const metadata = session?.metadata
+        if (session && metadata?.machineId && metadata.path) {
+            const machine = this.resolveOnlineMachineForSession(session, session.namespace, { strictMachineId: true })
+            if (machine?.metadata) {
+                const windows = machine.metadata.platform === 'win32'
+                const hostPath = windows ? win32 : posix
+                const artifacts = hostPath.isAbsolute(path) && metadata.flavor === 'agy' && metadata.agySessionId && machine.metadata.homeDir
+                    ? this.getAgyArtifacts(machine.id, machine.metadata.homeDir, metadata.agySessionId)
+                    : undefined
+                if (machine.metadata.capabilities?.includes(MACHINE_CAPABILITIES.SessionFilePreview)) {
+                    const file = await this.rpcGateway.readWorkspaceFile(machine.id, { cwd: metadata.path, path, sessionPreview: true, ...options })
+                    if (file.success || !artifacts?.contains(path)) return file
+                }
+                if (artifacts?.contains(path)) return artifacts.read(hostPath.basename(path), options?.maxBytes)
+            }
+        }
         try {
             return options === undefined
                 ? await this.rpcGateway.readSessionFile(sessionId, path)
@@ -7957,6 +8110,10 @@ export class SyncEngine {
 
     async readGeneratedImage(sessionId: string, imageId: string): Promise<RpcGeneratedImageResponse> {
         return await this.rpcGateway.readGeneratedImage(sessionId, imageId)
+    }
+
+    async readMedia(sessionId: string, request: ReadMediaRequest): Promise<ReadMediaResponse> {
+        return await this.rpcGateway.readMedia(sessionId, request)
     }
 
     async listDirectory(sessionId: string, path: string): Promise<RpcListDirectoryResponse> {
@@ -8156,6 +8313,10 @@ export class SyncEngine {
             () => this.rpcGateway.listDshModelsForSession(sessionId),
             SyncEngine.modelListCacheable
         ) as RpcListDshModelsResponse
+    }
+
+    async setSessionConfigOption(sessionId: string, configId: string, value: string): Promise<void> {
+        await this.rpcGateway.setSessionConfigOption(sessionId, configId, value)
     }
 
     async listGrokReasoningEffortOptionsForSession(sessionId: string): Promise<RpcListGrokReasoningEffortOptionsResponse> {

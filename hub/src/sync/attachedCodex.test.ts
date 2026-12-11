@@ -20,13 +20,17 @@ describe('external Codex binding safety', () => {
             let spawned = false
             rpc.spawnSession = async () => { spawned = true; throw new Error('must not spawn') }
             expect(engine.resolveLocalResumeTarget(session.id, 'default')).toMatchObject({
-                type: 'error', code: 'resume_unavailable', message: expect.stringContaining('owning desktop to sync it')
+                type: 'error', code: 'resume_unavailable', message: expect.stringContaining('owning desktop')
             })
             expect(await engine.resumeSession(session.id, 'default')).toMatchObject({ type: 'error', code: 'resume_unavailable' })
             expect(await engine.forkConversation(session.id, 'default')).toMatchObject({ type: 'error', message: expect.stringContaining('owning desktop') })
             expect(spawned).toBe(false)
             engine.handleSessionAlive({ sid: session.id, time: Date.now() })
-            expect(await engine.resumeSession(session.id, 'default')).toEqual({ type: 'success', sessionId: session.id })
+            expect(await engine.resumeSession(session.id, 'default')).toMatchObject({ type: 'error', code: 'resume_unavailable' })
+            await expect(engine.sendMessage(session.id, { text: 'do not redirect this to a runner' })).rejects.toThrow('owning desktop')
+            expect(store.messages.getAllMessages(session.id)).toHaveLength(0)
+            store.messages.addMessage(session.id, { role: 'user', content: 'archived prompt' }, 'legacy-queued')
+            expect(engine.getDeliverableMessagesAfter(session.id, { afterSeq: 0, limit: 100, now: Date.now() })).toEqual([])
         } finally { engine.stop() }
     })
     it('never deduplicates owned, attached, and post-rewrite epochs into one transcript', async () => {
@@ -35,11 +39,17 @@ describe('external Codex binding safety', () => {
         const owned = cache.getOrCreateSession('owned', metadata, null, 'default')
         const first = cache.getOrCreateSession('attached', { ...metadata, codexRuntime: attached() }, null, 'default')
         const second = cache.getOrCreateSession('new-view', { ...metadata, codexRuntime: attached() }, null, 'default')
-        for (const session of [owned, first, second]) {
+        const native = cache.getOrCreateSession('native-view', {
+            ...metadata, nativeCodex: { endpointId: 'desktop', threadId: 'native-root', available: false }
+        }, null, 'default')
+        expect(() => cache.getOrCreateSession('native-view', metadata, null, 'default')).toThrow('Desktop thread')
+        expect(() => cache.adoptPreallocatedSession(native.id, 'native-view', metadata, null, 'default')).toThrow('Desktop sessions')
+        for (const session of [owned, first, second, native]) {
             store.messages.addMessage(session.id, { text: session.id }, `message-${session.id}`)
             await cache.deduplicateByAgentSessionId(session.id)
         }
-        for (const session of [owned, first, second]) {
+        await expect(cache.mergeSessions(native.id, owned.id, 'default')).rejects.toThrow('native endpoint')
+        for (const session of [owned, first, second, native]) {
             expect(cache.getSession(session.id)).toBeDefined()
             expect(store.messages.getMessages(session.id, 100)).toHaveLength(1)
         }

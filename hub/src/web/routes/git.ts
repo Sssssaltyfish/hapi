@@ -1,9 +1,12 @@
 import { Hono } from 'hono'
+import { isAgyReportCommand } from '@hapi/protocol/slashCommands'
+import { MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import { isWildcardSearch, matchesSearchQuery, toSearchGlob } from '@hapi/protocol'
 import { z } from 'zod'
 import type { SyncEngine } from '../../sync/syncEngine'
+import { ifNoneMatchMatches } from '../etag'
 import type { WebAppEnv } from '../middleware/auth'
-import { requireSessionFromParam, requireSyncEngine } from './guards'
+import { requireMachine, requireSessionFromParam, requireSyncEngine } from './guards'
 
 const fileSearchSchema = z.object({
     query: z.string().optional(),
@@ -178,20 +181,51 @@ async function runRpc<T>(fn: () => Promise<T>): Promise<T | { success: false; er
 // Generated-image bytes for a given id never change, so they are cached for a year as immutable.
 const GENERATED_IMAGE_CACHE_CONTROL = 'private, max-age=31536000, immutable'
 
-// Weak comparison of an If-None-Match header against our ETag (handles lists, `*`, and W/ prefixes).
-function ifNoneMatchMatches(header: string | undefined, etag: string): boolean {
-    if (!header) {
-        return false
-    }
-    const normalized = etag.replace(/^W\//, '')
-    return header.split(',').some((candidate) => {
-        const trimmed = candidate.trim()
-        return trimmed === '*' || trimmed.replace(/^W\//, '') === normalized
-    })
-}
-
 export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
+
+    app.get('/sessions/:id/agy-reports/:command', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const access = requireSessionFromParam(c, engine)
+        if (access instanceof Response) return access
+        const metadata = access.session.metadata
+        const command = c.req.param('command')
+        if (metadata?.flavor !== 'agy' || !isAgyReportCommand(command)) return c.json({ error: 'Unknown Antigravity command' }, 404)
+        const machine = requireMachine(c, engine, metadata.machineId ?? '')
+        if (machine instanceof Response) return machine
+        if (!machine.active) return c.json({ error: 'Runner unavailable' }, 503)
+        if (!machine.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.AgyCommandReport)) {
+            return c.json({ error: 'Update the runner to read Antigravity reports' }, 409)
+        }
+        if (!metadata.path) return c.json({ error: 'Session path unavailable' }, 409)
+        try {
+            return c.json({ text: await engine.readAgyCommandReport(machine.id, metadata.path, command) })
+        } catch (error) {
+            return c.json({ error: error instanceof Error ? error.message : String(error) }, 502)
+        }
+    })
+
+    app.get('/sessions/:id/agy-artifacts', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const access = requireSessionFromParam(c, engine)
+        if (access instanceof Response) return access
+        const metadata = access.session.metadata
+        if (metadata?.flavor !== 'agy') return c.json({ error: 'Not an Antigravity session' }, 404)
+        const name = c.req.query('name')
+        const conversation = metadata.agySessionId
+        if (!conversation) return name === undefined ? c.json({ entries: [] }) : c.json({ error: 'Artifact not found' }, 404)
+        const machine = requireMachine(c, engine, metadata.machineId ?? '')
+        if (machine instanceof Response) return machine
+        const home = machine.metadata?.homeDir
+        if (!machine.active || !home) return c.json({ error: 'Runner unavailable' }, 503)
+        const result = await runRpc(async () => {
+            const artifacts = engine.getAgyArtifacts(machine.id, home, conversation)
+            return name === undefined ? { entries: await artifacts.list() } : await artifacts.read(name)
+        })
+        return c.json(result)
+    })
 
     app.get('/sessions/:id/git-status', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
