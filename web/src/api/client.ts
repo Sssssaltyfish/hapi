@@ -1,3 +1,4 @@
+import type { AgyReportCommand } from '@hapi/protocol/slashCommands'
 import { HubClock } from '@/lib/hubClock'
 import type { AttachedJob } from '@hapi/protocol'
 import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
@@ -50,6 +51,7 @@ import type {
     SessionsResponse,
     SessionContentSearchResponse
 } from '@/types/api'
+import type { Suggestion } from '@/hooks/useActiveSuggestions'
 import type {
     AgyModelsResponse,
     AgentAvailabilityResponse,
@@ -91,7 +93,25 @@ import { FOLLOW_SESSION_REDIRECTS_HEADER } from '@hapi/protocol'
 import type { SessionReadState, SessionReadStateRequest, AgentFlavor, MessageDeliveryMode } from '@hapi/protocol'
 import type { PasskeyListResponse, PasskeyBrowserStartRequest, PasskeyBrowserStartResponse, PasskeyBrowserExchangeResponse } from '@hapi/protocol'
 
+import { readNativeEventStream } from './nativeEventStream'
+import type {
+    NativeEndpoint,
+    NativeEndpointStatus,
+    NativeDaemonProject,
+    NativeImportProject,
+    NativeDirectory,
+    NativeEvent,
+    NativeItemEntry,
+    NativePage,
+    NativeRecord,
+    NativeStatus,
+    NativeThreadPage,
+    NativeTurnContextPage
+} from '@/codex-native/types'
+import type { ConversationOutlineContinuation, ConversationOutlinePage } from '@/chat/outline'
+import type { NativeCommandRequest, NativeCommandResult, NativeCommandState } from '@/codex-native/nativeThreadCommands'
 import type { CancelMessageResponse, SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
+import type { NativeVisibilityAction, NativeVisibilityResponse, NativeVisibilityState } from '@hapi/protocol/codexNativeVisibility'
 import type { TranscriptionMode, TranscriptionProvider, TranscriptionProviderInfo } from '@hapi/protocol/voice'
 
 export type RetryIndeterminateMessageResponse =
@@ -272,6 +292,20 @@ export function apiErrorMessage(error: unknown, fallback: string): string {
     return parseErrorDisplay(error.body ?? '') ?? error.code?.trim() ?? fallback
 }
 
+export type RunnerMessageContext = {
+    message: DecryptedMessage
+    page: MessagesResponse
+    position: { at: number; seq: number }
+    epoch: number
+}
+
+export type NativeTurnItemsOptions = {
+    cursor?: string | { type: 'item'; itemId: string }
+    sortDirection?: 'asc' | 'desc'
+    limit?: number
+    signal?: AbortSignal
+}
+
 export class ApiError extends Error {
     status: number
     code?: string
@@ -293,6 +327,9 @@ export class ApiClient {
     private readonly getToken: (() => string | null) | null
     private readonly onUnauthorized: (() => Promise<string | null>) | null
     private followUpDefaultSupport: Promise<boolean> | null = null
+    private nativeEndpointId: string | null = null
+    private outlineIdentityToken: string | null = null
+    private outlineIdentityKey = Math.random().toString(36)
 
     constructor(token: string, options?: ApiClientOptions) {
         this.token = token
@@ -302,6 +339,10 @@ export class ApiClient {
     }
 
     private buildUrl(path: string): string {
+        if (this.nativeEndpointId && path.startsWith('/api/codex-native/')) {
+            const separator = path.includes('?') ? '&' : '?'
+            path += `${separator}endpointId=${encodeURIComponent(this.nativeEndpointId)}`
+        }
         if (!this.baseUrl) {
             return path
         }
@@ -462,9 +503,11 @@ export class ApiClient {
         })
     }
 
-    async getSessions(): Promise<SessionsResponse> {
+    async getSessions(options?: { nativeEndpointId: string; nativeCursor?: string; nativeCatalog?: 'background' }): Promise<SessionsResponse> {
+        const params = new URLSearchParams()
+        if (options) for (const [key, value] of Object.entries(options)) if (value) params.set(key, value)
         const sample = this.hubClock.beginSample()
-        const response = await this.request<SessionsResponse>('/api/sessions')
+        const response = await this.request<SessionsResponse>(`/api/sessions${params.size ? `?${params}` : ''}`)
         if (response.serverTime !== undefined) this.hubClock.observe(response.serverTime, sample)
         return response
     }
@@ -472,6 +515,294 @@ export class ApiClient {
     async getScratchlistSessionIds(): Promise<string[]> {
         const response = await this.request<ScratchlistSessionIdsResponse>('/api/sessions/scratchlist-status')
         return response.sessionIds
+    }
+
+    async getCodexNativeStatus(): Promise<NativeStatus> {
+        return await this.request('/api/codex-native/status')
+    }
+
+    withCodexNativeEndpoint(endpointId: string): ApiClient {
+        const client = new ApiClient(this.token, { baseUrl: this.baseUrl ?? undefined, getToken: this.getToken ?? undefined, onUnauthorized: this.onUnauthorized ?? undefined })
+        client.nativeEndpointId = endpointId
+        return client
+    }
+
+    async getCodexNativeEndpoints(): Promise<{ endpoints: NativeEndpoint[] }> {
+        return await this.request('/api/codex-native/endpoints')
+    }
+
+    async resolveCodexNativeThreadReference(reference: { threadId: string; hostId?: string; targetEndpointId?: string }, signal?: AbortSignal): Promise<{ sessionId: string; endpointId: string; threadId: string; hostId: string | null }> {
+        const params = new URLSearchParams({ threadId: reference.threadId })
+        if (reference.hostId) params.set('hostId', reference.hostId)
+        if (reference.targetEndpointId) params.set('targetEndpointId', reference.targetEndpointId)
+        return this.request(`/api/codex-native/thread-reference?${params}`, { signal })
+    }
+
+    async getCodexNativeReferenceCapabilities(threadId: string, signal?: AbortSignal): Promise<{ readThread: boolean }> {
+        return this.request(`/api/codex-native/threads/${encodeURIComponent(threadId)}/reference-capabilities`, { signal })
+    }
+
+    async createCodexNativeEndpoint(payload: {
+        address: string
+        displayName?: string
+        token?: string
+        defaultCwd?: string
+    }): Promise<{ endpoint: NativeEndpoint }> {
+        return await this.request('/api/codex-native/endpoints', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async renameCodexNativeEndpoint(endpointId: string, displayName: string): Promise<{ endpoint: NativeEndpoint }> {
+        return await this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ displayName })
+        })
+    }
+
+    async getCodexNativeEndpointStatus(endpointId: string): Promise<NativeEndpointStatus> {
+        return await this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/status`)
+    }
+
+    async getCodexNativeSuggestions(
+        threadId: string,
+        query: string,
+        signal?: AbortSignal
+    ): Promise<{ suggestions: Suggestion[]; canReferenceThreads?: boolean }> {
+        return await this.request(
+            `/api/codex-native/threads/${encodeURIComponent(threadId)}/suggestions?${new URLSearchParams({ query })}`,
+            { signal }
+        )
+    }
+
+    async listCodexNativeProjects(endpointId: string, cursor?: string, signal?: AbortSignal): Promise<NativePage<NativeDaemonProject>> {
+        const query = new URLSearchParams({ limit: '50', ...(cursor ? { cursor } : {}) })
+        return await this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/projects?${query}`, { signal })
+    }
+
+    listCodexNativeImportProjects(endpointId: string, cursor?: string, signal?: AbortSignal): Promise<NativePage<NativeImportProject>> {
+        const query = new URLSearchParams({ limit: '50', includeDesktop: 'true', ...(cursor ? { cursor } : {}) })
+        return this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/projects?${query}`, { signal })
+    }
+
+    async getCodexNativeVisibility(endpointId: string, signal?: AbortSignal): Promise<NativeVisibilityState> {
+        const response = await this.request<NativeVisibilityResponse>(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/visibility`, { signal })
+        return response.visibility
+    }
+
+    updateCodexNativeVisibility(endpointId: string, action: NativeVisibilityAction): Promise<NativeVisibilityResponse> {
+        return this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/visibility`, { method: 'POST', body: JSON.stringify(action) })
+    }
+
+    listCodexNativeProjectThreads(endpointId: string, projectId: string | null, cursor?: string, signal?: AbortSignal, desktopProjectId?: string): Promise<NativePage<NativeRecord>> {
+        const project = desktopProjectId ? `desktop-projects/${encodeURIComponent(desktopProjectId)}` : projectId === null ? 'projectless' : `projects/${encodeURIComponent(projectId)}`
+        const query = new URLSearchParams({ limit: '50', includeDesktop: 'true', ...(cursor ? { cursor } : {}) })
+        return this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/${project}/threads?${query}`, { signal })
+    }
+
+    listCodexNativeBackgroundThreads(endpointId: string, cursor?: string, signal?: AbortSignal): Promise<NativePage<NativeRecord>> {
+        const query = new URLSearchParams({ limit: '50', ...(cursor ? { cursor } : {}) })
+        return this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/background/threads?${query}`, { signal })
+    }
+
+    listCodexNativeImportThreads(endpointId: string, cursor?: string, signal?: AbortSignal): Promise<NativePage<NativeRecord>> {
+        const query = new URLSearchParams({ limit: '50', ...(cursor ? { cursor } : {}) })
+        return this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/import/threads?${query}`, { signal })
+    }
+
+    moveCodexNativeThread(endpointId: string, threadId: string, projectId: string | null): Promise<{ thread: NativeRecord }> {
+        return this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/threads/${encodeURIComponent(threadId)}/project`, { method: 'POST', body: JSON.stringify({ projectId }) })
+    }
+
+    renameCodexNativeProject(endpointId: string, projectId: string, name: string): Promise<{ project: NativeDaemonProject }> {
+        return this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/projects/${encodeURIComponent(projectId)}`, { method: 'PATCH', body: JSON.stringify({ name }) })
+    }
+
+    async createCodexNativeProject(endpointId: string, payload: { name: string; path: string; idempotencyKey: string }): Promise<{ project: NativeDaemonProject }> {
+        return await this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/projects`, { method: 'POST', body: JSON.stringify(payload) })
+    }
+
+    async getCodexNativeDirectoryRoots(endpointId: string): Promise<{ roots: string[]; initialPath: string }> {
+        return this.request('/api/codex-native/endpoints/' + encodeURIComponent(endpointId) + '/directory-roots')
+    }
+
+    async listCodexNativeDirectory(endpointId: string, path: string, includeHidden = false): Promise<NativeDirectory> {
+        const query = new URLSearchParams({ path, includeHidden: String(includeHidden) })
+        return await this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/directory?${query}`)
+    }
+
+    async createCodexNativeThread(endpointId: string, payload: { cwd: string; projectId?: string | null; model?: string; effort?: string; serviceTier?: 'priority' | null }): Promise<{ session: import('@/types/api').Session; thread: NativeRecord }> {
+        return await this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/threads`, { method: 'POST', body: JSON.stringify(payload) })
+    }
+
+    async readCodexNativeFile(endpointId: string, threadId: string, path: string, signal?: AbortSignal): Promise<FileReadResponse> {
+        return await this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/threads/${encodeURIComponent(threadId)}/file?${new URLSearchParams({ path })}`, { signal })
+    }
+
+    async readCodexNativeDirectory(endpointId: string, threadId: string, path: string): Promise<{ entries: { fileName: string; isDirectory: boolean; isFile: boolean }[] }> {
+        return await this.request(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/threads/${encodeURIComponent(threadId)}/directory?${new URLSearchParams({ path })}`)
+    }
+
+    async getCodexNativeThreads(options: { projectId?: string; cursor?: string; catalog?: 'main' | 'background' } = {}): Promise<NativeThreadPage> {
+        const params = new URLSearchParams({ limit: '50' })
+        for (const [key, value] of Object.entries(options)) if (value) params.set(key, value)
+        return await this.request(`/api/codex-native/threads?${params}`)
+    }
+
+    async getCodexNativeThread(id: string): Promise<NativeRecord> {
+        return await this.request(`/api/codex-native/threads/${encodeURIComponent(id)}`)
+    }
+
+    getCodexNativeCommands(id: string, signal?: AbortSignal): Promise<NativeCommandState> {
+        return this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/commands`, { signal })
+    }
+
+    codexNativeCommand(id: string, payload: NativeCommandRequest): Promise<NativeCommandResult> {
+        return this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/commands`, { method: 'POST', body: JSON.stringify(payload) })
+    }
+
+    cancelCodexNativeRecap(id: string, clientId: string): Promise<{ canceled: boolean }> {
+        return this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/commands/recap/${encodeURIComponent(clientId)}/cancel`, { method: 'POST', body: '{}' })
+    }
+
+    askSideQuestion(id: string, payload: { clientId: string; question: string }): Promise<{ text: string }> {
+        return this.request(`/api/sessions/${encodeURIComponent(id)}/btw`, { method: 'POST', body: JSON.stringify(payload) })
+    }
+
+    cancelSideQuestion(id: string, clientId: string): Promise<{ canceled: boolean }> {
+        return this.request(`/api/sessions/${encodeURIComponent(id)}/btw/${encodeURIComponent(clientId)}/cancel`, { method: 'POST', body: '{}' })
+    }
+
+    askNativeSideQuestion(id: string, payload: { clientId: string; question: string }): Promise<{ text: string }> {
+        return this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/btw`, { method: 'POST', body: JSON.stringify(payload) })
+    }
+
+    cancelNativeSideQuestion(id: string, clientId: string): Promise<{ canceled: boolean }> {
+        return this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/btw/${encodeURIComponent(clientId)}/cancel`, { method: 'POST', body: '{}' })
+    }
+
+    async getCodexNativeActiveTurn(id: string): Promise<NativeRecord> {
+        return await this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/active-turn`)
+    }
+
+    async uploadCodexNativeFile(threadId: string, filename: string, dataBase64: string, mimeType: string): Promise<UploadFileResponse> {
+        return await this.request(`/api/codex-native/threads/${encodeURIComponent(threadId)}/attachments`, {
+            method: 'POST', body: JSON.stringify({ filename, dataBase64, mimeType })
+        })
+    }
+
+    async deleteCodexNativeUpload(threadId: string, path: string): Promise<DeleteUploadResponse> {
+        return await this.request(`/api/codex-native/threads/${encodeURIComponent(threadId)}/attachments`, {
+            method: 'DELETE', body: JSON.stringify({ path })
+        })
+    }
+
+    async getCodexNativeItems(id: string, cursor?: string, sortDirection: 'asc' | 'desc' = 'desc', signal?: AbortSignal): Promise<NativePage<NativeItemEntry>> {
+        const params = new URLSearchParams({ limit: '50' })
+        if (cursor) params.set('cursor', cursor)
+        if (sortDirection === 'asc') params.set('sortDirection', sortDirection)
+        return await this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/items?${params}`, { signal })
+    }
+
+    async getCodexNativeTurnContext(id: string, turnId: string, itemId: string, signal?: AbortSignal): Promise<NativeTurnContextPage> {
+        const params = new URLSearchParams({ turnId, itemId })
+        return this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/outline-context?${params}`, { signal })
+    }
+
+    async getCodexNativeItem(id: string, turnId: string, itemId: string, signal?: AbortSignal): Promise<{ entry: NativeItemEntry }> {
+        const params = new URLSearchParams({ turnId })
+        return this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/items/${encodeURIComponent(itemId)}?${params}`, { signal })
+    }
+
+    async getCodexNativeTurnItems(id: string, turnId: string, options: NativeTurnItemsOptions = {}): Promise<NativePage<NativeItemEntry>> {
+        const { signal, ...params } = options
+        return this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/turn-items/read`, {
+            method: 'POST', body: JSON.stringify({ turnId, ...params }), signal,
+        })
+    }
+
+    async getRunnerMessageContext(sessionId: string, rawMessageId: string, signal?: AbortSignal): Promise<RunnerMessageContext> {
+        return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(rawMessageId)}/source-context`, { signal })
+    }
+
+    /** Only a stable authenticated principal can own a persistent prompt index. */
+    getConversationCacheScope(): { key: string; persistent: boolean } {
+        const token = this.getToken?.() ?? this.token
+        try {
+            const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))
+            if (typeof payload.ns === 'string' && (typeof payload.uid === 'string' || typeof payload.uid === 'number')) {
+                const origin = this.baseUrl ?? globalThis.location?.origin ?? 'local'
+                return { key: JSON.stringify([origin, payload.ns, payload.uid]), persistent: true }
+            }
+        } catch { /* Unidentified clients keep their cache in memory only. */ }
+        if (token !== this.outlineIdentityToken) {
+            this.outlineIdentityToken = token
+            this.outlineIdentityKey = Math.random().toString(36)
+        }
+        return { key: this.outlineIdentityKey, persistent: false }
+    }
+
+    async getConversationOutline(id: string, locator: ConversationOutlineContinuation, stopId?: string | string[]): Promise<ConversationOutlinePage> {
+        const params = new URLSearchParams()
+        if (Array.isArray(stopId)) params.set('stopIds', JSON.stringify(stopId))
+        else if (stopId) params.set('stopId', stopId)
+        if (locator.kind === 'native-turns') {
+            if (locator.cursor) params.set('cursor', locator.cursor)
+            return this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/outline?${params}`)
+        }
+        if (locator.beforeAt !== null && locator.beforeSeq !== null) {
+            params.set('beforeAt', String(locator.beforeAt))
+            params.set('beforeSeq', String(locator.beforeSeq))
+        }
+        if (locator.epoch !== null) params.set('epoch', String(locator.epoch))
+        return this.request(`/api/sessions/${encodeURIComponent(id)}/outline?${params}`)
+    }
+
+    async getCodexNativeModels(): Promise<NativePage<NativeRecord>> {
+        return await this.request('/api/codex-native/models')
+    }
+
+    async getCodexNativeQueue(id: string, cursor?: string): Promise<NativePage<NativeRecord>> {
+        const params = new URLSearchParams({ limit: '100' })
+        if (cursor) params.set('cursor', cursor)
+        return await this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/queue?${params}`)
+    }
+
+    async codexNativeAction(id: string, action: 'settings' | 'messages' | 'interrupt' | 'queue/delete' | 'queue/steer' | `requests/${string}`, payload: NativeRecord): Promise<NativeRecord> {
+        return await this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/${action}`, {
+            method: 'POST', body: JSON.stringify(payload)
+        })
+    }
+
+    async streamCodexNativeEvents(id: string, signal: AbortSignal, onEvent: (event: NativeEvent) => void): Promise<void> {
+        return this.streamCodexNativePath(`/api/codex-native/threads/${encodeURIComponent(id)}/events`, signal, onEvent)
+    }
+
+    async streamCodexNativeCatalog(endpointId: string, signal: AbortSignal, onEvent: (event: NativeEvent) => void): Promise<void> {
+        return this.streamCodexNativePath(`/api/codex-native/endpoints/${encodeURIComponent(endpointId)}/catalog/events`, signal, onEvent)
+    }
+
+    private async streamCodexNativePath(path: string, signal: AbortSignal, onEvent: (event: NativeEvent) => void): Promise<void> {
+        return readNativeEventStream(async streamSignal => {
+            let token = this.getToken?.() ?? this.token
+            let response = await fetchThroughAuthProxy(this.buildUrl(path), { headers: { authorization: `Bearer ${token}` }, signal: streamSignal })
+            if (response.status === 401 && this.onUnauthorized) {
+                void response.body?.cancel().catch(() => {})
+                const refreshed = await this.onUnauthorized()
+                streamSignal.throwIfAborted()
+                if (refreshed) {
+                    this.token = refreshed
+                    token = refreshed
+                    response = await fetchThroughAuthProxy(this.buildUrl(path), { headers: { authorization: `Bearer ${token}` }, signal: streamSignal })
+                }
+            }
+            if (!response.ok || !response.body) {
+                void response.body?.cancel().catch(() => {})
+                throw new ApiError('Native event stream unavailable', response.status)
+            }
+            return response
+        }, signal, onEvent)
     }
 
     async getHealth(): Promise<HubHealthResponse> {
@@ -697,7 +1028,8 @@ export class ApiClient {
             untilAt?: number | null
             epoch?: number | null
             limit?: number
-        }
+        },
+        signal?: AbortSignal
     ): Promise<MessagesResponse> {
         const params = new URLSearchParams()
         if (options.beforeAt !== undefined && options.beforeAt !== null) {
@@ -727,7 +1059,7 @@ export class ApiClient {
 
         const qs = params.toString()
         const url = `/api/sessions/${encodeURIComponent(sessionId)}/messages${qs ? `?${qs}` : ''}`
-        return await this.request<MessagesResponse>(url)
+        return await this.request<MessagesResponse>(url, { signal })
     }
 
     async getMessageContext(sessionId: string, messageId: string): Promise<MessageContextResponse | null> {
@@ -796,11 +1128,45 @@ export class ApiClient {
         return await res.blob()
     }
 
-    async readSessionFile(sessionId: string, path: string, maxBytes?: number): Promise<FileReadResponse> {
+    async readSessionFile(sessionId: string, path: string, maxBytesOrSignal?: number | AbortSignal, signal?: AbortSignal): Promise<FileReadResponse> {
         const params = new URLSearchParams()
         params.set('path', path)
-        if (maxBytes !== undefined) params.set('maxBytes', String(maxBytes))
-        return await this.request<FileReadResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/file?${params.toString()}`)
+        if (typeof maxBytesOrSignal === 'number') params.set('maxBytes', String(maxBytesOrSignal))
+        return await this.request<FileReadResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/file?${params.toString()}`, {
+            signal: typeof maxBytesOrSignal === 'number' ? signal : maxBytesOrSignal ?? signal,
+        })
+    }
+
+    async createSessionMediaUrl(
+        sessionId: string,
+        media: { path: string; mimeType: string } | { generatedImageId: string },
+        signal?: AbortSignal,
+    ): Promise<{ url: string; expiresAt: number }> {
+        const { ticket, expiresAt } = await this.request<{ ticket: string; expiresAt: number }>('/api/media/tickets', {
+            method: 'POST',
+            body: JSON.stringify({ sessionId, ...media }),
+            signal,
+        })
+        return { url: this.buildUrl(`/api/media/${encodeURIComponent(ticket)}`), expiresAt }
+    }
+
+    async readAgyCommandReport(sessionId: string, command: AgyReportCommand, signal?: AbortSignal) {
+        const result = await this.request<{ text: string }>(
+            '/api/sessions/' + encodeURIComponent(sessionId) + '/agy-reports/' + command, { signal },
+        )
+        return result.text
+    }
+
+    async listAgyArtifacts(sessionId: string) {
+        const result = await this.request<{ entries?: { name: string; path: string; summary?: string }[]; error?: string }>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/agy-artifacts`
+        )
+        if (!result.entries) throw new Error(result.error ?? 'Could not list artifacts')
+        return result.entries
+    }
+
+    async readAgyArtifact(sessionId: string, name: string): Promise<FileReadResponse> {
+        return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/agy-artifacts?${new URLSearchParams({ name })}`)
     }
 
     async listSessionDirectory(sessionId: string, path?: string): Promise<ListDirectoryResponse> {
@@ -972,6 +1338,12 @@ export class ApiClient {
     async implementCodexPlan(sessionId: string, planId: string): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/codex/plan/implement`, {
             method: 'POST', body: JSON.stringify({ planId })
+        })
+    }
+
+    async controlCodexGoal(sessionId: string, command: import('@hapi/protocol/codexGoalControl').CodexGoalControlRequest): Promise<import('@hapi/protocol/codexGoalControl').CodexGoalControlResult> {
+        return await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/codex/goal`, {
+            method: 'POST', body: JSON.stringify(command)
         })
     }
 
@@ -1168,6 +1540,13 @@ export class ApiClient {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/permission-mode`, {
             method: 'POST',
             body: JSON.stringify({ mode })
+        })
+    }
+
+    async setSessionConfigOption(sessionId: string, configId: string, value: string): Promise<void> {
+        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/config-option`, {
+            method: 'POST',
+            body: JSON.stringify({ configId, value })
         })
     }
 

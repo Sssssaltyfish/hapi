@@ -119,6 +119,8 @@ export type {
 export type { ForkBoundary, ForkPreviewResponse } from '@hapi/protocol/forkBoundary'
 
 export type SessionMetadataSummary = {
+    nativeCodex?: NonNullable<Session['metadata']>['nativeCodex']
+    homeDir?: string
     path: string
     host: string
     version?: string
@@ -131,6 +133,7 @@ export type SessionMetadataSummary = {
     startingMode?: 'local' | 'remote' | 'pty' | null
     capabilities?: {
         terminal?: boolean
+        responseAnnotations?: boolean
         conversationHistory?: {
             forkCurrent?: boolean
             forkAtMessage?: boolean

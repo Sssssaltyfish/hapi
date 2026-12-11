@@ -179,6 +179,9 @@ export async function getDraftAttachments(
                 reject(transaction.error ?? new Error('Composer draft transaction failed'))
             }
         })
+        // A draft may have been saved while the IndexedDB read was pending.
+        const updated = cache.get(sessionId)
+        if (updated) return updated.map(copyFile)
         const files = record?.files.map(toFile) ?? []
         if (files.length > 0) setCachedFiles(sessionId, files)
         return files
@@ -307,6 +310,19 @@ export async function moveDraftAttachments(
 
 export function clearDraftAttachments(sessionId: string): void {
     saveDraftAttachments(sessionId, [])
+}
+
+export async function removeSentDraftAttachments(sessionId: string, sentIds: readonly string[]): Promise<void> {
+    if (sentIds.length === 0) return
+    const files = cache.get(sessionId) ?? await getDraftAttachments(sessionId)
+    // Recheck the cache after the read so a new save immediately before this
+    // continuation cannot be replaced with the previous draft.
+    const current = cache.get(sessionId) ?? files
+    const retained = current.flatMap(file => {
+        const metadata = getRestoredUploadMetadata(file)!
+        return sentIds.includes(metadata.id) ? [] : [{ ...metadata, file }]
+    })
+    if (retained.length < current.length) saveDraftAttachments(sessionId, retained)
 }
 
 export function getRestoredUploadMetadata(file: File): RestoredUploadMetadata | undefined {
