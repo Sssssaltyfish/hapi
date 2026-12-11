@@ -126,6 +126,55 @@ describe('ApiClient error mapping', () => {
         await rejected
     })
 
+    it('unwraps the native visibility snapshot returned by the endpoint route', async () => {
+        const visibility = {
+            initialized: true,
+            threadIds: ['thread-1'],
+            hiddenThreadIds: [],
+            projects: [{ id: 'project-1', name: 'Workspace', memberCount: 1, nextCursor: null, complete: true }]
+        }
+        fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ visibility, sessions: [] }), { status: 200 }))
+
+        const api = new ApiClient('test-token')
+        const controller = new AbortController()
+        const snapshot = await api.getCodexNativeVisibility('endpoint/1', controller.signal)
+
+        expect(snapshot).toEqual(visibility)
+        expect(snapshot.projects.some(project => project.id === 'project-1')).toBe(true)
+        expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/codex-native/endpoints/endpoint%2F1/visibility')
+        expect(fetchMock.mock.calls[0]?.[1]?.signal).toBe(controller.signal)
+    })
+
+    it('keeps Desktop import buckets separate from daemon project selection and writes', async () => {
+        fetchMock.mockImplementation(async () => new Response(JSON.stringify({ data: [], nextCursor: null }), { status: 200 }))
+        const api = new ApiClient('test-token')
+        await api.listCodexNativeProjects('endpoint')
+        await api.listCodexNativeImportProjects('endpoint')
+        await api.listCodexNativeProjectThreads('endpoint', null, 'opaque-cursor', undefined, 'desktop/legacy')
+        expect(fetchMock.mock.calls.map(call => call[0])).toEqual([
+            '/api/codex-native/endpoints/endpoint/projects?limit=50',
+            '/api/codex-native/endpoints/endpoint/projects?limit=50&includeDesktop=true',
+            '/api/codex-native/endpoints/endpoint/desktop-projects/desktop%2Flegacy/threads?limit=50&includeDesktop=true&cursor=opaque-cursor'
+        ])
+        expect(fetchMock.mock.calls.every(call => !call[1]?.method || call[1]?.method === 'GET')).toBe(true)
+    })
+
+    it('uses the connected hub for media and keeps the API bearer out of the player URL', async () => {
+        const expiresAt = Date.now() + 60_000
+        fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ticket: 'short-lease', expiresAt })))
+        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
+        const signal = new AbortController().signal
+
+        const address = await api.createSessionMediaUrl('session-1', { path: 'music/song.wav', mimeType: 'audio/wav' }, signal)
+
+        expect(address).toEqual({ url: 'https://hub.example/api/media/short-lease', expiresAt })
+        const [[requestUrl, init]] = fetchMock.mock.calls
+        expect(requestUrl).toBe('https://hub.example/api/media/tickets')
+        expect(init).toMatchObject({ method: 'POST', signal })
+        expect(new Headers(init.headers).get('authorization')).toBe('Bearer test-token')
+        expect(JSON.parse(init.body)).toEqual({ sessionId: 'session-1', path: 'music/song.wav', mimeType: 'audio/wav' })
+    })
+
     it('prefers the stable `code` field over the human-readable `error` message in ApiError.code', async () => {
         // Match the shape /sessions/:id/reopen actually returns on a 503.
         fetchMock.mockResolvedValueOnce(
