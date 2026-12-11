@@ -1666,6 +1666,26 @@ export class ApiClient {
         return probe
     }
 
+    getAppIconUrl(revision?: string | null, variant: 'image' | 'apple-touch' = 'image', size?: 64 | 192): string {
+        const params = new URLSearchParams()
+        if (variant === 'image' && size) params.set('size', String(size))
+        if (revision) params.set('v', revision)
+        const query = params.toString()
+        return this.buildUrl(`/api/app-icon/${variant}${query ? `?${query}` : ''}`)
+    }
+
+    async getAppIcon(): Promise<{ revision: string | null; type: 'image/png' | 'image/webp' | null; canEdit: boolean }> {
+        return this.request('/api/app-icon')
+    }
+
+    async setAppIcon(image: Blob): Promise<{ revision: string | null; type: 'image/png' | 'image/webp' | null; canEdit: boolean }> {
+        return this.request('/api/app-icon', { method: 'PUT', headers: { 'content-type': image.type }, body: image })
+    }
+
+    async resetAppIcon(): Promise<{ revision: string | null; type: 'image/png' | 'image/webp' | null; canEdit: boolean }> {
+        return this.request('/api/app-icon', { method: 'DELETE' })
+    }
+
     async updateHubSettings(settings: UpdateHubSettingsRequest): Promise<HubSettingsResponse> {
         return await this.request<HubSettingsResponse>('/api/hub-settings', {
             method: 'PUT',

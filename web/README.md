@@ -73,6 +73,34 @@ See `src/router.tsx` for route definitions.
 
 ## Features
 
+### App icon
+
+In Display settings, the hub owner (default namespace) can choose an image,
+position a square crop by dragging or using arrow keys, and adjust its zoom.
+The browser exports only the crop as a 512 × 512 WebP at quality 80; the original
+image stays in browser memory and is never uploaded. Keeping 512 pixels preserves
+PWA installation quality while WebP reduces the saved and transferred bytes.
+Tabs and the settings preview fetch a 64-pixel derivative. The custom manifest
+provides real 192- and 512-pixel images for installation; the smaller images are
+generated on demand from the single stored master.
+When a browser cannot encode Canvas WebP (including Safari), its cropped PNG
+fallback is sent with its actual MIME type and converted by the hub. New saves
+keep one `app-icon.webp`, replacing it on each save and removing any legacy
+`app-icon.png`. Existing PNG icons remain readable until replaced or reset.
+Restore default removes both supported storage filenames.
+
+The icon applies across the hub to browser tabs and newly installed mobile
+PWAs when the hub serves the frontend. Image and manifest reads are public so
+browsers can install without an API token; changes require owner authentication.
+The generated manifest retains its existing start URL, scope, and share target,
+and reports the stored image's actual MIME type. Apple touch icons use a 180-pixel
+PNG generated on demand from the latest icon, with no extra file retained.
+Image responses use revision ETags and browser revalidation so repeated requests
+can return 304 before decoding or resizing the master again.
+Image conversion uses `Bun.Image` (Bun 1.3.14 or later; the project pins Bun 1.4).
+Installed apps may update their icon later or require removal and reinstallation
+(including adding the app to the home screen again on iOS).
+
 ### Session list (`src/components/SessionList.tsx`)
 
 - Active/inactive status indicator.
@@ -109,6 +137,13 @@ Owner hub setting `agentTitlePolicy` (`allow_rename` default, or `name_once`).
 after that agent write (not provisional `promptTitle`). Spawn labels, board
 summaries, and manual renames do not burn the shot. Unlock remains the escape
 hatch for another agent naming.
+
+### Browser appearance
+
+Display settings can save, rename, delete, import, and export custom color
+schemes. Each scheme includes its base preset, per-appearance color overrides,
+and an optional background image with brightness and blur. Images and saved
+schemes stay in this browser's IndexedDB; exported JSON includes the image.
 
 ### Inline media
 
