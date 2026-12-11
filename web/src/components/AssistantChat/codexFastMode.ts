@@ -12,10 +12,6 @@ type CodexModelCatalogEntry = {
     serviceTiers?: string[]
 }
 
-function isFastTierId(tierId: string): boolean {
-    return /fast/i.test(tierId.trim())
-}
-
 /**
  * Resolve the catalog entry for the session's active model. A null/empty
  * session model means "auto" — the catalog's default model is active.
@@ -44,7 +40,7 @@ export function codexModelAdvertisesFastTier(
         return false
     }
     const active = findActiveModel(sessionModel, models)
-    return Boolean(active?.serviceTiers?.some(isFastTierId))
+    return Boolean(active?.serviceTiers?.some(isFastServiceTier))
 }
 
 export function isFastServiceTier(serviceTier?: string | null): boolean {

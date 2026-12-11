@@ -84,7 +84,11 @@ describe('fork preview fed by the hub while the dialog stays open', () => {
     })
 
     function shell(forkPreview: ReturnType<typeof vi.fn>, fork: ReturnType<typeof vi.fn>, session: Session, messages: DecryptedMessage[], rewind?: ReturnType<typeof vi.fn>, setModelReasoningEffort = vi.fn(async () => {})): ReactNode {
+        // The virtual thread measures the viewport before mounting rows.
+        vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(800)
+        vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(800)
         const api = {
+            getConversationCacheScope: () => ({ key: 'fork-test' }),
             forkConversation: fork,
             rewindConversation: rewind ?? fork,
             forkPreview,
@@ -139,7 +143,7 @@ describe('fork preview fed by the hub while the dialog stays open', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Max' }))
         await waitFor(() => expect(setModelReasoningEffort).toHaveBeenCalledWith('ses-1', 'max'))
         view.rerender(shell(forkPreview, fork, { ...session, modelReasoningEffort: 'max' } as Session, baseRows, undefined, setModelReasoningEffort))
-        expect(await screen.findByRole('button', { name: 'Max' })).toBeTruthy()
+        expect(await screen.findByRole('button', { name: 'Reasoning Effort: Max' })).toBeTruthy()
         expect(screen.queryByRole('button', { name: 'Default effort' })).toBeNull()
     })
 

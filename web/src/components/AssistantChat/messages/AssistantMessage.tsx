@@ -3,6 +3,7 @@ import { Reasoning, ReasoningGroup } from '@/components/assistant-ui/reasoning'
 import { HappyToolMessage } from '@/components/AssistantChat/messages/ToolMessage'
 import { CliOutputBlock } from '@/components/CliOutputBlock'
 import type { HappyChatMessageMetadata } from '@/lib/assistant-runtime'
+import { getMessagePartScrollAnchors } from '@/lib/assistant-runtime'
 import { getAssistantCopyText } from '@/components/AssistantChat/messages/assistantCopyText'
 import { getConversationMessageAnchorId } from '@/chat/outline'
 import { CodexReviewCard } from '@/components/AssistantChat/messages/CodexReviewCard'
@@ -10,14 +11,48 @@ import { MessageActions, isConversationHistoryBlocked } from '@/components/Assis
 import { useHappyChatContext } from '@/components/AssistantChat/context'
 import { NotifySummaryText } from '@/components/AssistantChat/messages/NotifySummaryText'
 import { useSessionSummaryInChat } from '@/hooks/useSessionSummaryInChat'
+import type { ReasoningMessagePartComponent, TextMessagePartComponent } from '@assistant-ui/react'
+import { ResponseAnnotationsProvider } from '@/components/AssistantChat/ResponseAnnotationReference'
+import { useResponseAnnotationSession } from '@/components/AssistantChat/ResponseAnnotationSession'
+
+function useScrollAnchor() {
+    const part = useAuiState(state => state.part)
+    const sources = getMessagePartScrollAnchors(part)
+    return {
+        'data-hapi-scroll-anchor': sources.length === 1 ? sources[0] : undefined,
+        'data-hapi-scroll-anchors': sources.length > 1 ? JSON.stringify(sources) : undefined
+    }
+}
+
+const QuotableAssistantText: TextMessagePartComponent = (props) => {
+    const anchor = useScrollAnchor()
+    const part = useAuiState(state => state.part)
+    const partId = getMessagePartScrollAnchors(part).find(id => id.startsWith('agent-text:'))
+    const session = useResponseAnnotationSession()
+    const targets = useAuiState(state => (state.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined)?.responseAnnotationTargets)
+    const annotations = useAuiState(state => (state.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined)?.responseAnnotations)
+    const matches = targets?.filter(target => target.text === props.text) ?? []
+    // Repeated identical native text cannot be mapped to a unique source item.
+    const source = session?.resolver.sourceForPart(partId)
+    const sourceId = source?.messageId ?? (matches.length === 1 ? matches[0].messageId : undefined)
+    return <div {...anchor} data-hapi-response-item-id={sourceId} data-hapi-response-turn-id={source?.turnId} data-hapi-response-part-id={source?.partId}>
+        <ResponseAnnotationsProvider value={{ annotations: annotations ?? [], partId }}>
+        <NotifySummaryText {...props} />
+    </ResponseAnnotationsProvider></div>
+}
+
+const AnchoredReasoning: ReasoningMessagePartComponent = (props) => {
+    const anchor = useScrollAnchor()
+    return <div {...anchor} data-hapi-quote-body="true"><Reasoning {...props} /></div>
+}
 
 const TOOL_COMPONENTS = {
     Fallback: HappyToolMessage
 } as const
 
 const MESSAGE_PART_COMPONENTS = {
-    Text: NotifySummaryText,
-    Reasoning: Reasoning,
+    Text: QuotableAssistantText,
+    Reasoning: AnchoredReasoning,
     ReasoningGroup: ReasoningGroup,
     tools: TOOL_COMPONENTS
 } as const

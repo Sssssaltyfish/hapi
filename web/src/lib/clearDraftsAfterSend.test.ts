@@ -1,45 +1,48 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-
-vi.mock('@/lib/composer-drafts', () => ({
-    clearDraft: vi.fn(),
-}))
-vi.mock('@/lib/composer-attachment-drafts', () => ({
-    clearDraftAttachments: vi.fn(),
-}))
-
-import { clearDraft } from '@/lib/composer-drafts'
-import { clearDraftAttachments } from '@/lib/composer-attachment-drafts'
-import { clearDraftsAfterSend } from './clearDraftsAfterSend'
-
-const mockClearDraft = vi.mocked(clearDraft)
-const mockClearDraftAttachments = vi.mocked(clearDraftAttachments)
+import { describe, it, expect } from 'vitest'
+import { getDraft, markDraftEdited, saveDraft } from '@/lib/composer-drafts'
+import { getDraftAttachments, getRestoredUploadMetadata, saveDraftAttachments } from '@/lib/composer-attachment-drafts'
+import { appendResponseAnnotation } from '@/lib/responseAnnotations'
+import { captureDraftForSend, clearDraftsAfterSend } from './clearDraftsAfterSend'
 
 describe('clearDraftsAfterSend', () => {
-    beforeEach(() => {
-        vi.clearAllMocks()
+    it('clears the submitted text even if the live composer has already reset', () => {
+        const sessionId = 'submitted-session'
+        saveDraft(sessionId, 'Review this')
+        const submitted = captureDraftForSend(sessionId, [])
+        markDraftEdited(sessionId)
+        saveDraft(sessionId, 'Review this')
+
+        clearDraftsAfterSend([submitted])
+        expect(getDraft(sessionId)).toBe('')
     })
 
-    it('clears the sent session draft', () => {
-        clearDraftsAfterSend('session-A', 'session-A')
-        expect(mockClearDraft).toHaveBeenCalledWith('session-A')
-        expect(mockClearDraft).toHaveBeenCalledTimes(1)
-        expect(mockClearDraftAttachments).toHaveBeenCalledWith('session-A')
+    it('checks each draft from a resumed send independently', () => {
+        saveDraft('original-session', 'Review this')
+        saveDraft('resumed-session', 'Review this')
+        const submitted = [captureDraftForSend('original-session', []), captureDraftForSend('resumed-session', [])]
+        saveDraft('resumed-session', 'A new review')
+
+        clearDraftsAfterSend(submitted)
+        expect(getDraft('original-session')).toBe('')
+        expect(getDraft('resumed-session')).toBe('A new review')
     })
 
-    it('clears both drafts when session was resolved to a different ID', () => {
-        clearDraftsAfterSend('resolved-B', 'session-A')
-        expect(mockClearDraft).toHaveBeenCalledWith('resolved-B')
-        expect(mockClearDraft).toHaveBeenCalledWith('session-A')
-        expect(mockClearDraft).toHaveBeenCalledTimes(2)
-        expect(mockClearDraftAttachments).toHaveBeenCalledWith('resolved-B')
-        expect(mockClearDraftAttachments).toHaveBeenCalledWith('session-A')
-        expect(mockClearDraftAttachments).toHaveBeenCalledTimes(2)
-    })
+    it('preserves a file quote and attachments added while the preceding message was sending', async () => {
+        const sessionId = 'follow-up-session'
+        const sent = { id: 'sent-file', file: new File(['old'], 'review.txt') }
+        const followUp = { id: 'new-file', file: new File(['new'], 'follow-up.txt'), path: '/tmp/follow-up.txt' }
+        saveDraft(sessionId, 'Review this')
+        saveDraftAttachments(sessionId, [sent])
+        const submitted = captureDraftForSend(sessionId, [sent.id])
 
-    it('only clears sent session when route session is null', () => {
-        clearDraftsAfterSend('session-A', null)
-        expect(mockClearDraft).toHaveBeenCalledWith('session-A')
-        expect(mockClearDraft).toHaveBeenCalledTimes(1)
-        expect(mockClearDraftAttachments).toHaveBeenCalledWith('session-A')
+        const next = appendResponseAnnotation('Next review', { text: 'File: docs/README.md\n\nHeading', annotation: 'Check this line' })
+        saveDraft(sessionId, next)
+        saveDraftAttachments(sessionId, [sent, followUp])
+
+        clearDraftsAfterSend([submitted])
+        expect(getDraft(sessionId)).toBe(next)
+        const kept = await getDraftAttachments(sessionId)
+        expect(kept.map(file => file.name)).toEqual([followUp.file.name])
+        expect(getRestoredUploadMetadata(kept[0]!)).toMatchObject({ id: followUp.id, path: followUp.path })
     })
 })

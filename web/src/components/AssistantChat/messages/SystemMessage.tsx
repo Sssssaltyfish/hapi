@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { MessagePrimitive, useAuiState } from '@assistant-ui/react'
+import { isAgentActivityEvent, type AgentEvent } from '@/chat/types'
 import { getEventPresentation } from '@/chat/presentation'
-import type { AgentEvent } from '@/chat/types'
 import type { HappyChatMessageMetadata } from '@/lib/assistant-runtime'
 import { getConversationMessageAnchorId } from '@/chat/outline'
 import { MessageTimestamp } from '@/components/AssistantChat/messages/MessageTimestamp'
@@ -10,6 +10,7 @@ import { CodeBlock } from '@/components/CodeBlock'
 import { parseGoalStatusMessage } from '@/components/ToolCard/goalTools'
 import { GoalSummary } from '@/components/ToolCard/views/GoalView'
 import { useTranslation } from '@/lib/use-translation'
+import { EventMessage } from './EventMessage'
 
 export function formatTokenDelta(event: AgentEvent | undefined): string | null {
     if (!event || event.type !== 'compact-summary') return null
@@ -101,7 +102,6 @@ export function HappySystemMessage() {
 
     if (role !== 'system') return null
 
-    const icon = event ? getEventPresentation(event).icon : null
     const goalMessage = event?.type === 'message' && typeof event.message === 'string' ? event.message : null
     const goal = goalMessage !== null ? parseGoalStatusMessage(goalMessage) : null
     if (goal && goalMessage !== null) {
@@ -134,12 +134,10 @@ export function HappySystemMessage() {
     }
 
     return (
-        <MessagePrimitive.Root
-            id={getConversationMessageAnchorId(messageId)}
-            data-hapi-source-message-ids={sourceMessageIds?.join(' ') || undefined}
-            className="scroll-mt-4 py-1"
-        >
-            <SystemStatusLine icon={icon} text={text} />
+        <MessagePrimitive.Root id={getConversationMessageAnchorId(messageId)} data-hapi-source-message-ids={sourceMessageIds?.join(' ') || undefined} className="scroll-mt-4 py-1">
+            {event && isAgentActivityEvent(event)
+                ? <EventMessage event={event} timestamp={<MessageTimestamp className="text-[10px]" />} />
+                : <SystemStatusLine icon={event ? getEventPresentation(event).icon : null} text={text} />}
         </MessagePrimitive.Root>
     )
 }

@@ -13,8 +13,7 @@ describe('findActiveWord', () => {
 
     it('treats U+FFFC mention atoms as hard boundaries', () => {
         const afterChip = findActiveWord('\uFFFC@pee', { start: 5, end: 5 }, ['@', '/'])
-        expect(afterChip?.activeWord).toBe('@pee')
-        expect(afterChip?.offset).toBe(1)
+        expect(afterChip).toBeUndefined()
 
         // Prefix before a chip must not swallow the atom when caret is after it.
         expect(
@@ -40,8 +39,13 @@ describe('findActiveWord', () => {
         expect(findActiveWord(draft, { start: draft.length, end: draft.length }, ['@', '/', '$'])?.activeWord).toBe('$li')
     })
 
-    it.each(['@Project active', '/review it', '/review\t$ops', '@team\u00a0$ops'])('preserves multiword queries for %s', (query) => {
-        expect(findActiveWord(query, { start: query.length, end: query.length }, ['@', '/', '$'])?.activeWord).toBe(query)
+    it.each([
+        ['@Project active', '@Project active'],
+        ['/review it', undefined],
+        ['/review\t$ops', '$ops'],
+        ['@team\u00a0$ops', '$ops'],
+    ] as const)('keeps spaced mentions and separates commands from their arguments in %s', (query, expected) => {
+        expect(findActiveWord(query, { start: query.length, end: query.length }, ['@', '/', '$'])?.activeWord).toBe(expected)
     })
 
     it('ends a skill query at Chinese punctuation without changing skill qualifiers', () => {
@@ -110,5 +114,34 @@ describe('findActiveWord', () => {
         expect(findActiveWord(query, { start: query.length, end: query.length }, ['$'], ['release candidate'])?.activeWord).toBe(query)
         expect(findActiveWord(prose, { start: prose.length, end: prose.length }, ['$'], ['release candidate'])).toBeUndefined()
         expect(findActiveWord(query, { start: query.length, end: query.length }, ['$'], ['release', 'release candidate'])).toBeUndefined()
+    })
+
+    it('completes inline references and commands without breaking mention paths or URLs', () => {
+        const atEnd = (s: string) => findActiveWord(s, { start: s.length, end: s.length })?.activeWord
+        expect(atEnd('打开/art')).toBeUndefined()
+        expect(atEnd('参考@docs/notes.md')).toBeUndefined()
+        expect(atEnd('also，/usage')).toBeUndefined()
+        expect(atEnd('打开 /art')).toBe('/art')
+        expect(atEnd('打开　/')).toBe('/')
+        expect(atEnd('打开\n/pl')).toBe('/pl')
+        expect(atEnd('打开 /中文')).toBeUndefined()
+        expect(atEnd('打开 /:')).toBeUndefined()
+        expect(atEnd('打开 /：')).toBeUndefined()
+        expect(atEnd('打开 /-!')).toBeUndefined()
+        expect(atEnd('打开 /art#')).toBeUndefined()
+        expect(atEnd('打开 /usr/bin')).toBeUndefined()
+        expect(atEnd('/plugin:my-command')).toBe('/plugin:my-command')
+        expect(atEnd('参考　@docs/notes.md')).toBe('@docs/notes.md')
+        expect(atEnd('/usage next')).toBeUndefined()
+        expect(findActiveWord('查 /art然后写', { start: 6, end: 6 })?.word).toBe('/art')
+        expect(atEnd('visit https://host/path')).toBeUndefined()
+    })
+
+    it('keeps completing @ paths after a period while respecting sentence and command boundaries', () => {
+        const atCursor = (text: string) => findActiveWord(text, { start: text.length, end: text.length }, ['@', '/', '$'])
+        expect(atCursor('check @./docs/readme.m')?.activeWord).toBe('@./docs/readme.m')
+        expect(atCursor('check @docs. Next')).toBeUndefined()
+        expect(atCursor('$skill.name')).toBeUndefined()
+        expect(atCursor('/help.more')).toBeUndefined()
     })
 })

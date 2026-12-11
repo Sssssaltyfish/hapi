@@ -19,9 +19,9 @@ describe('getBuiltinSlashCommands', () => {
         ]))
     })
 
-    it('exposes Cursor pass-through builtins', () => {
+    it('offers Cursor compression and the runner commands before provider discovery', () => {
         expect(getBuiltinSlashCommands('cursor').map((command) => command.name)).toEqual(
-            ['compress']
+            ['compress', 'usage', 'approve']
         )
     })
 
@@ -32,8 +32,8 @@ describe('getBuiltinSlashCommands', () => {
         expect(commands.map((command) => command.name)).toContain('compact')
     })
 
-    it('does not fall back to Claude commands for kimi', () => {
-        expect(getBuiltinSlashCommands('kimi')).toEqual([])
+    it('offers only the portable runner commands before Kimi publishes its catalog', () => {
+        expect(getBuiltinSlashCommands('kimi').map((command) => command.name)).toEqual(['usage', 'approve'])
     })
 
     it('includes debug only in Cursor permission modes', () => {
@@ -43,6 +43,15 @@ describe('getBuiltinSlashCommands', () => {
 })
 
 describe('mergeSlashCommands', () => {
+    it('replaces the offline Cursor entry with the advertised command while retaining runner fallbacks', () => {
+        const fallback = getBuiltinSlashCommands('cursor')
+        const native = { name: 'compress', description: 'Compress the active session', source: 'plugin' } as const
+        const commands = mergeSlashCommands([...fallback, ...fallback.filter(command => command.name !== 'compress'), native])
+
+        expect(commands.filter(command => command.name === 'compress')).toEqual([native])
+        expect(commands.filter(command => command.source === 'builtin').map(command => command.name)).toEqual(['usage', 'approve'])
+    })
+
     it('lets custom commands override same-name built-ins', () => {
         const commands = mergeSlashCommands([
             { name: 'clear', source: 'builtin' },

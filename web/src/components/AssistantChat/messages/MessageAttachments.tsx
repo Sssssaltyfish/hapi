@@ -1,4 +1,7 @@
-import type { AttachmentMetadata } from '@/types/api'
+import type { MessageAttachment } from '@/chat/types'
+import { useOptionalHappyChatContext } from '../context'
+import { FilePathAnchor } from '@/components/assistant-ui/markdown-text'
+import { MarkdownMediaPreview } from '@/components/assistant-ui/markdown-inline-media'
 import { FileIcon } from '@/components/FileIcon'
 import { isImageMimeType } from '@/lib/fileAttachments'
 import { ImagePreview } from '@/components/ImagePreview'
@@ -9,7 +12,7 @@ function formatFileSize(bytes: number): string {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-function ImageAttachment(props: { attachment: AttachmentMetadata }) {
+function ImageAttachment(props: { attachment: MessageAttachment }) {
     const { attachment } = props
     return (
         <ImagePreview
@@ -30,29 +33,35 @@ function ImageAttachment(props: { attachment: AttachmentMetadata }) {
     )
 }
 
-function FileAttachment(props: { attachment: AttachmentMetadata }) {
+function FileAttachment(props: { attachment: MessageAttachment }) {
     const { attachment } = props
-    return (
+    const chat = useOptionalHappyChatContext()
+    const card = (
         <div className="flex items-center gap-2 rounded-lg bg-[var(--app-bg)] px-3 py-2">
             <FileIcon fileName={attachment.filename} size={24} />
             <div className="min-w-0 flex-1">
                 <div className="truncate text-base font-medium text-[var(--app-fg)]">
                     {attachment.filename}
                 </div>
-                <div className="text-xs text-[var(--app-hint)]">
+                {attachment.size !== undefined && <div className="text-xs text-[var(--app-hint)]">
                     {formatFileSize(attachment.size)}
-                </div>
+                </div>}
             </div>
         </div>
     )
+    return chat?.metadata?.nativeCodex && 'nativeUpload' in attachment
+        ? <FilePathAnchor href={attachment.path} filePath={attachment.path} sessionId={chat.sessionId}>{card}</FilePathAnchor>
+        : card
 }
 
-export function MessageAttachments(props: { attachments: AttachmentMetadata[] }) {
+export function MessageAttachments(props: { attachments: MessageAttachment[] }) {
     const { attachments } = props
+    const native = useOptionalHappyChatContext()?.metadata?.nativeCodex
     if (!attachments || attachments.length === 0) return null
 
-    const images = attachments.filter(a => isImageMimeType(a.mimeType) && a.previewUrl)
-    const files = attachments.filter(a => !isImageMimeType(a.mimeType) || !a.previewUrl)
+    const isImage = (a: MessageAttachment) => isImageMimeType(a.mimeType) && (a.previewUrl || (native && 'nativeUpload' in a))
+    const images = attachments.filter(isImage)
+    const files = attachments.filter(a => !isImage(a))
 
     return (
         <div className="mt-2 flex flex-col gap-2">
@@ -61,9 +70,10 @@ export function MessageAttachments(props: { attachments: AttachmentMetadata[] })
                     className="hapi-share-media-grid flex flex-wrap gap-2"
                     data-hapi-image-count={images.length}
                 >
-                    {images.map(attachment => (
-                        <ImageAttachment key={attachment.id} attachment={attachment} />
-                    ))}
+                    {images.map(attachment => attachment.previewUrl
+                        ? <ImageAttachment key={attachment.id} attachment={attachment} />
+                        : <MarkdownMediaPreview key={attachment.id} source={{ local: true, src: attachment.path, mimeType: attachment.mimeType }}
+                            label={attachment.filename} imageProps={{ className: 'max-h-48 object-contain' }} />)}
                 </div>
             )}
             {files.length > 0 && (

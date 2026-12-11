@@ -82,6 +82,7 @@ function makeSession(opts: { flavor: string; controlledByUser?: boolean; shared?
 
 function renderChat(session: Session): void {
     const api = {
+        getConversationCacheScope: () => ({ key: 'test', persistent: false }),
         forkConversation: vi.fn(),
         rewindConversation: vi.fn(),
         forkPreview: vi.fn(),

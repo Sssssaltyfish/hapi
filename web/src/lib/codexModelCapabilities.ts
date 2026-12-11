@@ -18,7 +18,7 @@ export function resolveCodexModel(
     model: ModelSelection
 ): CodexModelSummary | null {
     const normalizedModelId = (typeof model === 'string' ? model : model?.modelId)?.trim()
-    if (!normalizedModelId || normalizedModelId === 'auto') {
+    if (!normalizedModelId || normalizedModelId === 'auto' || normalizedModelId === 'default') {
         return models.find((model) => model.isDefault) ?? models[0] ?? null
     }
 

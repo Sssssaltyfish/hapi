@@ -2,7 +2,7 @@ import { useAui, useAuiState } from '@assistant-ui/react'
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { ApiClient } from '@/api/client'
 import { getMessageWindowState, subscribeMessageWindow } from '@/lib/message-window-store'
-import { isQueuedForInvocation } from '@/lib/messages'
+import { showInInvocationQueue } from '@/lib/messages'
 import { EMPTY_STATE } from '@/hooks/queries/useMessages'
 import { normalizeDecryptedMessage } from '@/chat/normalize'
 import type { DecryptedMessage } from '@/types/api'
@@ -13,6 +13,7 @@ import { useTranslation } from '@/lib/use-translation'
 import { useToast } from '@/lib/toast-context'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import { formatScheduledTime } from '@/lib/scheduledTime'
+import { QueuedMessagesFrame } from './QueuedMessagesFrame'
 import {
     beginQueuedOperation,
     clearQueuedEditRecovery,
@@ -95,14 +96,12 @@ function useQueuedMessages(sessionId: string): DecryptedMessage[] {
         () => EMPTY_STATE
     )
 
-    // `invokedAt` is the source of truth for invocation; see isQueuedForInvocation
-    // (lib/messages) for the shared predicate used by the thread filter and the
-    // window store trim helpers.
+    // Use the same placement rule as the timeline so a send never appears twice.
     // useSyncExternalStore guarantees a stable reference when the snapshot is
     // unchanged, so [state] as the dependency avoids unnecessary re-sorts.
     return useMemo(() => {
         return sortQueuedMessages(
-            state.messages.filter((msg) => isQueuedForInvocation(msg) && !msg.queueDismissed)
+            state.messages.filter((msg) => showInInvocationQueue(msg) && !msg.queueDismissed)
         )
     }, [state])
 }
@@ -335,20 +334,7 @@ export function QueuedMessagesBar({
     }
 
     return (
-        <div
-            role="status"
-            aria-label={`${queued.length} queued message${queued.length === 1 ? '' : 's'} pending invocation`}
-            className="mx-auto w-full max-w-content"
-        >
-            <div className="px-3 pb-0 pt-2 text-sm text-[var(--app-fg-muted)]">
-                <div className="flex items-center gap-1.5 mb-1.5 text-xs font-medium text-[var(--app-hint)]">
-                    <ClockIcon />
-                    <span>Queued</span>
-                </div>
-                <ul
-                    className="flex flex-col gap-1.5 max-h-32 sm:max-h-48 overflow-y-auto"
-                    aria-label="Queued messages"
-                >
+        <QueuedMessagesFrame count={queued.length}>
                     {queued.map((msg) => {
                         const preview = getQueuedMessagePreview(msg)
                         const { text, attachmentNames } = preview
@@ -378,7 +364,7 @@ export function QueuedMessagesBar({
                             })
                         }
 
-                        // Steer delivers this message into the active Pi turn. Gated
+                        // Steer delivers this message into the active agent turn. Gated
                         // on the same server-echo + no-pending-op conditions as
                         // Edit/Cancel, and never offered for future-scheduled rows
                         // (the hub rejects those).
@@ -640,8 +626,6 @@ export function QueuedMessagesBar({
                             </li>
                         )
                     })}
-                </ul>
-            </div>
-        </div>
+        </QueuedMessagesFrame>
     )
 }
