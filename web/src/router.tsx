@@ -1081,13 +1081,13 @@ function HapiSessionPage() {
 
 function SessionDetailRoute() {
     const { api } = useAppContext()
-    const pathname = useLocation({ select: location => location.pathname })
+    const matchRoute = useMatchRoute()
     const { sessionId } = useParams({ from: '/sessions/$sessionId' })
     const navigate = useNavigate()
     const { session, notFound: sessionNotFound } = useSession(api, sessionId)
     useSessionBrowserTitle(session)
-    const basePath = `/sessions/${sessionId}`
-    const isChat = pathname === basePath || pathname === `${basePath}/`
+    // Native session IDs contain colons. The URL can encode them while useParams returns a decoded ID.
+    const isChat = Boolean(matchRoute({ to: '/sessions/$sessionId' }))
     const filesPanelAvailable = useSessionFilesPanelAvailable()
     const filesPanel = useSidebarResize(SESSION_FILES_PANEL_RESIZE)
     const closeFilesPanel = useCallback(() => {
@@ -1174,11 +1174,9 @@ function SessionDetailRoute() {
         )
     }
 
-    const isFilesPanelRoute = pathname === `${basePath}/files`
-        || pathname === `${basePath}/files/`
-        || pathname === `${basePath}/file`
-        || pathname === `${basePath}/file/`
-    const filesPanelOpen = filesPanelAvailable && isFilesPanelRoute
+    const filesPanelOpen = filesPanelAvailable && Boolean(
+        matchRoute({ to: '/sessions/$sessionId/files' }) || matchRoute({ to: '/sessions/$sessionId/file' })
+    )
 
     // Narrow viewports (and the terminal route) keep the full-pane behavior.
     if (!isChat && !filesPanelOpen) {
