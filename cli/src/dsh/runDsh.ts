@@ -5,13 +5,15 @@ import { registerLocalHandoffHandler } from '@/agent/localHandoff'
 import { createRunnerLifecycle, setControlledByUser } from '@/agent/runnerLifecycle'
 import { bootstrapExistingSession, bootstrapSession } from '@/agent/sessionFactory'
 import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc'
+import { formatQueuedSkillMessage } from '@/utils/queuedSkillReference'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { logger } from '@/ui/logger'
 import type { AgentState, SessionPermissionMode } from '@/api/types'
 import { DshRemoteLauncher } from './dshRemoteLauncher'
 import { DshSession } from './session'
 import { dshModeForPreference, type DshMode } from './types'
-import { dshImageAttachmentsFor, formatDshUserMessage } from './utils/dshPromptContent'
+import { dshImageAttachmentsFor, isInlineImageAttachment } from './utils/dshPromptContent'
+import { isCustomSlashMessage } from '@/modules/common/remoteBuiltinCommands'
 
 export async function runDsh(opts: {
     startedBy?: 'runner' | 'terminal'
@@ -42,7 +44,18 @@ export async function runDsh(opts: {
             flavor: 'dsh',
             startedBy,
             workingDirectory,
-            requireMetadataFlush: (prior) => prior?.dshConfirmedNativeId !== undefined
+            requireMetadataFlush: (prior) => prior?.dshConfirmedNativeId !== undefined,
+            validateSessionInfo: (session) => {
+                if (session.metadata?.flavor !== 'dsh') {
+                    throw new Error('This HAPI session does not use DeepSeek Harness')
+                }
+                if (session.active) {
+                    throw new Error('DeepSeek Harness is active. Stop it before resuming.')
+                }
+                if (session.metadata.dshSessionId && opts.resumeSessionId && session.metadata.dshSessionId !== opts.resumeSessionId) {
+                    throw new Error('The requested DeepSeek session does not match this HAPI session')
+                }
+            }
         })
         : await bootstrapSession({
             flavor: 'dsh',
@@ -56,6 +69,9 @@ export async function runDsh(opts: {
     if (opts.existingSessionId && session.getMetadata()?.dshConfirmedNativeId !== undefined) {
         throw new Error('Existing DSH session retained native-id confirmation after bootstrap')
     }
+    const storedNativeId = opts.existingSessionId ? sessionInfo.metadata?.dshSessionId : undefined
+    const resumeSessionId = opts.resumeSessionId ?? storedNativeId
+    const model = opts.model ?? (opts.existingSessionId ? sessionInfo.model ?? undefined : undefined)
     setControlledByUser(session, startingMode)
 
     // Read only the frozen pre-reopen snapshot. Live metadata may already have
@@ -91,7 +107,7 @@ export async function runDsh(opts: {
     // Three-state preference: undefined = nothing requested yet (ordinary
     // turns carry no model field), null = the picker's explicit "Default"
     // reset, string = a concrete model. Only the config RPC ever sets null.
-    let currentModel: string | null | undefined = opts.model
+    let currentModel: string | null | undefined = model
     // Reasoning-effort preference (undefined until the picker is used; null =
     // the "Default" reset, mapped to DSH's '' = Provider default).
     let currentReasoningEffort: string | null | undefined = undefined
@@ -105,16 +121,26 @@ export async function runDsh(opts: {
         // corrected value after a rollback below).
         active.setModelReasoningEffort(currentReasoningEffort)
         active.pushKeepAlive()
+        launcherRef.current?.refreshConfigOptions()
     }
 
     session.onUserMessage((message, localId) => {
-        queue.push(
-            // Non-image attachments keep the @path text form; inline-capable
-            // images ride the mode and become ACP image content blocks at
-            // prompt time (utils/dshPromptContent).
-            formatDshUserMessage(message.content.text, message.content.attachments),
+        const customSlash = isCustomSlashMessage(message)
+        const compact = !customSlash && /^\/compact(?:\s|$)/.test(message.content.text.trim())
+        if (compact && message.content.attachments?.length) {
+            if (localId) session.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true })
+            session.sendSessionEvent({ type: 'message', message: 'DSH /compact does not accept attachments through this adapter. Send the command without attachments.' })
+            return
+        }
+        const formatted = formatQueuedSkillMessage(message.content.text, message.content.attachments?.filter(attachment => !isInlineImageAttachment(attachment)))
+        const push = formatted.skillReference || /^\/[a-z][a-z0-9-]*(?:\s|$)/.test(message.content.text.trim())
+            ? queue.pushIsolated.bind(queue) : queue.push.bind(queue)
+        push(
+            compact ? message.content.text.trim() : formatted.message,
             {
-                ...dshModeForPreference(currentModel),
+                ...dshModeForPreference(currentModel, launcherRef.current?.getConfigPreferences()),
+                ...(customSlash ? { customSlash: true } : {}),
+                ...(formatted.skillReference ? { skillReference: formatted.skillReference } : {}),
                 ...(currentReasoningEffort !== undefined ? { modelReasoningEffort: currentReasoningEffort } : {}),
                 ...dshImageAttachmentsFor(message.content.attachments)
             },
@@ -131,7 +157,10 @@ export async function runDsh(opts: {
         effortMode: 'ignore',
         onApply: (config) => {
             if (config.model !== undefined) currentModel = config.model
-            if (config.modelReasoningEffort !== undefined) currentReasoningEffort = config.modelReasoningEffort
+            if (config.modelReasoningEffort !== undefined) {
+                currentReasoningEffort = config.modelReasoningEffort
+                launcherRef.current?.clearReasoningSelection()
+            }
         },
         onAfterApply: syncSessionMode
     })
@@ -140,7 +169,7 @@ export async function runDsh(opts: {
         session,
         logTag: 'dsh',
         stopKeepAlive: () => sessionRef.current?.stopKeepAlive(),
-        onBeforeClose: () => launcherRef.current?.kill()
+        onBeforeClose: () => launcherRef.current?.shutdown()
     })
     lifecycle.registerProcessHandlers()
     registerKillSessionHandler(session.rpcHandlerManager, lifecycle, session)
@@ -151,9 +180,9 @@ export async function runDsh(opts: {
         client: session,
         path: workingDirectory,
         logPath: logger.getLogPath(),
-        model: opts.model,
+        model,
         permissionMode: opts.permissionMode as SessionPermissionMode | undefined,
-        sessionId: opts.resumeSessionId ?? sessionInfo.metadata?.dshSessionId,
+        sessionId: resumeSessionId,
         messageQueue: queue,
         onModeChange: () => {},
         startedBy,
@@ -161,13 +190,11 @@ export async function runDsh(opts: {
         canConfirmNativeId
     })
     const launcher = new DshRemoteLauncher(dshSession, {
-        model: opts.model,
-        // Spawn-time sandbox preset only: read-only pins
-        // DSH_PERMISSION_MODE=read-only and yolo danger-full-access on the
-        // child env; default/safe-yolo leave it unset (server default
-        // workspace-write). Mid-session switches stay HAPI-side auto-approval
-        // — dsh exposes no runtime mode RPC.
+        model,
         permissionMode: opts.permissionMode,
+        requireExistingSession: Boolean(opts.existingSessionId),
+        preferredOptions: opts.existingSessionId ? sessionInfo.metadata?.sessionConfigOptions : undefined,
+        getPreferredModel: () => currentModel,
         onModelRollback: (model) => {
             currentModel = model ?? undefined
             syncSessionMode()

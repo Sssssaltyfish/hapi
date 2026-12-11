@@ -27,6 +27,11 @@ describe('parseDshCommandOptions', () => {
             .toThrow('Invalid --permission-mode value: bypassPermissions')
     })
 
+    it('accepts an exact native resume ID together with the existing HAPI row', () => {
+        expect(parseDshCommandOptions(['--resume', 'native-id', '--existing-session-id', 'hapi-session']))
+            .toEqual({ resumeSessionId: 'native-id', existingSessionId: 'hapi-session', startingMode: 'remote' })
+    })
+
     it('accepts a model override applied through the ACP config option', () => {
         expect(parseDshCommandOptions(['--model', '["deepseek-official","deepseek-v4-pro"]']))
             .toEqual({
