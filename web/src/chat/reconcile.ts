@@ -193,6 +193,7 @@ function areGeneratedImageBlocksEqual(left: GeneratedImageBlock, right: Generate
     return left.localId === right.localId
         && left.createdAt === right.createdAt
         && left.imageId === right.imageId
+        && left.nativeFilePath === right.nativeFilePath
         && left.fileName === right.fileName
         && left.mimeType === right.mimeType
         && areInlineMediaSourcesEqual(left.source, right.source)
@@ -225,6 +226,8 @@ function areToolCallsEqual(left: ToolCallBlock, right: ToolCallBlock, childrenSa
         && left.tool.input === right.tool.input
         && left.tool.result === right.tool.result
         && left.tool.description === right.tool.description
+        && left.tool.nativeTitle === right.tool.nativeTitle
+        && left.tool.nativeKind === right.tool.nativeKind
         && left.tool.createdAt === right.tool.createdAt
         && left.tool.startedAt === right.tool.startedAt
         && left.tool.startUnavailable === right.tool.startUnavailable

@@ -1,4 +1,5 @@
 import type { AgentEvent } from '@/chat/types'
+import { isAgentActivityEvent } from '@/chat/types'
 
 function normalizeTimestamp(value: number): Date {
     const ms = value < 1_000_000_000_000 ? value * 1000 : value
@@ -26,21 +27,33 @@ export function formatResetTime(value: number): string {
     return date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 }
 
+const messageTimeFormatter = new Intl.DateTimeFormat(undefined, {
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+})
+const messageDateTimeFormatter = new Intl.DateTimeFormat(undefined, {
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+})
+const messageYearDateTimeFormatter = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+})
+
 export function formatMessageTimestamp(date: Date, now: Date = new Date()): string {
+    if (Number.isNaN(date.getTime())) return date.toString()
+
     const sameDay = date.getFullYear() === now.getFullYear()
         && date.getMonth() === now.getMonth()
         && date.getDate() === now.getDate()
 
     if (sameDay) {
-        return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+        return messageTimeFormatter.format(date)
     }
 
     const sameYear = date.getFullYear() === now.getFullYear()
     if (sameYear) {
-        return date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+        return messageDateTimeFormatter.format(date)
     }
 
-    return date.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    return messageYearDateTimeFormatter.format(date)
 }
 
 export function formatOutlineTimestamp(
@@ -81,15 +94,17 @@ export function formatOutlineTimestamp(
     return `${dateLabel} ${time}`
 }
 
+const messageTimestampTitleFormatter = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit'
+})
+
 export function formatMessageTimestampTitle(date: Date): string {
-    return date.toLocaleString(undefined, {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-        second: '2-digit'
-    })
+    return Number.isNaN(date.getTime()) ? date.toString() : messageTimestampTitleFormatter.format(date)
 }
 
 // Known types: five_hour → "5-hour", seven_day → "7-day".
@@ -258,6 +273,14 @@ export function getEventPresentation(event: AgentEvent): EventPresentation {
     }
     if (event.type === 'error') {
         return { icon: '⚠️', text: typeof event.message === 'string' ? event.message : 'Error' }
+    }
+    if (isAgentActivityEvent(event)) {
+        const action = event.activityKind === 'started' ? 'Started'
+            : event.activityKind === 'completed' ? 'Completed'
+              : event.activityKind === 'failed' || event.activityKind === 'errored' ? 'Failed'
+                : event.activityKind === 'interacted' ? 'Interacted with'
+                  : `Activity (${event.activityKind}) for`
+        return { icon: '↳', text: `${action} ${event.summary}` }
     }
     if (event.type === 'message') {
         return { icon: null, text: typeof event.message === 'string' ? event.message : 'Message' }

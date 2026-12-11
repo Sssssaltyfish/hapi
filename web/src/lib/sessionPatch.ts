@@ -132,6 +132,7 @@ export function applySessionDetailPatch(session: Session, patch: SessionPatch): 
     if (patch.lastUserMessageAt !== undefined) {
         assign('lastUserMessageAt', Math.max(nextSession.lastUserMessageAt ?? 0, patch.lastUserMessageAt))
     }
+    if (patch.lastActivityAt !== undefined) assign('lastActivityAt', Math.max(nextSession.lastActivityAt ?? 0, patch.lastActivityAt))
     if (patch.model !== undefined) assign('model', patch.model)
     if (patch.modelReasoningEffort !== undefined) assign('modelReasoningEffort', patch.modelReasoningEffort)
     if (patch.effort !== undefined) assign('effort', patch.effort)
@@ -317,6 +318,7 @@ export function reconcileDelayedListSession(
             ? { pendingRequestRefs: prior.pendingRequestRefs }
             : {}),
         lastUserMessageAt: Math.max(prior?.lastUserMessageAt ?? 0, incoming.lastUserMessageAt ?? 0) || undefined,
+        lastActivityAt: Math.max(prior?.lastActivityAt ?? 0, incoming.lastActivityAt ?? 0) || undefined,
         contentRevision: Math.max(prior?.contentRevision ?? 0, incoming.contentRevision ?? 0),
         readState: mergeReadState(prior?.readState, incoming.readState)
     }

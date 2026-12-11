@@ -49,6 +49,7 @@ type PendingUploadAttachment = PendingAttachment & {
     previewUrl?: string
     uploadSessionId?: string
     retryable?: boolean
+    errorMessage?: string
 }
 
 export function createAttachmentAdapter(
@@ -59,6 +60,7 @@ export function createAttachmentAdapter(
     // the pick is cancelled — so the caller can navigate off a deleted source.
     // Cancellation is re-checked at transfer save time via isCancelled().
     onSessionResolved?: (sessionId: string, pending: AttachmentDraftHandoff) => Promise<void>,
+    transport: 'runner' | 'codex-native' = 'runner',
 ): AttachmentAdapter {
     const cancelledAttachmentIds = new Set<string>()
     const activeUploads = new Map<string, ActiveUploadEntry>()
@@ -111,7 +113,7 @@ export function createAttachmentAdapter(
 
             const id = restored?.id ?? randomId()
             const contentType = file.type || 'application/octet-stream'
-            const makeIncomplete = (retryable: boolean): PendingUploadAttachment => ({
+            const makeIncomplete = (retryable: boolean, errorMessage?: string): PendingUploadAttachment => ({
                 id,
                 type: 'file',
                 name: file.name,
@@ -119,6 +121,7 @@ export function createAttachmentAdapter(
                 file,
                 status: { type: 'incomplete', reason: 'error' },
                 retryable,
+                errorMessage,
             } as PendingUploadAttachment)
 
             let previewUrl: string | undefined
@@ -148,7 +151,7 @@ export function createAttachmentAdapter(
                     return
                 }
 
-                if (file.size > MAX_UPLOAD_BYTES) {
+                if (transport === 'runner' && file.size > MAX_UPLOAD_BYTES) {
                     yield makeIncomplete(false)
                     return
                 }
@@ -170,7 +173,8 @@ export function createAttachmentAdapter(
                     return
                 }
 
-                let useLegacySingleUpload = file.size <= CHUNKED_UPLOAD_THRESHOLD_BYTES
+                // The daemon accepts a single fs/writeFile payload. Chunk assembly belongs to the runner.
+                let useLegacySingleUpload = transport === 'codex-native' || file.size <= CHUNKED_UPLOAD_THRESHOLD_BYTES
 
                 if (!useLegacySingleUpload) {
                     const chunkController = new AbortController()
@@ -208,7 +212,7 @@ export function createAttachmentAdapter(
                         if (isUnsupportedChunkedUploadError(undefined, initResult.code)) {
                             chunkedUnsupported = true
                         } else {
-                            yield makeIncomplete(!isNonRetryableUploadError(undefined, initResult.code))
+                            yield makeIncomplete(!isNonRetryableUploadError(undefined, initResult.code), initResult.error)
                             return
                         }
                     }
@@ -252,7 +256,7 @@ export function createAttachmentAdapter(
                             }
                             if (!chunkRes.success) {
                                 abortActiveChunkedUpload(activeEntry)
-                                yield makeIncomplete(!isNonRetryableUploadError(undefined, chunkRes.code))
+                                yield makeIncomplete(!isNonRetryableUploadError(undefined, chunkRes.code), chunkRes.error)
                                 return
                             }
                             const progress = Math.min(99, Math.max(1, Math.round((end / file.size) * 95)))
@@ -287,7 +291,7 @@ export function createAttachmentAdapter(
                         if (!finalResult.success || !finalResult.path) {
                             activeEntry.finalizing = false
                             abortActiveChunkedUpload(activeEntry)
-                            yield makeIncomplete(!isNonRetryableUploadError(undefined, finalResult.code))
+                            yield makeIncomplete(!isNonRetryableUploadError(undefined, finalResult.code), finalResult.error)
                             return
                         }
 
@@ -336,7 +340,7 @@ export function createAttachmentAdapter(
                     }
 
                     if (!result.success || !result.path) {
-                        yield makeIncomplete(!isNonRetryableUploadError(undefined, result.code))
+                        yield makeIncomplete(!isNonRetryableUploadError(undefined, result.code), result.error)
                         return
                     }
 
@@ -360,7 +364,7 @@ export function createAttachmentAdapter(
                 if (cancelledAttachmentIds.has(id)) {
                     return
                 }
-                yield makeIncomplete(!isNonRetryableUploadError(error))
+                yield makeIncomplete(!isNonRetryableUploadError(error), uploadErrorMessage(error))
             } finally {
                 activeUploads.delete(id)
             }
@@ -407,6 +411,17 @@ export function createAttachmentAdapter(
             }
         }
     }
+}
+
+function uploadErrorMessage(error: unknown): string {
+    if (error instanceof ApiError && error.body) {
+        try {
+            const payload: unknown = JSON.parse(error.body)
+            if (payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string') return payload.error
+        } catch { /* Preserve a non-JSON server error verbatim. */ }
+        return error.body
+    }
+    return error instanceof Error ? error.message : String(error)
 }
 
 async function fileToBase64(file: File): Promise<string> {

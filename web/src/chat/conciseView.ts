@@ -1,35 +1,14 @@
 import type { AgentEvent, ChatBlock, ToolCallBlock } from '@/chat/types'
-import { isInteractiveToolBlock } from '@/chat/toolGroups'
+import { isInteractiveToolBlock, isPlanProposalTool, isUserShellTool } from '@/chat/toolGroups'
 import { getAssistantResponseGroups, hasUnambiguousResponseOwner } from '@/chat/responseGroups'
-import { getInputStringAny } from '@/lib/toolInputUtils'
-
-// Plan proposals are decisions the user acts on, not intermediate work.
-const PLAN_PROPOSAL_TOOL_NAMES = new Set([
-    'exitplanmode',
-    'cursorcreateplan'
-])
-
-function normalizeToolName(value: string): string {
-    return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '')
-}
 
 function isUserRoundBoundary(block: ChatBlock): boolean {
     return block.kind === 'user-text'
         || (block.kind === 'cli-output' && block.source === 'user')
 }
 
-function hasPendingPermission(block: ToolCallBlock): boolean {
-    if (block.tool.permission?.status === 'pending') return true
-    return block.children.some((child) => child.kind === 'tool-call' && hasPendingPermission(child))
-}
-
 function isConciseVisibleTool(block: ToolCallBlock): boolean {
-    if (isInteractiveToolBlock(block)) return true
-    if (PLAN_PROPOSAL_TOOL_NAMES.has(normalizeToolName(block.tool.name))) return true
-    // User-initiated Codex shell commands are user input, not agent activity.
-    if (getInputStringAny(block.tool.input, ['command_source', 'commandSource'])?.toLowerCase() === 'usershell') return true
-    // A subagent waiting on approval must stay reachable from the main thread.
-    return hasPendingPermission(block)
+    return isInteractiveToolBlock(block) || isPlanProposalTool(block.tool.name) || isUserShellTool(block)
 }
 
 function isConciseVisibleEvent(event: AgentEvent): boolean {
@@ -106,11 +85,10 @@ function filterRound(round: readonly ChatBlock[], output: ChatBlock[]): void {
  * status events). Blocks that need the user's attention — pending
  * permissions, questions, plan proposals, errors — always stay visible.
  *
- * A round is everything between two user inputs; while a round is still
- * running, its latest trailing text reads as live progress and is replaced
- * once the agent moves on to the next tool call.
+ * Completed rounds keep their trailing reply. At the live tail, the current
+ * round keeps its work so the reader can inspect it until the agent finishes.
  */
-export function filterConciseChatBlocks(blocks: readonly ChatBlock[]): ChatBlock[] {
+export function filterConciseChatBlocks(blocks: readonly ChatBlock[], showWorkingRound = false): ChatBlock[] {
     const output: ChatBlock[] = []
     let round: ChatBlock[] = []
 
@@ -123,7 +101,8 @@ export function filterConciseChatBlocks(blocks: readonly ChatBlock[]): ChatBlock
         }
         round.push(block)
     }
-    filterRound(round, output)
+    if (showWorkingRound) output.push(...round)
+    else filterRound(round, output)
 
     return output
 }

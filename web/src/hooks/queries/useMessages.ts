@@ -1,11 +1,14 @@
 import { useCallback, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
+import type { ContextUsage } from '@/lib/contextUsage'
 import {
     activateMessageWindow,
     cancelOlderMessageLoad,
     fetchNewerMessages,
     fetchOlderMessages,
+    fetchNewerHistoryPage,
+    prefetchMessageHistory,
     getMessageWindowState,
     loadMessageContext,
     setMessageWindowTargetLock,
@@ -45,6 +48,7 @@ export function useMessages(
 ): {
     messages: DecryptedMessage[]
     readThroughRevision?: number
+    contextUsage?: ContextUsage | null
     warning: string | null
     isSyncingTail: boolean
     /** Cached re-entry: the authoritative latest-page fetch is still in flight. */
@@ -68,6 +72,8 @@ export function useMessages(
     loadMore: (onBeforeApply?: (historyVersion: number) => boolean) => Promise<OlderLoadOutcome>
     loadNewer: (resolvePreserveMessageId?: () => string | null) => Promise<NewerLoadOutcome>
     loadMessageContext: (messageId: string) => Promise<boolean>
+    loadNewerHistory: (onBeforeApply?: (historyVersion: number) => boolean) => Promise<OlderLoadOutcome>
+    prefetchHistory: (direction: 'older' | 'newer', pages?: number) => Promise<void>
     cancelLoadMore: () => void
     refetch: () => Promise<void>
     setViewMode: (mode: MessageViewMode) => void
@@ -107,6 +113,14 @@ export function useMessages(
                 setMessageWindowTargetLock(sessionId, false)
             }
         }
+        const window = getMessageWindowState(sessionId)
+        // A saved scroll position may still be in a window that reached the
+        // previous tail. Read forward from its cursor to pick up work done
+        // while away. Only a detached page needs to stay on historical paging.
+        if (window.viewMode === 'history' && window.requiresLatestReset) {
+            setInitialSyncReadyKey(sessionId)
+            return
+        }
         let active = true
         void syncTailMessages(api, sessionId).then(() => {
             if (active) {
@@ -138,6 +152,13 @@ export function useMessages(
             cancelOlderMessageLoad(sessionId)
         }
     }, [sessionId])
+    const loadNewerHistory = useCallback(async (onBeforeApply?: (historyVersion: number) => boolean) => {
+        if (!api || !sessionId) return { kind: 'stopped', reason: 'unavailable' } as const
+        return fetchNewerHistoryPage(api, sessionId, { onBeforeApply })
+    }, [api, sessionId])
+    const prefetchHistory = useCallback(async (direction: 'older' | 'newer', pages = 1) => {
+        if (api && sessionId) await prefetchMessageHistory(api, sessionId, direction, pages)
+    }, [api, sessionId])
 
     const loadMessageContextForSession = useCallback(async (messageId: string) => {
         if (!api || !sessionId) return false
@@ -169,6 +190,7 @@ export function useMessages(
     return {
         messages: state.messages,
         readThroughRevision: state.readThroughRevision,
+        contextUsage: state.contextUsage,
         warning: state.warning,
         // The store's first isSyncingTail publication can occur after child
         // layout effects. Keep search-target anchoring blocked until the
@@ -196,6 +218,8 @@ export function useMessages(
         loadMore,
         loadNewer,
         loadMessageContext: loadMessageContextForSession,
+        loadNewerHistory,
+        prefetchHistory,
         cancelLoadMore,
         refetch,
         setViewMode,

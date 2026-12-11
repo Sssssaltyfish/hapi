@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef } from 'react'
 import type React from 'react'
-import type { AppendMessage, AttachmentAdapter, ThreadMessageLike } from '@assistant-ui/react'
-import { useExternalMessageConverter, useExternalStoreRuntime } from '@assistant-ui/react'
+import type { AppendMessage, AttachmentAdapter, ThreadMessage, ThreadMessageLike } from '@assistant-ui/react'
+import { getExternalStoreMessages, useExternalMessageConverter, useExternalStoreRuntime } from '@assistant-ui/react'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import { resolvePendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import {
@@ -11,11 +11,24 @@ import {
 import { isObject, safeStringify } from '@hapi/protocol'
 import { renderEventLabel } from '@/chat/presentation'
 import type { ChatBlock, CliOutputBlock, CodexReview, RoundSummary, UsageData } from '@/chat/types'
-import type { AgentEvent, ToolCallBlock } from '@/chat/types'
-import type { ToolGroupBlock, VisibleChatBlock } from '@/chat/toolGroups'
-import { visibleBlockRole } from '@/chat/toolGroups'
+import type { AgentEvent, AgentReasoningBlock, ToolCallBlock } from '@/chat/types'
+import type { ToolGroupBlock, ToolGroupingPreferences, VisibleChatBlock } from '@/chat/toolGroups'
+import { getToolGroupEntries, isActiveNativeCodexReasoning, isNativeCodexReasoning, visibleBlockRole } from '@/chat/toolGroups'
 import type { AttachmentMetadata, MessageStatus as HappyMessageStatus, Session } from '@/types/api'
+import type { MessageAttachment } from '@/chat/types'
 import { orderItemsById } from '@/lib/attachmentOrder'
+import { type ResponseAnnotation, type ResponseAnnotationTarget } from '@/lib/responseAnnotations'
+import { splitCodexInputContext } from '@/lib/codexInputContext'
+import { parseNativeQuestionReply } from '@/lib/nativeQuestionReply'
+import { getNativeResponseGroupingKey, isTransientNativeRequest } from '@/lib/native-response-groups'
+import {
+    StableChatTimeline,
+    convertTimelineProjection,
+    type TimelineHistoryLocator,
+    type TimelineRow,
+    type TimelineRowSnapshot,
+    type MaterializedTimelineRow,
+} from '@/lib/stable-chat-timeline'
 
 /**
  * Aggregated metadata for a multi-turn response group, surfaced on the
@@ -42,10 +55,12 @@ export type HappyChatMessageMetadata = {
     translatedFrom?: string
     /** The hub's translation provider failed, so the original text reached the agent. */
     translationFailed?: boolean
+    responseAnnotationTargets?: ResponseAnnotationTarget[]
+    responseAnnotations?: ResponseAnnotation[]
     toolCallId?: string
     event?: AgentEvent
     source?: CliOutputBlock['source']
-    attachments?: AttachmentMetadata[]
+    attachments?: MessageAttachment[]
     invokedAt?: number | null
     steered?: boolean
     durationMs?: number
@@ -66,6 +81,10 @@ export type HappyChatMessageMetadata = {
 export type HappyRuntimeExtras = Readonly<{
     messagesVersion: number
     historyVersion: number
+    timelineRows: readonly TimelineRow[]
+    resolveRowId: (alias: string) => string | null
+    getRowSnapshot: (alias: string) => TimelineRowSnapshot | null
+    pinTimelineRows: (ids: readonly string[]) => void
 }>
 
 function formatCodexReviewText(review: CodexReview): string {
@@ -96,8 +115,8 @@ export function getBlockPresentationTimestamp(block: VisibleChatBlock): number {
         return block.invokedAt ?? block.createdAt
     }
     if (block.kind === 'tool-group') {
-        return block.tools.reduce(
-            (latest, tool) => Math.max(latest, tool.tool.completedAt ?? tool.createdAt),
+        return getToolGroupEntries(block).reduce(
+            (latest, entry) => Math.max(latest, entry.kind === 'tool-call' ? entry.tool.completedAt ?? entry.createdAt : entry.createdAt),
             block.createdAt
         )
     }
@@ -150,21 +169,11 @@ type TurnSource = {
     createdAt: number
 }
 
-// Return one turn source per claude-SDK message that the visible block
-// represents. `tool-group` is a derived view: `buildVisibleChatBlocks` merges
-// adjacent eligible tool-calls without checking that they share a turn, so
-// each underlying tool-call contributes its own source. Other assistant-role
-// kinds map to a single source.
+// Grouping is a derived view. Each underlying tool or reasoning source keeps
+// contributing its original turn metadata.
 function turnSourcesFromBlock(block: VisibleChatBlock): TurnSource[] {
     if (block.kind === 'tool-group') {
-        return block.tools.map((tool) => ({
-            localId: tool.localId,
-            invokedAt: tool.invokedAt ?? null,
-            durationMs: tool.durationMs,
-            model: tool.model ?? null,
-            usage: tool.usage,
-            createdAt: tool.createdAt
-        }))
+        return getToolGroupEntries(block).flatMap(turnSourcesFromBlock)
     }
     if (
         block.kind === 'agent-text'
@@ -172,8 +181,13 @@ function turnSourcesFromBlock(block: VisibleChatBlock): TurnSource[] {
         || block.kind === 'cli-output'
         || block.kind === 'tool-call'
     ) {
+        const meta = block.meta && typeof block.meta === 'object' ? block.meta as Record<string, unknown> : null
+        // Native local IDs identify items, including each individual reasoning summary.
+        const nativeTurnId = meta?.nativeCodexRecord === true && typeof meta.codexTurnId === 'string'
+            ? meta.codexTurnId
+            : null
         return [{
-            localId: block.localId,
+            localId: nativeTurnId || block.localId,
             invokedAt: block.invokedAt ?? null,
             durationMs: block.durationMs,
             model: block.model ?? null,
@@ -407,6 +421,7 @@ export function assignThreadMessageIds(
 }
 
 function getSourceMessageIdsForBlock(block: VisibleChatBlock): string[] {
+    if (block.kind === 'tool-group') return getToolGroupEntries(block).flatMap(getSourceMessageIdsForBlock)
     if (
         block.kind === 'agent-text'
         || block.kind === 'agent-reasoning'
@@ -520,6 +535,144 @@ export function buildSourceMessageIdsByBlock(
     return sourceIdsByBlock
 }
 
+/** Associate reply references with their user prompt, never an earlier ordinary turn. */
+export function getResponseAnnotations(blocks: readonly VisibleChatBlock[]): Map<VisibleChatBlock, ResponseAnnotation[]> {
+    const result = new Map<VisibleChatBlock, ResponseAnnotation[]>()
+    let annotations: ResponseAnnotation[] = []
+    let inResponse = false
+    for (const block of blocks) {
+        if (block.kind === 'user-text' && !parseNativeQuestionReply(block.text)) {
+            annotations = splitCodexInputContext(block.text).annotations
+        }
+        if (visibleBlockRole(block) !== 'assistant') {
+            inResponse = false
+        } else if (!inResponse) {
+            if (annotations.length) result.set(block, annotations)
+            inResponse = true
+        }
+    }
+    return result
+}
+
+/** Custom metadata on the first block survives assistant-ui's assistant join. */
+export function getResponseAnnotationTargets(blocks: readonly VisibleChatBlock[]): Map<VisibleChatBlock, ResponseAnnotationTarget[]> {
+    const targets = new Map<VisibleChatBlock, ResponseAnnotationTarget[]>()
+    let first: VisibleChatBlock | undefined
+    let group: ResponseAnnotationTarget[] = []
+    for (const block of blocks) {
+        if (visibleBlockRole(block) !== 'assistant') {
+            first = undefined
+            group = []
+            continue
+        }
+        if (!first) { first = block; targets.set(first, group) }
+        if (block.kind !== 'agent-text' || !block.meta || typeof block.meta !== 'object') continue
+        const id = (block.meta as Record<string, unknown>).nativeCodexResponseItemId
+        if (typeof id === 'string' && id.length > 0) group.push({ messageId: id, text: block.text })
+    }
+    return targets
+}
+
+export function getMessagePartScrollAnchors(part: ThreadMessage['content'][number]): string[] {
+    const explicit = (part as typeof part & { happySourceIds?: string[] }).happySourceIds
+    if (explicit?.length) return explicit
+    // Part sources retain individual converted outputs even when the SDK
+    // joins their outer message or merges reasoning with the same parent.
+    return getExternalStoreMessages<ThreadMessageLike>(part).flatMap(source => {
+        return typeof source.id === 'string' ? [source.id] : []
+    })
+}
+
+export function getTimelineBlockSourceIds(block: VisibleChatBlock): string[] {
+    const aliases = [`${block.kind}:${block.id}`, block.id, ...getSourceMessageIdsForBlock(block)]
+    if (block.kind === 'tool-group') {
+        for (const entry of getToolGroupEntries(block)) aliases.push(`${entry.kind}:${entry.id}`, entry.id)
+    }
+    if (block.kind === 'user-text' && block.localId) aliases.push(`user:local:${block.localId}`)
+    return aliases
+}
+
+/** Build only the bounded materialized neighborhood, never the logical index. */
+export function buildMaterializedTimelineRows(blocks: readonly VisibleChatBlock[], toolGroupsCollapsed?: boolean): MaterializedTimelineRow[] {
+    const aggregates = aggregateResponseGroups(blocks)
+    const timestamps = getResponseGroupTimestamps(blocks)
+    const targets = getResponseAnnotationTargets(blocks)
+    const annotations = getResponseAnnotations(blocks)
+    const groups: VisibleChatBlock[][] = []
+    for (const block of blocks) {
+        const previous = groups.at(-1)
+        const groupingKey = getNativeResponseGroupingKey(block)
+        const previousKey = previous ? getNativeResponseGroupingKey(previous[0]) : undefined
+        if (previous && groupingKey && groupingKey === previousKey) previous.push(block)
+        else if (!groupingKey && !previousKey && visibleBlockRole(block) === 'assistant' && previous && visibleBlockRole(previous[0]) === 'assistant') previous.push(block)
+        else groups.push([block])
+    }
+    return groups.map(group => {
+        const first = group[0]
+        const groupingKey = getNativeResponseGroupingKey(first)
+        const role = visibleBlockRole(first)
+        const timestamp = timestamps.get(first) ?? getBlockPresentationTimestamp(first)
+        const aggregate = aggregates.get(first.id)
+        const annotationTargets = targets.get(first)
+        const responseAnnotations = annotations.get(first)
+        const derived = {
+            ...(aggregate ?? {}),
+            ...(annotationTargets?.length ? { responseAnnotationTargets: annotationTargets } : {}),
+            ...(responseAnnotations?.length ? { responseAnnotations } : {}),
+        }
+        return {
+            role,
+            groupingKey,
+            blocks: group,
+            sourceIds: group.flatMap(getTimelineBlockSourceIds),
+            createdAt: Math.min(...group.map(block => block.createdAt)),
+            metadataKey: JSON.stringify([timestamp, derived, toolGroupsCollapsed]),
+            toolGroupsCollapsed,
+            transient: isTransientNativeRequest(first) || (first.kind === 'user-text' && first.status !== undefined &&
+                (first.status !== 'sent' || first.id === first.localId)),
+            project(id, materialized, previous) {
+                const materializedTimestamp = role === 'assistant'
+                    ? Math.max(...materialized.map(getBlockPresentationTimestamp))
+                    : timestamp
+                const completeAggregate = aggregateResponseGroups(materialized).get(materialized[0].id) ?? aggregate
+                const completeTargets = getResponseAnnotationTargets(materialized).get(materialized[0])
+                const completeDerived = {
+                    ...(completeAggregate ?? {}),
+                    ...(completeTargets?.length ? { responseAnnotationTargets: completeTargets } : {}),
+                    ...(responseAnnotations?.length ? { responseAnnotations } : {}),
+                }
+                const outputs = materialized.map(block => toThreadMessageLike(block, `${block.kind}:${block.id}`, materializedTimestamp))
+                const initial = outputs[0]
+                const content = outputs.flatMap((output, index) => {
+                    const parts = typeof output.content === 'string' ? [{ type: 'text' as const, text: output.content }] : output.content ?? []
+                    const sourceId = `${materialized[index].kind}:${materialized[index].id}`
+                    return parts.map(part => ({
+                        ...part,
+                        // Prevent the SDK from coalescing reasoning from distinct
+                        // sources and discarding its precise content anchor.
+                        ...(part.type === 'reasoning' ? { parentId: sourceId } : {}),
+                        happySourceIds: [sourceId],
+                    }))
+                })
+                return {
+                    ...initial,
+                    id,
+                    content,
+                    metadata: {
+                        ...initial.metadata,
+                        custom: {
+                            ...previous?.metadata?.custom,
+                            ...initial.metadata?.custom,
+                            ...completeDerived,
+                            sourceMessageIds: [...new Set(materialized.flatMap(getSourceMessageIdsForBlock))],
+                        },
+                    },
+                } as ThreadMessageLike
+            },
+        }
+    })
+}
+
 /**
  * Finds the latest conversation-history boundary that is safe to fork.
  * While the main agent is running, every block from the latest invoked user
@@ -573,14 +726,21 @@ export function findLatestCompletedBoundaryId(
     return candidate
 }
 
+function nativeReasoningSignature(block: AgentReasoningBlock): string {
+    return `${block.id}:${isActiveNativeCodexReasoning(block)}:${block.text.length}:${block.text.slice(-32)}`
+}
+
 function getAssistantBlockSignatures(blocks: readonly VisibleChatBlock[]): string[] {
     return blocks
         .filter((block) => visibleBlockRole(block) === 'assistant')
         .map((block) => {
             const text = 'text' in block ? block.text : ''
-            const toolCount = block.kind === 'tool-group' ? block.tools.length : 0
+            const memberCount = block.kind === 'tool-group' ? block.tools.length + (block.steps?.length ?? 0) : 0
+            const reasoning = block.kind === 'tool-group'
+                ? block.steps?.flatMap(({ block: step }) => step.kind === 'agent-reasoning' ? [nativeReasoningSignature(step)] : []).join('\n')
+                : block.kind === 'agent-reasoning' && isNativeCodexReasoning(block) ? nativeReasoningSignature(block) : undefined
             const textMarker = text.length <= 64 ? text : `${text.length}:${text.slice(-32)}`
-            return `${block.id}:${getBlockPresentationTimestamp(block)}:${textMarker}:${toolCount}`
+            return `${block.id}:${getBlockPresentationTimestamp(block)}:${textMarker}:${memberCount}:${reasoning ?? ''}`
         })
 }
 
@@ -614,11 +774,10 @@ function containsActiveAssistantOutput(
 
 /** HAPI-injected notices (job wakes) must not render as operator input. */
 function isSystemNoteMeta(meta: unknown): boolean {
-    if (!meta || typeof meta !== 'object') return false
-    return (meta as { sentFrom?: unknown }).sentFrom === 'hapi-system'
+    return !!meta && typeof meta === 'object' && (meta as { sentFrom?: unknown }).sentFrom === 'hapi-system'
 }
 
-function toThreadMessageLike(
+export function toThreadMessageLike(
     block: VisibleChatBlock,
     threadMessageId: string,
     timestamp: number
@@ -697,7 +856,9 @@ function toThreadMessageLike(
             role: 'assistant',
             id: threadMessageId,
             createdAt: new Date(timestamp),
-            content: [createReasoningMessagePart(block, block.text)],
+            content: isNativeCodexReasoning(block)
+                ? [{ type: 'tool-call', toolCallId: block.id, toolName: 'HapiNativeReasoning', argsText: '', artifact: block }]
+                : [createReasoningMessagePart(block, block.text)],
             metadata: {
                 custom: {
                     kind: 'assistant',
@@ -896,6 +1057,12 @@ export function useHappyRuntime(props: {
     blocks: readonly VisibleChatBlock[]
     messagesVersion: number
     historyVersion: number
+    historyLocators?: ReadonlyMap<string, TimelineHistoryLocator>
+    nativeHistoryDirection?: 'older' | 'newer'
+    cacheResetRevision?: string | number
+    hiddenBlockKeys?: ReadonlySet<string>
+    toolGroupsCollapsed?: boolean
+    grouping?: ToolGroupingPreferences
     viewMode?: 'tail' | 'history'
     isSyncingTail?: boolean
     isLoadingMore?: boolean
@@ -1016,74 +1183,25 @@ export function useHappyRuntime(props: {
         )
     const isRunningForMessages = isRunning && !waitingForAssistantOutput
 
-    // Compute response-group aggregates once per block list so we can
-    // inject the summed metadata onto each group's first visible block.
-    // The library's `joinExternalMessages` only preserves
-    // `metadata.custom` from the first block of a joined chunk, so this
-    // is the surface that survives the join.
-    const threadIdWrapperCacheRef = useRef(
-        new WeakMap<VisibleChatBlock, BlockWithThreadMessageId>()
-    )
-    const blocksWithThreadIds = useMemo(
-        () => assignThreadMessageIdsWithStableWrappers(
-            props.blocks,
-            threadIdWrapperCacheRef.current
-        ),
-        [props.blocks]
-    )
-    const sourceMessageIdsByBlock = useMemo(
-        () => buildSourceMessageIdsByBlock(props.blocks),
-        [props.blocks]
-    )
-
-    const aggregates = useMemo(
-        () => aggregateResponseGroups(props.blocks),
-        [props.blocks]
-    )
-    const responseGroupTimestamps = useMemo(
-        () => getResponseGroupTimestamps(props.blocks),
-        [props.blocks]
-    )
-
-    const convertBlock = useCallback(
-        ({ block, threadMessageId }: BlockWithThreadMessageId): ThreadMessageLike => {
-            const message = toThreadMessageLike(
-                block,
-                threadMessageId,
-                responseGroupTimestamps.get(block) ?? getBlockPresentationTimestamp(block)
-            )
-            const aggregate = aggregates.get(block.id)
-            const sourceMessageIds = sourceMessageIdsByBlock.get(block)
-            if (!aggregate && (!sourceMessageIds || sourceMessageIds.length === 0)) return message
-            const existing = message.metadata?.custom as HappyChatMessageMetadata | undefined
-            return {
-                ...message,
-                metadata: {
-                    ...message.metadata,
-                    custom: {
-                        ...(existing ?? { kind: 'assistant' }),
-                        ...(aggregate ? {
-                            usage: aggregate.usage,
-                            model: aggregate.model,
-                            invokedAt: aggregate.invokedAt,
-                            durationMs: aggregate.durationMs,
-                            turnCount: aggregate.turnCount,
-                            roundSummary: aggregate.roundSummary
-                        } : {}),
-                        ...(sourceMessageIds && sourceMessageIds.length > 0 ? { sourceMessageIds } : {})
-                    } satisfies HappyChatMessageMetadata
-                }
-            }
-        },
-        [aggregates, responseGroupTimestamps, sourceMessageIdsByBlock]
-    )
-
-    // Use cached message converter for performance optimization
-    // This prevents re-converting all messages on every render
-    const convertedMessages = useExternalMessageConverter<BlockWithThreadMessageId>({
-        callback: convertBlock,
-        messages: blocksWithThreadIds,
+    const timelineRef = useRef<{ sessionId: string; revision: string | number | undefined; timeline: StableChatTimeline } | null>(null)
+    if (!timelineRef.current || timelineRef.current.sessionId !== props.session.id || timelineRef.current.revision !== props.cacheResetRevision) {
+        timelineRef.current = { sessionId: props.session.id, revision: props.cacheResetRevision, timeline: new StableChatTimeline() }
+    }
+    const timeline = timelineRef.current.timeline
+    const projections = useMemo(() => timeline.update(
+        buildMaterializedTimelineRows(props.blocks, props.toolGroupsCollapsed),
+        props.historyLocators,
+        props.toolGroupsCollapsed,
+        props.nativeHistoryDirection,
+        props.grouping,
+        props.hiddenBlockKeys,
+    ), [timeline, props.blocks, props.historyLocators, props.toolGroupsCollapsed, props.nativeHistoryDirection, props.grouping, props.hiddenBlockKeys])
+    const timelineRows = timeline.getRows()
+    const convertedMessages = useExternalMessageConverter({
+        callback: convertTimelineProjection,
+        messages: projections,
         isRunning: isRunningForMessages,
+        joinStrategy: 'none',
     })
 
     const onNew = useCallback(async (message: AppendMessage) => {
@@ -1116,8 +1234,12 @@ export function useHappyRuntime(props: {
 
     const extras = useMemo<HappyRuntimeExtras>(() => ({
         messagesVersion: props.messagesVersion,
-        historyVersion: props.historyVersion
-    }), [props.messagesVersion, props.historyVersion])
+        historyVersion: props.historyVersion,
+        timelineRows,
+        resolveRowId: timeline.resolveRowId,
+        getRowSnapshot: timeline.getRowSnapshot,
+        pinTimelineRows: timeline.pinTimelineRows,
+    }), [props.messagesVersion, props.historyVersion, timelineRows, timeline])
 
     // Memoize the adapter to avoid recreating on every render
     // useExternalStoreRuntime may use adapter identity for subscriptions
