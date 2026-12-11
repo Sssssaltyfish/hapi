@@ -8,6 +8,7 @@ import type { SessionEffort, SessionModel } from '@/api/types';
 import type { EnhancedMode } from './loop';
 import type { PermissionMode } from './loop';
 import type { LocalLaunchExitReason } from '@/agent/localLaunchPolicy';
+import type { Query } from './sdk/query';
 
 type LocalLaunchFailure = {
     message: string;
@@ -47,6 +48,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
     private nativeSkillNames = new Set<string>();
     private permissionModeListener: ((mode: PermissionMode) => void) | null = null;
     sideQuestionHandler: ClaudeSideQuestionHandler | null = null;
+    readCommandReport: Query['readCommandReport'] | null = null;
 
     constructor(opts: {
         api: ApiClient;

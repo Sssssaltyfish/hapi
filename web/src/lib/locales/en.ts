@@ -166,6 +166,7 @@ export default {
   'suggestions.title': 'Mentions and suggestions',
   'suggestions.group.files': 'Files',
   'suggestions.group.rules': 'Rules',
+  'suggestions.group.agents': 'Subagents',
   'suggestions.group.folders': 'Folders',
   'suggestions.group.skills': 'Skills',
   'suggestions.group.apps': 'Apps',

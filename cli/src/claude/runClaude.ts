@@ -23,6 +23,9 @@ import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { SideQuestionCancelRequestSchema, SideQuestionRequestSchema, SideQuestions } from '@hapi/protocol/sideQuestion';
 import { PermissionModeSchema } from '@hapi/protocol/schemas';
 import { formatAttachmentsForClaude, formatMessageWithAttachments } from '@/utils/attachmentFormatter';
+import { splitResponseAnnotations } from '@hapi/protocol/codexInputContext';
+import { appendSelectedContext } from '@/modules/common/selectedContext';
+import { ClaudeLiveReportSchema } from '@hapi/protocol/slashCommands';
 import { normalizeClaudeSessionModel } from './model';
 import { normalizeClaudeSessionEffort } from './effort';
 import { normalizeHookPermissionMode } from './utils/hookPermissionMode';
@@ -136,7 +139,10 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
                 session.updateMetadata((currentMetadata) => ({
                     ...currentMetadata,
                     ...(sdkMetadata.tools !== undefined ? { tools: sdkMetadata.tools } : {}),
-                    slashCommands: catalog.commands
+                    claudeAgents: sdkMetadata.agents,
+                    slashCommands: catalog.commands.map(command => command.name),
+                    slashCommandDescriptions: Object.fromEntries(catalog.commands.flatMap(({ name, description }) =>
+                        description ? [[name, description]] : []))
                 }));
                 logger.debug('[start] Session metadata updated with SDK capabilities');
                 return result;
@@ -348,6 +354,7 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
             automaticSteer: true,
             steering: false,
             sideQuestion: true,
+            responseAnnotations: true,
             ...(conversationHistory ? { conversationHistory } : {})
         }
     }))
@@ -818,6 +825,12 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
     let currentAllowedTools: string[] | undefined = undefined; // Track current allowed tools
     let currentDisallowedTools: string[] | undefined = undefined; // Track current disallowed tools
 
+    session.rpcHandlerManager.registerHandler(RPC_METHODS.ClaudeCommandReport, async (raw: unknown) => {
+        const command = ClaudeLiveReportSchema.parse(raw);
+        const read = currentSessionRef.current?.readCommandReport;
+        if (!read) throw new Error('This report needs a running remote Claude conversation.');
+        return read(command);
+    });
     session.rpcHandlerManager.registerHandler(RPC_METHODS.SideQuestion, async (raw: unknown) => {
         const request = SideQuestionRequestSchema.parse(raw);
         return sideQuestions.ask(sessionInfo.id, request, async signal => {
@@ -856,7 +869,9 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
     const deferredMessages: UserMessageArgs[] = [];
     let messagePipelineReady = false;
     const handleUserMessage: UserMessageHandler = (message, localId) => {
-        const sideCommand = parseRemoteBuiltinCommand(message.content.text);
+        const { body, annotations } = splitResponseAnnotations(message.content.text);
+        const prompt = appendSelectedContext(body, annotations);
+        const sideCommand = parseRemoteBuiltinCommand(prompt);
         if (sideCommand?.name === 'recap' && !isCustomSlashMessage(message)) {
             const nativeSessionId = currentSessionRef.current?.sessionId ?? session.getMetadata()?.claudeSessionId;
             const report = (text: string) => session.sendSessionEvent({ type: 'message', message: text });
@@ -941,16 +956,16 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
         }
 
         // Check for special commands before processing
-        const specialCommand = parseSpecialCommand(message.content.text);
+        const specialCommand = parseSpecialCommand(prompt);
 
         // Native slash skills must stay at the start of the prompt. Regular
         // messages keep the existing attachment-first format.
         const attachmentText = formatAttachmentsForClaude(message.content.attachments);
-        const expandedText = currentSessionRef.current?.expandSkillReference(message.content.text, attachmentText)
-            ?? message.content.text;
-        const formattedText = expandedText !== message.content.text
+        const expandedText = currentSessionRef.current?.expandSkillReference(prompt, attachmentText)
+            ?? prompt;
+        const formattedText = expandedText !== prompt
             ? expandedText
-            : formatMessageWithAttachments(message.content.text, message.content.attachments);
+            : formatMessageWithAttachments(prompt, message.content.attachments);
 
         if (specialCommand.type === 'compact') {
             logger.debug('[start] Detected /compact command');
@@ -965,7 +980,7 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
                 disallowedTools: messageDisallowedTools
             };
             // Use raw text only, ignore attachments for special commands
-            const commandText = specialCommand.originalMessage || message.content.text;
+            const commandText = specialCommand.originalMessage || prompt;
             messageQueue.pushIsolateAndClear(commandText, enhancedMode, localId);
             logger.debugLargeJson('[start] /compact command pushed to queue:', message);
             return;
@@ -984,7 +999,7 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
                 disallowedTools: messageDisallowedTools
             };
             // Use raw text only, ignore attachments for special commands
-            const commandText = specialCommand.originalMessage || message.content.text;
+            const commandText = specialCommand.originalMessage || prompt;
             messageQueue.pushIsolateAndClear(commandText, enhancedMode, localId);
             logger.debugLargeJson('[start] /clear command pushed to queue:', message);
             return;

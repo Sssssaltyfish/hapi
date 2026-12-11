@@ -113,6 +113,7 @@ export async function claudeRemote(opts: {
     bootstrapMode?: EnhancedMode,
 
     onSideQuestionHandler?: (handler: import('./session').ClaudeSideQuestionHandler | null) => void,
+    onCommandReportHandler?: (handler: import('./session').Session['readCommandReport']) => void,
 
     // Dynamic parameters
     nextMessage: (correlatesResults?: boolean, signal?: AbortSignal) => Promise<{ message: string, mode: EnhancedMode } | null>,
@@ -524,6 +525,7 @@ export async function claudeRemote(opts: {
     }
 
     opts.onSideQuestionHandler?.((question, signal) => response.askSideQuestion(question, signal));
+    opts.onCommandReportHandler?.(command => response.readCommandReport(command));
 
     // plan/auto are enforced by Claude itself, so a mid-turn switch into or out
     // of them must reach the running process; otherwise it waits for a restart.
@@ -1131,14 +1133,16 @@ export async function claudeRemote(opts: {
                     opts.onResultAccepted?.();
 
                     compactCompletion = (async () => {
-                        let compactSummary = await lookupCompactSummary(
-                            failure,
-                            sessionId,
-                            baseline,
-                            tokensBefore,
-                            tokensAfter,
-                            compactCompletionAbort.signal
-                        );
+                        // A CLI can acknowledge compaction without post_tokens. Ask that
+                        // same process for occupancy before admitting the next prompt.
+                        const usage = tokensAfter === undefined && failure === null && opts.onContextUsage
+                            ? response.getContextUsage(AbortSignal.any([compactCompletionAbort.signal, AbortSignal.timeout(2_000)]))
+                                .then(result => tokenCount(result.totalTokens), () => undefined)
+                            : tokensAfter;
+                        const [summary, contextTokens] = await Promise.all([lookupCompactSummary(
+                            failure, sessionId, baseline, tokensBefore, tokensAfter, compactCompletionAbort.signal
+                        ), usage]);
+                        let compactSummary = summary;
                         if (compactCompletionAbort.signal.aborted) {
                             throw new AbortError('Compaction completion aborted');
                         }
@@ -1149,7 +1153,7 @@ export async function claudeRemote(opts: {
                             ? undefined
                             : buildCompactCompletionEvent(failure, tokensBefore, tokensAfter);
                         logger.debug(`[claudeRemote] ${compactSummary ? `compact summary promoted (${compactSummary.summary.length} chars)` : completionEvent}`);
-                        return { completionEvent, compactSummary, contextTokens: tokensAfter };
+                        return { completionEvent, compactSummary, contextTokens };
                     })();
                     continue;
                 }
@@ -1210,6 +1214,7 @@ export async function claudeRemote(opts: {
     } finally {
         closeSteering();
         opts.onSideQuestionHandler?.(null);
+        opts.onCommandReportHandler?.(null);
         nextMessageAbort.abort();
         if (nextMessageFetch) await nextMessageFetch;
         messages.end();
