@@ -6,11 +6,12 @@ import { hashObject } from '@/utils/deterministicJson';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import type { AgentState } from '@/api/types';
 import type { AgyMode, PermissionMode } from './types';
+import type { AgySession } from './session';
 import { bootstrapExistingSession, bootstrapSession } from '@/agent/sessionFactory';
 import { registerLocalHandoffHandler } from '@/agent/localHandoff';
 import { createModeChangeHandler, createRunnerLifecycle } from '@/agent/runnerLifecycle';
 import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc';
-import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
+import { formatQueuedAgyReferenceMessage } from './utils/agyReferencePrompt';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import type { SessionEffort, SessionModel } from '@/api/types';
 import { splitAgyModelSelection } from '@hapi/protocol';
@@ -77,7 +78,7 @@ export async function runAgy(opts: {
     let sessionModel: SessionModel = initialModel;
     let sessionEffort: SessionEffort = opts.effort ?? null;
 
-    const sessionWrapperRef: { current: any | null } = { current: null };
+    const sessionWrapperRef: { current: AgySession | null } = { current: null };
 
     const lifecycle = createRunnerLifecycle({
         session,
@@ -158,16 +159,17 @@ export async function runAgy(opts: {
         await initialized;
 
         session.onUserMessage((message, localId) => {
-            const formattedText = formatMessageWithAttachments(message.content.text, message.content.attachments);
+            const { message: formattedText, skillReference } = formatQueuedAgyReferenceMessage(message.content.text, message.content.attachments);
             // Snapshot config when buffered/new messages enter the queue, so a
             // later model or effort switch cannot change an already queued turn.
             const mode: AgyMode = {
                 permissionMode: currentPermissionMode,
                 model: sessionModel,
                 effort: sessionEffort,
+                ...(skillReference && { skillReference }),
                 ...agyImageAttachmentsFor(message.content.attachments)
             };
-            if (parseAgySwarmBoardCommand(formattedText)) {
+            if (skillReference || parseAgySwarmBoardCommand(formattedText)) {
                 messageQueue.pushIsolated(formattedText, mode, localId);
                 return;
             }

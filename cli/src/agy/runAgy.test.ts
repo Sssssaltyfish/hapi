@@ -139,6 +139,7 @@ describe('runAgy model and effort config', () => {
         expect(mocks.loop).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: 'plan' }))
     })
 
+
     it('cleans up a bootstrapped session if catalog initialization rejects', async () => {
         mocks.listModels.mockRejectedValueOnce(new Error('catalog unavailable'))
         await runAgy({ model: 'gemini-4-argon-medium', workingDirectory: '/tmp' })

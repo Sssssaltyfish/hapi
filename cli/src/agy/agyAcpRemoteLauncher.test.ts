@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
@@ -62,6 +62,8 @@ vi.mock('@/modules/common/agyModels', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/modules/common/agyModels')>();
     return { ...actual, probeAgySignIn: vi.fn(actual.probeAgySignIn) };
 });
+import * as queuedSkills from '@/utils/queuedSkillReference';
+import { serializeResponseAnnotations } from '@hapi/protocol/codexInputContext';
 
 vi.mock('@/ui/ink/RemoteModeDisplay', () => ({ RemoteModeDisplay: () => null }));
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
@@ -107,6 +109,10 @@ class FakeAgyBackend {
     supportsImagePrompts(): boolean {
         return this.supportsImages;
     }
+    supportsSideQuestions(): boolean {
+        return true;
+    }
+    askSideQuestion = vi.fn(async (_id: string, _cwd: string, _question: string, _signal: AbortSignal) => 'answer');
     newSessionError: Error | null = null;
     newSessionGate: ((signal?: AbortSignal) => Promise<void>) | null = null;
     newSessionSignal: AbortSignal | undefined = undefined;
@@ -241,6 +247,11 @@ class FakeAgyBackend {
     async refreshSessionInfo(): Promise<void> {}
     setSessionInfoUpdateListener(listener: ((update: { title?: string }) => void) | null): void {
         this.sessionInfoUpdateListener = listener;
+    }
+
+    contextListener: ((message: AgentMessage) => void) | null = null;
+    setUsageUpdateListener(listener: ((message: AgentMessage) => void) | null): void {
+        this.contextListener = listener;
     }
     availableCommands: Array<{ name: string; description?: string }> = [];
     availableCommandsListener: ((sessionId: string | null, commands: Array<{ name: string; description?: string }>) => void) | null = null;
@@ -379,6 +390,37 @@ function roundSummaries(client: ReturnType<typeof makeClient>): Array<Record<str
 }
 
 describe('AgyAcpRemoteLauncher', () => {
+    it('keeps every selection in a batched send while forwarding provider-readable text', async () => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        queue.push(serializeResponseAnnotations('First request', [{ text: 'First quote', annotation: 'First note' }]), REVIEW, 'quote-1');
+        queue.push(serializeResponseAnnotations('Second request', [{ text: 'Second quote', annotation: 'Second note' }]), REVIEW, 'quote-2');
+        queue.close();
+        await launch(session, [backend]).run;
+        const prompt = JSON.stringify(backend.prompts);
+        expect(prompt).toContain('First quote');
+        expect(prompt).toContain('First note');
+        expect(prompt).toContain('Second quote');
+        expect(prompt).toContain('Second note');
+        expect(prompt).not.toMatch(/codex-annotation|response-annotations/);
+    });
+    it('serves a side question and its cancellation independently of the main message queue', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+        const ask = client.rpcHandlerManager.handlers.get(RPC_METHODS.SideQuestion)!;
+        const cancel = client.rpcHandlerManager.handlers.get(RPC_METHODS.CancelSideQuestion)!;
+        const payload = { clientId: 'test', question: 'Which word?' };
+        expect(await ask(payload)).toEqual({ text: 'answer' });
+        expect(await ask(payload)).toEqual({ text: 'answer' });
+        expect(backend.askSideQuestion.mock.calls).toEqual([['agy-conv-new', session.path, payload.question, expect.any(AbortSignal)]]);
+        expect(await cancel({ clientId: 'late' })).toEqual({ canceled: true });
+        await expect(ask({ ...payload, clientId: 'late' })).rejects.toThrow('canceled');
+        expect(backend.prompts).toEqual([]);
+        queue.close();
+        await run;
+    });
     beforeEach(() => {
         vi.mocked(probeAgySignIn).mockReset().mockResolvedValue('inconclusive');
         process.stdin.isTTY = false;
@@ -401,7 +443,7 @@ describe('AgyAcpRemoteLauncher', () => {
         expect(session.sessionId).toBe('agy-conv-new');
         const metadata = client.updateMetadata.mock.calls
             .reduce((current, [update]) => (update as (m: object) => object)(current), {});
-        expect(metadata).toMatchObject({ agySessionId: 'agy-conv-new', agyProtocol: 'acp', summary: { text: 'hello' } });
+        expect(metadata).toMatchObject({ agySessionId: 'agy-conv-new', promptTitle: 'hello' });
         expect(backend.prompts).toEqual([[{ type: 'text', text: 'hello' }]]);
         expect(client.sendAgentMessage).toHaveBeenCalledWith({ type: 'message', message: 'answer' });
         expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['local-1']);
@@ -993,9 +1035,9 @@ describe('AgyAcpRemoteLauncher', () => {
         queue.close();
         try {
             await launch(session, [backend]).run;
-            const metadata = client.updateMetadata.mock.calls
-                .reduce((current, [update]) => (update as (m: object) => object)(current), {});
-            expect(metadata).toMatchObject({ summary: { text: 'Original task' } });
+            expect(client.sendClaudeSessionMessage).toHaveBeenCalledWith(expect.objectContaining({
+                type: 'summary', summary: 'Original task'
+            }));
             expect(readTitle).toHaveBeenCalledWith('agy-conv-old');
         } finally {
             readTitle.mockRestore();
@@ -1069,12 +1111,13 @@ describe('AgyAcpRemoteLauncher', () => {
         queue.push('three', { ...flashLow, effort: 'high' }, 'c');
         queue.push('four', { ...flashLow, effort: 'high', permissionMode: 'plan' }, 'd');
         queue.push('five', { ...flashLow, effort: 'high', permissionMode: 'acceptEdits' }, 'e');
+        queue.push('six', { ...flashLow, effort: 'high', permissionMode: 'auto' }, 'f');
         queue.close();
 
         await launch(session, [backend]).run;
 
-        expect(backend.prompts).toHaveLength(5);
-        expect(backend.setModeCalls).toEqual(['default', 'default', 'default', 'plan', 'accept-edits']);
+        expect(backend.prompts).toHaveLength(6);
+        expect(backend.setModeCalls).toEqual(['default', 'default', 'default', 'plan', 'accept-edits', 'auto']);
         expect(backend.setModelCalls).toEqual(['gemini-3.8-flash-low', 'gemini-3.8-flash-high']);
     });
 
@@ -1088,6 +1131,39 @@ describe('AgyAcpRemoteLauncher', () => {
         await launch(session, [backend]).run;
 
         expect(backend.setModelCalls).toEqual(['gemini-3.8-flash-low', 'gemini-4-argon-medium']);
+    });
+
+    it('restores the prompt when AGY declines native Auto on this machine', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        vi.spyOn(backend, 'setMode').mockRejectedValueOnce(new Error('Auto mode is not available'));
+        queue.push('edit the file', { permissionMode: 'auto' }, 'a');
+        queue.close();
+        await launch(session, [backend]).run;
+        expect(backend.prompts).toHaveLength(0);
+        expect(sessionEvents(client)).toContainEqual({ type: 'abort-restore', text: 'edit the file' });
+        expect(sessionEvents(client)).toContainEqual({ type: 'error', message: expect.stringContaining('Auto mode is not available') });
+    });
+
+    it('expands a discovered skill at the start of the ACP prompt and keeps its attachment references', async () => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        const discover = vi.spyOn(queuedSkills, 'hasQueuedSkill').mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+        try {
+            const prefix = 'Attached: spec.md\n\n';
+            const mode = { ...REVIEW, skillReference: { name: 'audit', offset: prefix.length } };
+            const message = prefix + '$audit docs';
+            queue.pushIsolated(message, mode, 'a');
+            queue.pushIsolated(message, mode, 'b');
+            queue.close();
+            await launch(session, [backend]).run;
+            expect(backend.prompts).toEqual([
+                [{ type: 'text', text: '/audit docs\n\nAttached: spec.md' }],
+                [{ type: 'text', text: message }],
+            ]);
+        } finally {
+            discover.mockRestore();
+        }
     });
 
     it('restores the prompt instead of running it on the wrong model', async () => {
@@ -1112,6 +1188,7 @@ describe('AgyAcpRemoteLauncher', () => {
         const backend = new FakeAgyBackend();
         backend.promptScripts.push(async (onUpdate) => {
             onUpdate({ type: 'text', text: 'done' });
+            backend.contextListener?.({ type: 'usage', inputTokens: 0, outputTokens: 0, contextTokens: 52, contextWindow: 1000 });
             onUpdate({ type: 'usage', inputTokens: 100, outputTokens: 5, totalTokens: 105, cacheReadTokens: 10 });
             onUpdate({ type: 'usage', inputTokens: 50, outputTokens: 2, totalTokens: 52 });
             onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
@@ -1122,9 +1199,9 @@ describe('AgyAcpRemoteLauncher', () => {
         await launch(session, [backend]).run;
 
         const sent = client.sendAgentMessage.mock.calls.map(([message]) => message as { type: string });
-        // No token_count: agy's usage is not a context size.
-        expect(sent.map((message) => message.type)).toEqual(['message', 'round-summary']);
-        expect(sent[1]).toMatchObject({
+        expect(sent.map((message) => message.type)).toEqual(['message', 'token_count', 'round-summary']);
+        expect(sent[1]).toMatchObject({ info: { contextTokens: 52, modelContextWindow: 1000 } });
+        expect(sent[2]).toMatchObject({
             type: 'round-summary',
             summary: {
                 provider: 'agy',
@@ -1133,6 +1210,54 @@ describe('AgyAcpRemoteLauncher', () => {
                 duration_ms: expect.any(Number)
             }
         });
+    });
+
+    it('waits for a fresh ACP context report after a native compact checkpoint', async () => {
+        const brainDir = mkdtempSync(join(tmpdir(), 'hapi-agy-compact-'));
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        const logs = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
+        mkdirSync(logs, { recursive: true });
+        const appendStep = (step: object) => appendFileSync(join(logs, 'transcript.jsonl'), JSON.stringify(step) + '\n');
+        const report = (used: number) => backend.contextListener?.({
+            type: 'usage', inputTokens: 0, outputTokens: 0, contextTokens: used, contextWindow: 1_048_576
+        });
+        backend.promptScripts.push(async onUpdate => {
+            onUpdate({ type: 'text', text: 'OK' });
+            report(16_344);
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        }, async onUpdate => {
+            report(17_547);
+            appendStep({ step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', status: 'DONE' });
+            onUpdate({ type: 'usage', inputTokens: 2975, outputTokens: 293, cacheReadTokens: 14_279, totalTokens: 17_547 });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        }, async onUpdate => {
+            onUpdate({ type: 'text', text: 'New response' });
+            report(5_123);
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+
+        queue.push('Hello', REVIEW, 'first');
+        const { run } = launch(session, [backend], { brainDir });
+        try {
+            await vi.waitFor(() => expect(agentState(client)).toMatchObject({ agyContextUsage: { status: 'reported', used: 16_344 } }));
+            queue.pushIsolated('/compact', REVIEW, 'compact');
+            await vi.waitFor(() => expect(agentState(client)).toMatchObject({ agyContextUsage: { status: 'awaiting-report' } }));
+            report(17_547); // A late report from the summarizer cannot revive the old number.
+            const tokenMessages = () => client.sendAgentMessage.mock.calls
+                .map(([message]) => message as { type: string; info?: { contextTokens: number } })
+                .filter(message => message.type === 'token_count');
+            expect(tokenMessages().map(message => message.info?.contextTokens)).toEqual([16_344]);
+            expect(roundSummaries(client)[0]?.agy_usage.total_tokens).toBe(17_547);
+
+            queue.push('Continue', REVIEW, 'next');
+            await vi.waitFor(() => expect(agentState(client)).toMatchObject({ agyContextUsage: { status: 'reported', used: 5_123 } }));
+            expect(tokenMessages().map(message => message.info?.contextTokens)).toEqual([16_344, 5_123]);
+        } finally {
+            queue.close();
+            await run;
+            rmSync(brainDir, { recursive: true, force: true });
+        }
     });
 
     it('restores a prompt agy never started and relaunches after the process dies', async () => {
@@ -1438,6 +1563,21 @@ describe('AgyAcpRemoteLauncher steer', () => {
         return { session, queue, client, run, created, handlers, releaseFirst: () => releaseFirst() };
     }
 
+    it('transforms selected context for steering and consumes its provider echo once', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, handlers, releaseFirst } = await startHeldTurn(backend);
+        queue.push(serializeResponseAnnotations('Adjust this', [{ text: 'Exact excerpt', annotation: 'Check this detail' }]), REVIEW, 'quote-steer');
+        expect(await handlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'quote-steer' })).toEqual({ steered: true });
+        expect(JSON.stringify(backend.steerPrompts)).toContain('Exact excerpt');
+        expect(JSON.stringify(backend.steerPrompts)).toContain('User note: Check this detail');
+        expect(JSON.stringify(backend.steerPrompts)).not.toMatch(/codex-annotation|response-annotations/);
+        releaseFirst();
+        backend.steerCompletions[0]!.resolve('end_turn');
+        await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['quote-steer'], { steered: true }));
+        queue.close();
+        await run;
+    });
+
     it('injects a queued message into the running turn and ends the turn with the steer', async () => {
         const backend = new FakeAgyBackend();
         const { queue, client, run, handlers, releaseFirst } = await startHeldTurn(backend);
@@ -1509,7 +1649,7 @@ describe('AgyAcpRemoteLauncher steer', () => {
         await run;
     });
 
-    it('tells the hub the session runs on agy acp before agy has started', async () => {
+    it('preserves early messages when steering is requested during ACP startup', async () => {
         const { session, queue, client } = makeSession();
         const backend = new FakeAgyBackend();
         let started!: () => void;
@@ -1517,9 +1657,6 @@ describe('AgyAcpRemoteLauncher steer', () => {
         const { run } = launch(session, [backend]);
         await vi.waitFor(() => expect(backend.calls).toEqual(['initialize']));
 
-        const metadata = client.updateMetadata.mock.calls
-            .reduce((current, [update]) => (update as (m: object) => object)(current), {});
-        expect(metadata).toMatchObject({ agyProtocol: 'acp' });
         queue.push('early', REVIEW, 'early-1');
         const steer = (client.rpcHandlerManager.handlers as Handlers).get(RPC_METHODS.SteerQueuedMessage);
         expect(await steer?.({ localId: 'early-1' })).toEqual({ steered: false, error: 'No active steerable turn' });
@@ -2502,7 +2639,7 @@ describe('AgyAcpRemoteLauncher steer state matrix', () => {
         client.emitMessagesConsumed.mock.calls.some(([ids, opts]) =>
             (ids as string[])[0] === localId && (opts as { steered?: boolean } | undefined)?.steered === true);
 
-    async function heldTurn(backend: FakeAgyBackend, prompt = 'run the tests') {
+    async function heldTurn(backend: FakeAgyBackend, prompt = 'run the tests', brainDir?: string) {
         const { session, queue, client } = makeSession();
         let release!: () => void;
         backend.promptScripts.push(async (onUpdate) => {
@@ -2510,10 +2647,43 @@ describe('AgyAcpRemoteLauncher steer state matrix', () => {
             await new Promise<void>((resolve) => { release = resolve; });
         });
         queue.push(prompt, REVIEW, 'first');
-        const { run, created } = launch(session, [backend]);
+        const { run, created } = launch(session, [backend], { brainDir });
         await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
         return { session, queue, client, run, created, release: () => release() };
     }
+
+    it('consumes each steer on its own native user input while the turn is still open', async () => {
+        const brainDir = mkdtempSync(join(tmpdir(), 'agy-receipts-'));
+        const logs = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
+        mkdirSync(logs, { recursive: true });
+        const appendInput = (index: number) => appendFileSync(join(logs, 'transcript.jsonl'), JSON.stringify({
+            step_index: index, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE',
+            content: '<USER_REQUEST>\nsame\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nclock\n</ADDITIONAL_METADATA>'
+        }) + '\n');
+        appendInput(1); // Previous turn.
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend, 'same', brainDir);
+        try {
+            for (const id of ['a', 'b']) {
+                queue.push('same', REVIEW, id);
+                await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: id });
+            }
+            appendInput(2); // Main prompt and first steer flush after both dispatches.
+            appendInput(3);
+            await vi.waitFor(() => expect(consumedSteer(client, 'a')).toBe(true), { timeout: 3000 });
+            backend.echo!('same'); // Late echoes of the main prompt and first steer.
+            backend.echo!('same');
+            expect(consumedSteer(client, 'b')).toBe(false);
+            appendInput(4);
+            await vi.waitFor(() => expect(consumedSteer(client, 'b')).toBe(true), { timeout: 3000 });
+        } finally {
+            release();
+            for (const steer of backend.steerCompletions) steer.resolve('end_turn');
+            queue.close();
+            await run;
+            rmSync(brainDir, { recursive: true, force: true });
+        }
+    });
 
     it('refuses to steer a control command and keeps it queued', async () => {
         const backend = new FakeAgyBackend();
