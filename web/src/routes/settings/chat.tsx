@@ -2,10 +2,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from '@/lib/use-translation'
 import { useAppContext } from '@/lib/app-context'
 import { getComposerEnterBehaviorOptions, useComposerEnterBehavior } from '@/hooks/useComposerEnterBehavior'
-import { getToolCardDisplayModeOptions, useToolCardDisplayMode } from '@/hooks/useToolCardDisplayMode'
-import { useCodexExplorationCollapse } from '@/hooks/useCodexExplorationCollapse'
+import { getTerminalToolDisplayModeOptions, getToolGroupingModeOptions, useToolDisplayPreferences } from '@/hooks/useToolDisplayPreferences'
+import { useToolGroupCollapse } from '@/hooks/useToolGroupCollapse'
 import { useReasoningCollapse } from '@/hooks/useReasoningCollapse'
 import { useConciseChatMode } from '@/hooks/useConciseChatMode'
+import { DISCLOSURE_DURATIONS, setDisclosureDuration, useDisclosureDuration } from '@/hooks/useDisclosureDuration'
 import {
     getChatSurfaceColorPickerValue,
     getChatSurfaceColorPresetOptions,
@@ -18,9 +19,11 @@ import {
 import { SettingsChoiceGroup, SettingsFieldLabel, SettingsPageContent, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
 import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
 import { ComposerToolbarLayoutControl } from '@/components/settings/ComposerToolbarLayoutControl'
-import { ToolCardDisplayModePreview } from '@/components/settings/ToolCardDisplayModePreview'
 import { queryKeys } from '@/lib/query-keys'
 import { writeAutoBridgeTransientModelErrors } from '@/lib/modelErrorBridgePrefs'
+import { getColorThemePreview, useColorTheme } from '@/hooks/useColorTheme'
+import { useLongPasteAttachment } from '@/hooks/useLongPasteAttachment'
+import { useEffect, useState } from 'react'
 
 function ChatSurfaceColorControl(props: {
     label: string
@@ -30,6 +33,8 @@ function ChatSurfaceColorControl(props: {
 }) {
     const { t } = useTranslation()
     const pickerValue = getChatSurfaceColorPickerValue(props.preference)
+    const { colorTheme } = useColorTheme()
+    const defaultPreview = getColorThemePreview(colorTheme)
     return (
         <div className="px-3 py-3">
             <SettingsFieldLabel>{props.label}</SettingsFieldLabel>
@@ -38,9 +43,11 @@ function ChatSurfaceColorControl(props: {
                     const preference = toPresetChatSurfaceColorPreference(option.value)
                     const selected = props.preference === preference
                     return (
-                        <button key={option.value} type="button" role="radio" aria-checked={selected} onClick={() => props.onPresetChange(option.value)} className={`flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-2 text-sm ${selected ? 'border-[var(--app-link)] bg-[var(--app-subtle-bg)] text-[var(--app-link)]' : 'border-[var(--app-border)] text-[var(--app-fg)]'}`}>
-                            <span className="h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: getChatSurfaceColorPickerValue(preference) }} />
-                            <span className="truncate">{t(option.labelKey)}</span>
+                        <button key={option.value} type="button" role="radio" aria-checked={selected} onClick={() => props.onPresetChange(option.value)} className={`flex min-w-0 items-center gap-2 rounded-md px-2.5 py-2 text-sm ${selected ? 'bg-[var(--app-subtle-bg)] font-semibold text-[var(--app-link)]' : 'text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)]'}`}>
+                            <span aria-hidden="true" className="relative h-4 w-4 shrink-0 overflow-hidden rounded-full border border-[var(--app-border)]" style={{ backgroundColor: option.value === 'default' ? defaultPreview.light : getChatSurfaceColorPickerValue(preference) }}>
+                                {option.value === 'default' ? <span className="absolute inset-y-0 right-0 w-1/2" style={{ backgroundColor: defaultPreview.dark }} /> : null}
+                            </span>
+                            <span className="whitespace-normal break-words">{t(option.labelKey)}</span>
                         </button>
                     )
                 })}
@@ -59,9 +66,22 @@ export default function SettingsChatPage() {
     const isOwner = Boolean(token) && getNamespaceFromToken(token) === 'default'
     const queryClient = useQueryClient()
     const { composerEnterBehavior, setComposerEnterBehavior } = useComposerEnterBehavior()
-    const { toolCardDisplayMode, setToolCardDisplayMode } = useToolCardDisplayMode()
-    const { codexExplorationCollapsed, setCodexExplorationCollapsed } = useCodexExplorationCollapse()
+    const longPaste = useLongPasteAttachment()
+    const [pasteThresholdDraft, setPasteThresholdDraft] = useState(String(longPaste.threshold))
+    useEffect(() => setPasteThresholdDraft(String(longPaste.threshold)), [longPaste.threshold])
+    const commitPasteThreshold = () => {
+        const threshold = Number(pasteThresholdDraft)
+        if (pasteThresholdDraft.trim() && Number.isSafeInteger(threshold) && threshold > 0) {
+            longPaste.setThreshold(threshold)
+            setPasteThresholdDraft(String(threshold))
+        } else {
+            setPasteThresholdDraft(String(longPaste.threshold))
+        }
+    }
+    const { terminalToolDisplayMode, setTerminalToolDisplayMode, toolGroupingMode, setToolGroupingMode, groupReasoning, setGroupReasoning } = useToolDisplayPreferences()
+    const { toolGroupsCollapsed, setToolGroupsCollapsed } = useToolGroupCollapse()
     const { reasoningCollapsed, setReasoningCollapsed } = useReasoningCollapse()
+    const disclosureDuration = useDisclosureDuration()
     const { conciseChatMode, setConciseChatMode } = useConciseChatMode()
     const { toolGroupBackground, userMessageBackground, setToolGroupBackground, setUserMessageBackground } = useChatSurfaceColors()
 
@@ -107,7 +127,7 @@ export default function SettingsChatPage() {
     })
 
     return (
-        <SettingsPageContent description={t('settings.chat.description')}>
+        <SettingsPageContent>
             <SettingsSection title={t('settings.chat.input')}>
                 <SettingsChoiceGroup
                     label={t('settings.chat.enterBehavior')}
@@ -132,6 +152,13 @@ export default function SettingsChatPage() {
                     />
                 ) : null}
                 <ComposerToolbarLayoutControl />
+                <SettingsSwitch label={t('settings.chat.longPaste.enabled')} checked={longPaste.enabled} onChange={longPaste.setEnabled} />
+                {longPaste.enabled && <label className="flex items-center justify-between gap-3 px-3 pb-3 text-sm">
+                    {t('settings.chat.longPaste.threshold')}
+                    <input type="number" min={1} step={1} value={pasteThresholdDraft}
+                        onChange={event => setPasteThresholdDraft(event.target.value)} onBlur={commitPasteThreshold}
+                        className="w-28 rounded-md bg-[var(--app-subtle-bg)] px-2 py-1.5 focus-visible:outline-2 focus-visible:outline-[var(--app-link)]" />
+                </label>}
             </SettingsSection>
             <SettingsSection title={t('settings.chat.tools')}>
                 <SettingsSwitch
@@ -141,26 +168,46 @@ export default function SettingsChatPage() {
                     onChange={setConciseChatMode}
                 />
                 <SettingsChoiceGroup
-                    label={t('settings.chat.toolCardDisplay')}
-                    value={toolCardDisplayMode}
-                    options={getToolCardDisplayModeOptions().map((option) => ({ value: option.value, label: t(option.labelKey) }))}
-                    onChange={setToolCardDisplayMode}
+                    label={t('settings.chat.terminalToolDisplay')}
+                    value={terminalToolDisplayMode}
+                    options={getTerminalToolDisplayModeOptions().map((option) => ({ value: option.value, label: t(option.labelKey), description: t(`${option.labelKey}.desc`) }))}
+                    onChange={setTerminalToolDisplayMode}
                     columns={3}
-                >
-                    <ToolCardDisplayModePreview mode={toolCardDisplayMode} />
-                </SettingsChoiceGroup>
+                />
+                <SettingsChoiceGroup
+                    label={t('settings.chat.toolGrouping')}
+                    value={toolGroupingMode}
+                    options={getToolGroupingModeOptions().map(option => ({ value: option.value, label: t(option.labelKey) }))}
+                    onChange={setToolGroupingMode}
+                    columns={3}
+                />
                 <SettingsSwitch
-                    label={t('settings.chat.codexExplorationCollapsed')}
-                    description={t('settings.chat.codexExplorationCollapsed.desc')}
-                    checked={codexExplorationCollapsed}
-                    onChange={setCodexExplorationCollapsed}
-                    disabled={toolCardDisplayMode === 'grouped'}
+                    label={t('settings.chat.groupReasoning')}
+                    checked={groupReasoning}
+                    disabled={toolGroupingMode === 'legacy'}
+                    onChange={setGroupReasoning}
+                />
+                <SettingsSwitch
+                    label={t('settings.chat.toolGroupsCollapsed')}
+                    checked={toolGroupsCollapsed}
+                    onChange={setToolGroupsCollapsed}
+                    description={t('settings.chat.toolGroupsCollapsed.desc')}
                 />
                 <SettingsSwitch
                     label={t('settings.chat.reasoningCollapsed')}
                     description={t('settings.chat.reasoningCollapsed.desc')}
                     checked={reasoningCollapsed}
                     onChange={setReasoningCollapsed}
+                />
+                <SettingsChoiceGroup
+                    label={t('settings.chat.disclosureDuration')}
+                    value={disclosureDuration}
+                    options={DISCLOSURE_DURATIONS.map(value => ({
+                        value,
+                        label: value === 0 ? t('settings.chat.disclosureDuration.off') : t('settings.chat.disclosureDuration.ms', { ms: value }),
+                    }))}
+                    onChange={setDisclosureDuration}
+                    columns={4}
                 />
             </SettingsSection>
             <SettingsSection title={t('settings.chat.colors')}>

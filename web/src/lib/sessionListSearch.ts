@@ -1,5 +1,6 @@
 import type { SessionSummary } from '@/types/api'
 import { compareSessionsByOrderKeyDesc, isWildcardSearch, matchesSearchQuery } from '@hapi/protocol'
+import { getAgentIdentityLabel } from '@/lib/agentIdentity'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
 
@@ -12,6 +13,7 @@ import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
 export const SESSION_SEARCH_FIELD_WEIGHTS = {
     title: 10,
     worktreeLabel: 5,
+    project: 5,
     summary: 3,
     flavor: 2,
     machine: 2,
@@ -61,15 +63,17 @@ export function collectSessionSearchFields(
 ): FieldValues {
     const pathParts = [
         session.metadata?.path,
+        session.metadata?.nativeCodex?.projectPath,
         session.metadata?.worktree?.basePath,
         session.metadata?.worktree?.worktreePath,
     ].filter((part): part is string => typeof part === 'string' && part.length > 0)
 
     return {
         title: [getSessionTitle(session)].filter(Boolean),
+        project: [session.metadata?.nativeCodex?.projectName ?? ''].filter(Boolean),
         worktreeLabel: [getWorktreeSessionLabel(session) ?? ''].filter(Boolean),
         summary: [session.metadata?.summary?.text ?? ''].filter(Boolean),
-        flavor: [session.metadata?.flavor ?? ''].filter(Boolean),
+        flavor: session.metadata?.nativeCodex ? [getAgentIdentityLabel('codex-native'), 'codex-native'] : [session.metadata?.flavor ?? ''].filter(Boolean),
         machine: [machineLabel].filter(Boolean),
         path: pathParts,
         id: [session.id].filter(Boolean),

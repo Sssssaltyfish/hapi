@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { AgentQuotaAccount, AgentQuotaBucket, UsageSummaryBucket } from '@hapi/protocol/apiTypes'
-import { SettingsPageContent, SettingsRow, SettingsSection } from '@/components/settings/SettingsPrimitives'
+import { SettingsChoiceGroup, SettingsPageContent, SettingsRow, SettingsSection } from '@/components/settings/SettingsPrimitives'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
 import { useTranslation } from '@/lib/use-translation'
@@ -94,7 +94,7 @@ function AccountQuotaCard(props: { account: AgentQuotaAccount; machineLabel?: st
                         </span>
                     ) : null}
                     {account.planLabel ? (
-                        <span className="rounded-full border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--app-fg)]">
+                        <span className="rounded-full bg-[var(--app-subtle-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--app-fg)]">
                             {account.planLabel}
                         </span>
                     ) : null}
@@ -133,7 +133,7 @@ function UsageBarList(props: { rows: UsageSummaryBucket[]; empty: string }) {
     const max = props.rows[0]?.totalTokens ?? 0
     if (props.rows.length === 0) return <div className="px-3 py-4 text-sm text-[var(--app-hint)]">{props.empty}</div>
     return (
-        <div className="divide-y divide-[var(--app-divider)]">
+        <div>
             {props.rows.slice(0, 8).map((row) => (
                 <div key={row.key} className="px-3 py-3">
                     <div className="flex items-center justify-between gap-3 text-sm">
@@ -257,75 +257,58 @@ export default function SettingsUsagePage() {
 
     return (
         <SettingsPageContent description={t('settings.usage.description')}>
-            <section>
-                <div className="mb-2 flex items-center justify-between gap-2">
-                    <h2 className="text-base font-semibold text-[var(--app-fg)]">
-                        {t('settings.usage.quotas.title')}
-                    </h2>
-                    <button
-                        type="button"
-                        onClick={() => void handleRefreshQuotas()}
-                        disabled={quotasQuery.isLoading || isRefreshingQuotas}
-                        className="rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1 text-xs font-medium text-[var(--app-fg)] transition-colors hover:bg-[var(--app-subtle-bg)] disabled:opacity-50"
-                    >
-                        {isRefreshingQuotas ? t('settings.usage.quotas.refreshing') : t('settings.usage.quotas.refresh')}
-                    </button>
-                </div>
-                <div className="overflow-hidden rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] shadow-sm divide-y divide-[var(--app-divider)]">
-                    {quotaErrorMessage ? (
-                        <SettingsRow
-                            label={t('settings.usage.quotas.status.error')}
-                            description={quotaErrorMessage}
-                        />
-                    ) : null}
-                    {quotasQuery.isLoading ? (
-                        <SettingsRow label={t('settings.usage.quotas.loading')} />
-                    ) : visibleQuotaItems.length === 0 ? (
-                        quotaErrorMessage ? null : (
-                            <div className="px-3 py-4 text-sm text-[var(--app-hint)]">
-                                {t('settings.usage.quotas.empty')}
-                            </div>
+            <SettingsSection title={t('settings.usage.quotas.title')} action={
+                <button
+                    type="button"
+                    onClick={() => void handleRefreshQuotas()}
+                    disabled={quotasQuery.isLoading || isRefreshingQuotas}
+                    className="py-1 text-sm text-[var(--app-link)] hover:underline disabled:opacity-50"
+                >
+                    {isRefreshingQuotas ? t('settings.usage.quotas.refreshing') : t('settings.usage.quotas.refresh')}
+                </button>
+            }>
+                {quotaErrorMessage ? (
+                    <SettingsRow
+                        label={t('settings.usage.quotas.status.error')}
+                        description={quotaErrorMessage}
+                    />
+                ) : null}
+                {quotasQuery.isLoading ? (
+                    <SettingsRow label={t('settings.usage.quotas.loading')} />
+                ) : visibleQuotaItems.length === 0 ? (
+                    quotaErrorMessage ? null : (
+                        <div className="px-3 py-4 text-sm text-[var(--app-hint)]">
+                            {t('settings.usage.quotas.empty')}
+                        </div>
+                    )
+                ) : (
+                    visibleQuotaItems.map((item) => (
+                        item.kind === 'machine-error' ? (
+                            <SettingsRow
+                                key={item.key}
+                                label={item.machineLabel}
+                                description={item.error}
+                            />
+                        ) : (
+                            <AccountQuotaCard
+                                key={item.key}
+                                account={item.account}
+                                machineLabel={item.machineLabel}
+                            />
                         )
-                    ) : (
-                        visibleQuotaItems.map((item) => (
-                            item.kind === 'machine-error' ? (
-                                <SettingsRow
-                                    key={item.key}
-                                    label={item.machineLabel}
-                                    description={item.error}
-                                />
-                            ) : (
-                                <AccountQuotaCard
-                                    key={item.key}
-                                    account={item.account}
-                                    machineLabel={item.machineLabel}
-                                />
-                            )
-                        ))
-                    )}
-                </div>
-            </section>
+                    ))
+                )}
+            </SettingsSection>
 
-            <div className="inline-flex overflow-hidden rounded-lg border border-[var(--app-border)]" role="radiogroup" aria-label={t('settings.usage.range.label')}>
-                {(['7d', '30d', 'all'] as const).map((option) => (
-                    <button
-                        key={option}
-                        type="button"
-                        role="radio"
-                        aria-checked={range === option}
-                        onClick={() => setRange(option)}
-                        className={`border-r border-[var(--app-border)] px-3 py-2 text-sm font-medium transition-colors last:border-r-0 ${range === option ? 'bg-[var(--app-subtle-bg)] text-[var(--app-link)]' : 'text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)]'}`}
-                    >
-                        {t(`settings.usage.range.${option}`)}
-                    </button>
-                ))}
-            </div>
+            <SettingsChoiceGroup hideLabel columns={3} label={t('settings.usage.range.label')} value={range}
+                options={(['7d', '30d', 'all'] as const).map(value => ({ value, label: t(`settings.usage.range.${value}`) }))}
+                onChange={setRange} />
 
             {query.isLoading ? <SettingsSection><SettingsRow label={t('settings.usage.loading')} /></SettingsSection> : null}
             {query.error ? <SettingsSection><SettingsRow label={t('settings.usage.error')} description={query.error instanceof Error ? query.error.message : undefined} /></SettingsSection> : null}
             {query.data ? (
                 <>
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <dl className="grid grid-cols-2 gap-x-4 gap-y-3 px-3 sm:grid-cols-4">
                         {[
                             ['settings.usage.total', query.data.totals.totalTokens],
                             ['settings.usage.uncached', query.data.totals.uncachedTokens],
@@ -336,12 +319,12 @@ export default function SettingsUsagePage() {
                             ['settings.usage.cacheHitRate', cacheHitRate],
                             ['settings.usage.requests', query.data.totals.requests]
                         ].map(([label, value]) => (
-                            <div key={label} className="rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-3 shadow-sm">
-                                <div className="text-xs text-[var(--app-hint)]">{t(label as string)}</div>
-                                <div className="mt-1 text-xl font-semibold text-[var(--app-fg)]">{typeof value === 'number' ? formatTokens(value) : value}</div>
+                            <div key={label}>
+                                <dt className="text-xs text-[var(--app-hint)]">{t(label as string)}</dt>
+                                <dd className="mt-0.5 text-lg font-semibold tabular-nums">{typeof value === 'number' ? formatTokens(value) : value}</dd>
                             </div>
                         ))}
-                    </div>
+                    </dl>
                     <SettingsSection title={t('settings.usage.daily.title')}>
                         {query.data.daily.length === 0 ? <div className="px-3 py-4 text-sm text-[var(--app-hint)]">{t('settings.usage.empty')}</div> : (
                             <div className="space-y-3 px-3 py-4">
@@ -363,7 +346,7 @@ export default function SettingsUsagePage() {
                             <UsageBarList rows={query.data.byModel} empty={t('settings.usage.empty')} />
                         </SettingsSection>
                     </div>
-                    <div className="text-xs text-[var(--app-hint)]">
+                    <div className="px-3 text-xs text-[var(--app-hint)]">
                         {t('settings.usage.sessions', { count: query.data.totals.sessions })}
                     </div>
                 </>

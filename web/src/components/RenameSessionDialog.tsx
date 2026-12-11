@@ -11,9 +11,12 @@ import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
 
 type RenameSessionDialogProps = {
+    title?: string
+    placeholder?: string
     isOpen: boolean
     onClose: () => void
     currentName: string
+    titleLockAvailable?: boolean
     currentTitleLocked?: boolean
     sessionId?: string
     onRename: (newName: string | undefined, titleLocked?: boolean) => Promise<void>
@@ -128,18 +131,12 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
         }
     }
 
-    const handleKeyDown = (e: React.KeyboardEvent) => {
-        if (e.key === 'Escape') {
-            handleClose()
-        }
-    }
-
     return (
         <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
             <DialogContent className="max-w-sm">
                 <DialogHeader className="pr-0">
                     <DialogTitle className="min-h-6 px-10 text-center leading-6">
-                        {t('dialog.rename.title')}
+                        {props.title ?? t('dialog.rename.title')}
                     </DialogTitle>
                 </DialogHeader>
                 <form onSubmit={handleSubmit} className="mt-4 flex flex-col gap-4">
@@ -152,13 +149,13 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
                                 setDraftSource('manual')
                                 setDraftEdited(true)
                             }}
-                            onKeyDown={handleKeyDown}
-                            placeholder={t('dialog.rename.placeholder')}
+                            aria-label={props.placeholder ?? t('dialog.rename.placeholder')}
+                            placeholder={props.placeholder ?? t('dialog.rename.placeholder')}
                             className="w-full pl-3 pr-12 py-2.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:outline-none focus:ring-2 focus:ring-[var(--app-button)] focus:border-transparent"
                             disabled={busy}
                             maxLength={255}
                         />
-                        <button
+                        {props.titleLockAvailable !== false && <button
                             ref={titleLockButtonRef}
                             type="button"
                             aria-label={t('dialog.rename.titleLock')}
@@ -184,8 +181,8 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
                                     ariaLabel={t('fue.newFeatureDot')}
                                 />
                             ) : null}
-                        </button>
-                        {titleLockFue.status === 'engaging' ? (
+                        </button>}
+                        {props.titleLockAvailable !== false && titleLockFue.status === 'engaging' ? (
                             <FueCallout
                                 title={t('dialog.rename.titleLock.fueTitle')}
                                 body={t('dialog.rename.titleLock.fueBody')}

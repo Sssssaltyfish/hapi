@@ -23,6 +23,22 @@ describe('getSessionTitle', () => {
         })).toBe('HAPI Skill Lookup')
     })
 
+    it('uses the prompt fallback for an AGY ID placeholder but preserves manual names', () => {
+        const session = {
+            id: 'abcdef0123456789',
+            metadata: {
+                summary: { text: 'Conversation deadbeef' },
+                flavor: 'agy',
+                promptTitle: 'Fix the login redirect',
+                path: '/tmp/project',
+            },
+        }
+        expect(getSessionTitle(session)).toBe('Fix the login redirect')
+        expect(getSessionTitle({ ...session, metadata: { ...session.metadata, name: 'Conversation deadbeef' } }))
+            .toBe('Conversation deadbeef')
+        expect(hasSessionTitleSignal({ id: session.id, metadata: { summary: session.metadata.summary, flavor: 'agy' } })).toBe(false)
+    })
+
     it('uses the prompt title until a name or summary exists', () => {
         expect(getSessionTitle({
             id: 'abcdef0123456789',

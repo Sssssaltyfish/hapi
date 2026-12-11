@@ -3,7 +3,7 @@ import { useTranslation } from '@/lib/use-translation'
 import { cn } from '@/lib/utils'
 import { CheckIcon } from '@/components/icons'
 import { useFue } from '@/lib/use-fue'
-import { FueCallout, FueDot } from '@/components/Fue'
+import { FueDot } from '@/components/Fue'
 import {
     getMachineFilterMenuClampStyle,
     MachineFilterMenuRow,
@@ -42,6 +42,7 @@ function SortFilterIcon(props: { className?: string }) {
 
 const SORT_OPTIONS: Array<{ value: SessionListSort; labelKey: string }> = [
     { value: 'last-message', labelKey: 'sessions.view.sort.lastMessage' },
+    { value: 'last-activity', labelKey: 'sessions.view.sort.lastActivity' },
     { value: 'created', labelKey: 'sessions.view.sort.created' }
 ]
 
@@ -206,7 +207,7 @@ export function SessionListViewMenu(props: {
                 type="button"
                 data-testid="session-list-view-button"
                 onClick={() => {
-                    fue.engage()
+                    if (fue.status !== 'acknowledged') fue.dismiss()
                     setOpen(value => !value)
                 }}
                 aria-label={label}
@@ -230,16 +231,6 @@ export function SessionListViewMenu(props: {
                     />
                 ) : null}
             </button>
-            {fue.status === 'engaging' ? (
-                <FueCallout
-                    title={t('sessions.view.fueTitle')}
-                    body={t('sessions.view.fueBody')}
-                    onDismiss={fue.dismiss}
-                    dismissLabel={t('fue.gotIt')}
-                    closeAriaLabel={t('fue.closeAriaLabel')}
-                    anchorRef={triggerRef}
-                />
-            ) : null}
             {open ? (
                 <>
                     <button

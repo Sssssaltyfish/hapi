@@ -369,7 +369,8 @@ describe('SessionList machine filter', () => {
         expect(within(menu).getByRole('group', { name: 'Show' })).toBeTruthy()
         expect(within(menu).getByRole('group', { name: 'Filter sessions by machine' })).toBeTruthy()
         expect(Array.from(menu.querySelectorAll('[role="menuitemradio"], [role="menuitemcheckbox"], [role="menuitem"]')).map((item) => item.textContent?.replace(/\s+/g, ''))).toEqual([
-            'Lastmessage',
+            'Lastusermessage',
+            'Recentactivity',
             'Datecreated',
             'Activefirst',
             'Allsessions',
@@ -400,7 +401,8 @@ describe('SessionList session filter menu', () => {
 
         const menu = screen.getByRole('menu', { name: 'Sort and filter' })
         expect(Array.from(menu.querySelectorAll('[role="menuitemradio"], [role="menuitemcheckbox"], [role="menuitem"]')).map((item) => item.textContent)).toEqual([
-            'Last message',
+            'Last user message',
+            'Recent activity',
             'Date created',
             'Active first',
             'All sessions',

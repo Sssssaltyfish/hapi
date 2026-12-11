@@ -10,7 +10,7 @@ import {
     type ComposerToolbarLayoutMode,
 } from '@/hooks/useComposerToolbarLayout'
 import { useTranslation } from '@/lib/use-translation'
-import { SettingsChoiceGroup } from './SettingsPrimitives'
+import { SettingsChoiceGroup, SettingsDisclosure } from './SettingsPrimitives'
 
 const ITEM_LABEL_KEYS: Record<ComposerToolbarItemId, string> = {
     attachment: 'settings.chat.composerToolbar.item.attachment',
@@ -106,7 +106,7 @@ export function ComposerToolbarLayoutControl() {
                     }
                 }}
                 aria-pressed={selectedItem === item}
-                className={`cursor-grab rounded-full transition-colors hover:bg-[var(--app-bg)] active:cursor-grabbing ${selectedItem === item ? 'bg-[var(--app-bg)] ring-1 ring-[var(--app-link)]' : ''} ${draggedItem === item ? 'opacity-35' : ''}`}
+                className={`shrink-0 cursor-grab whitespace-nowrap rounded-full transition-colors hover:bg-[var(--app-bg)] active:cursor-grabbing ${selectedItem === item ? 'bg-[var(--app-bg)] ring-1 ring-[var(--app-link)]' : ''} ${draggedItem === item ? 'opacity-35' : ''}`}
             >
                 <ComposerToolbarItemPreview item={item} label={label} />
             </button>
@@ -115,7 +115,7 @@ export function ComposerToolbarLayoutControl() {
 
     const renderGroup = (group: ComposerToolbarGroup, items: ComposerToolbarItemId[], alignment: string, grow: boolean) => (
         <div
-            className={`flex min-h-10 min-w-12 items-center gap-1 rounded-lg ${grow ? 'flex-1' : 'shrink-0'} ${alignment}`}
+            className={`flex min-h-10 items-center gap-1 rounded-lg ${group === 'hidden' ? 'flex-wrap' : grow ? 'w-max min-w-full' : 'min-w-12 shrink-0'} ${alignment}`}
             onDragEnter={(event) => {
                 if (event.target === event.currentTarget) {
                     moveDraggedItem(group, items.length)
@@ -137,11 +137,7 @@ export function ComposerToolbarLayoutControl() {
     const selectedIndex = selectedItem ? selectedItems.indexOf(selectedItem) : -1
 
     return (
-        <div className="border-t border-[var(--app-divider)] py-3">
-            <div className="mb-3 px-3">
-                <h3 className="text-sm font-medium text-[var(--app-fg)]">{t('settings.chat.composerToolbar.title')}</h3>
-                <p className="mt-0.5 text-xs text-[var(--app-hint)]">{t('settings.chat.composerToolbar.description')}</p>
-            </div>
+        <SettingsDisclosure label={t('settings.chat.composerToolbar.title')} value={t(`settings.chat.composerToolbar.layout.${layout.mode}`)}>
             <SettingsChoiceGroup
                 label={t('settings.chat.composerToolbar.layout')}
                 value={layout.mode}
@@ -163,7 +159,7 @@ export function ComposerToolbarLayoutControl() {
                 <button type="button" onClick={resetLayout} className="shrink-0 text-sm text-[var(--app-link)] hover:underline">{t('settings.chat.composerToolbar.reset')}</button>
             </div>
 
-            <div className="mx-3 mt-2 rounded-[24px] bg-[var(--app-composer-bg,var(--app-subtle-bg))] px-3 pb-2 pt-3 shadow-sm ring-1 ring-[var(--app-border)]">
+            <div className="mx-3 mt-2 rounded-2xl bg-[var(--app-subtle-bg)] px-3 pb-2 pt-3">
                 <div className="mb-2 px-1 text-sm text-[var(--app-hint)]">{t('misc.typeAMessage')}</div>
                 <div className="flex items-center gap-1">
                     <div className="min-w-0 flex-1 overflow-x-auto">
@@ -178,9 +174,9 @@ export function ComposerToolbarLayoutControl() {
                     <span className="ml-1" title={t('composer.send')}><ComposerSendButtonPreview /></span>
                 </div>
             </div>
-            <div className="mx-3 mt-3">
+            <div className="mx-3 mt-3 pb-3">
                 <h4 className="text-sm font-medium text-[var(--app-fg)]">{t('settings.chat.composerToolbar.hidden')}</h4>
-                <div className="mt-2 rounded-xl border border-dashed border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-2 py-1.5">
+                <div className={`mt-2 rounded-lg px-2 py-1.5 ${draggedItem ? 'bg-[var(--app-subtle-bg)] outline-dashed outline-1 outline-[var(--app-link)]' : ''}`}>
                     {layout.hidden.length > 0
                         ? renderGroup('hidden', layout.hidden, 'justify-start', true)
                         : (
@@ -253,6 +249,6 @@ export function ComposerToolbarLayoutControl() {
                     </span>
                 </div>
             ) : null}
-        </div>
+        </SettingsDisclosure>
     )
 }

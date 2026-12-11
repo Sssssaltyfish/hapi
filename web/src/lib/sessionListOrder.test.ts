@@ -73,4 +73,11 @@ describe('createSessionComparator', () => {
             'stopped-2h-ago', 'stopped-1h-ago', 'archived-just-now'
         ])
     })
+
+    it('keeps recent output ahead of a newer disconnection in activity order', () => {
+        const recentReply = { ...row('reply', false, minute, 2 * minute), lastActivityAt: 5 * minute }
+        const recentStop = { ...row('stop', false, 3 * minute, 6 * minute), lastActivityAt: 3 * minute }
+        expect([recentStop, recentReply].sort(createSessionComparator({ sort: 'last-activity', activeFirst: true })))
+            .toEqual([recentReply, recentStop])
+    })
 })

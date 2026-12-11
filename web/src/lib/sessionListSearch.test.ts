@@ -62,6 +62,21 @@ describe('sessionMatchesQuery', () => {
         expect(sessionMatchesQuery(underHome, 'hap', 'oos')).toBe(true)
     })
 
+    it('finds native threads by project name, project root, or provider identity', () => {
+        const runner = makeSession({ id: 'runner', metadata: { flavor: 'codex', path: '/worktree' } })
+        const native = makeSession({
+            id: 'thread',
+            metadata: {
+                flavor: 'codex', path: '/worktree',
+                nativeCodex: { endpointId: 'host', threadId: 'thread', projectName: 'Field notes', projectPath: '/projects/journal', available: true },
+            },
+        })
+        for (const query of ['Field notes', '*projects/journal', 'Codex Native', 'codex-native']) {
+            expect(sessionMatchesQuery(native, query, 'host')).toBe(true)
+            expect(sessionMatchesQuery(runner, query, 'host')).toBe(false)
+        }
+    })
+
     it('still matches machine label substrings for shared callers', () => {
         const session = makeSession({
             id: 'docs',
