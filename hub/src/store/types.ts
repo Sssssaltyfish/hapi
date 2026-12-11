@@ -10,6 +10,7 @@ export type StoredSession = {
     createdAt: number
     updatedAt: number
     lastUserMessageAt?: number
+    lastActivityAt?: number
     pinned: boolean
     globalPinned: boolean
     metadata: unknown | null
@@ -73,7 +74,7 @@ export type StoredMessage = {
     /** 1 if the delivery reached the agent, 0 if handled locally, NULL if unknown (#1717). */
     agentDelivered?: number | null
     scheduledAt: number | null
-    /** Omitted for ordinary queued/delivered rows; set when steer outcome is unknown. */
+    /** Omitted for ordinary rows; native delivery is pending or unconfirmed. */
     deliveryState?: MessageDeliveryState
 }
 
