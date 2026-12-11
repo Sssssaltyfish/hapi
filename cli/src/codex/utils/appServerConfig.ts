@@ -1,4 +1,6 @@
 import type { EnhancedMode } from '../loop';
+import { codexAnnotatedRequest } from '@hapi/protocol/codexInputContext';
+import { toAppServerServiceTier } from '@hapi/protocol/codexNativeModels';
 import type { CodexCliOverrides } from './codexCliOverrides';
 import type { CodexMcpServersConfig } from './codexMcpServers';
 import { getCodexSystemPrompt } from './systemPrompt';
@@ -71,30 +73,6 @@ function resolveSandboxPolicyOverride(value: CodexCliOverrides['sandbox'] | unde
     }
 }
 
-// The Codex model catalog advertises the Fast tier with request id `'priority'`
-// (display name "Fast"); OpenAI's docs confirm the legacy `service_tier = "fast"`
-// maps to the request value `priority`. The app-server `serviceTier` override is
-// a raw request value and does not validate unknown strings, so sending `'fast'`
-// would be silently ignored — we must send the advertised `'priority'` id.
-const APP_SERVER_FAST_TIER = 'priority';
-
-/**
- * Translate HAPI's stored service-tier representation into the Codex
- * app-server `serviceTier` field for thread/turn params:
- * - `'fast'`     → `'priority'`  (the advertised Fast tier request value)
- * - `'standard'` → `null`        (explicit Standard tier)
- * - anything else / untouched → `undefined` (omit; use account default)
- */
-function toAppServerServiceTier(stored: string | null | undefined): string | null | undefined {
-    if (stored === 'fast') {
-        return APP_SERVER_FAST_TIER;
-    }
-    if (stored === 'standard') {
-        return null;
-    }
-    return undefined;
-}
-
 export function supportsReasoningSummary(model: string | undefined): boolean {
     const normalized = model?.trim().toLowerCase();
     if (!normalized) return true;
@@ -145,6 +123,22 @@ function mentionNameFromPath(path: string): string {
 export function buildUserInputFromMessage(
     message: string,
     skills: readonly SkillMetadata[] = []
+): UserInput[] {
+    return buildAnnotatedUserInput(message, skills) ?? buildPlainUserInputFromMessage(message, skills);
+}
+
+function buildAnnotatedUserInput(message: string, skills: readonly SkillMetadata[]): UserInput[] | null {
+    const annotated = codexAnnotatedRequest(message);
+    if (!annotated) return null;
+    return [
+        { type: 'text', text: annotated.text },
+        ...buildPlainUserInputFromMessage(annotated.body, skills).filter(input => input.type !== 'text')
+    ];
+}
+
+function buildPlainUserInputFromMessage(
+    message: string,
+    skills: readonly SkillMetadata[]
 ): UserInput[] {
     const inputs: UserInput[] = [];
     const skillMatch = /^\s*\$([^\s]+)(?=\s|$)/.exec(message);

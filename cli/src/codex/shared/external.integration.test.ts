@@ -1,13 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
-import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
-import { EventEmitter } from 'node:events';
-import type { Metadata, AgentState } from '@/api/types';
-import type { ApiSessionClient } from '@/api/apiSession';
-import type { SessionBootstrapResult } from '@/agent/sessionFactory';
+import { randomUUID } from 'node:crypto';
 import { CodexAppServerClient } from '../codexAppServerClient';
 import { initializeSharedClient } from './launch';
 import { record } from './gateway';
@@ -15,47 +11,6 @@ import { record } from './gateway';
 type Packet = { method: string; params: unknown };
 type ServerRequest = Packet & { id: string | number };
 type Peer = { client: CodexAppServerClient; notifications: Packet[]; requests: ServerRequest[] };
-
-const hub = vi.hoisted(() => ({ home: '', stripRuntime: false, sessions: new Map<string, BridgeSession>() }));
-class BridgeSession extends EventEmitter {
-    readonly sessionId: string; metadata: Metadata; state: AgentState = {};
-    messages: unknown[]; private seen: Set<string>; dead = false;
-    user?: (message: { content: { text: string } }, id?: string) => void;
-    rpc = new Map<string, (params: unknown) => Promise<unknown>>();
-    rpcHandlerManager = { registerHandler: (method: string, handler: (params: unknown) => Promise<unknown>) => { this.rpc.set(method, handler); } };
-    constructor(cwd: string, overrides: Partial<Metadata>, previous?: BridgeSession) {
-        super(); this.sessionId = previous?.sessionId ?? randomUUID(); this.messages = previous?.messages ?? []; this.seen = previous?.seen ?? new Set();
-        this.metadata = { path: cwd, host: 'test', machineId: 'test', hostPid: process.pid, ...previous?.metadata, ...overrides };
-    }
-    getMetadata() { return this.metadata; }
-    updateMetadata(fn: (value: Metadata) => Metadata) { this.metadata = fn(this.metadata); }
-    updateAgentState(fn: (value: AgentState) => AgentState) { this.state = fn(this.state); }
-    onUserMessage(fn: BridgeSession['user']) { this.user = fn; }
-    onCancelQueuedMessage() {} onRetryQueuedMessage() {} onReconnect() {}
-    sendAgentMessage(body: unknown, id?: string) { if (!id || !this.seen.has(id)) this.messages.push(body); if (id) this.seen.add(id); }
-    sendUserMessage(text: string) { this.messages.push({ user: text }); }
-    sendSessionEvent() {} emitMessagesConsumed() {} emitSteerIndeterminate() {} syncNativeQueuedMessage() {}
-    async setSteerDeliveryState() { return true; }
-    keepAlive() {} emitSessionReady() {} isPending() { return false; }
-    sendSessionDeath() { this.dead = true; } async flush() { return true; } async flushMetadata() { return true; } close() {}
-}
-vi.mock('@/configuration', () => ({ resolveHapiHomeDir: () => hub.home,
-    configuration: { get happyHomeDir() { return hub.home; }, apiUrl: 'http://mock-hub', cliApiToken: 'test' } }));
-vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn((...args: unknown[]) => { if (process.env.HAPI_TEST_DEBUG) console.error(...args); }), warn: vi.fn(), info: vi.fn() } }));
-vi.mock('@/runner/controlClient', () => ({ notifyRunnerSessionStarted: vi.fn(async () => ({})) }));
-vi.mock('@/api/api', () => ({ ApiClient: { create: async () => ({ getSession: async (id: string) => {
-    const session = hub.sessions.get(id); if (!session) throw new Error('Session not found');
-    return { id, namespace: 'test', metadata: hub.stripRuntime ? { ...session.metadata, codexRuntime: undefined } : session.metadata };
-} }) } }));
-vi.mock('@/agent/sessionFactory', () => {
-    const bootstrap = async (options: { workingDirectory: string; metadataOverrides: Partial<Metadata>; sessionId?: string }): Promise<SessionBootstrapResult> => {
-        const session = new BridgeSession(options.workingDirectory, options.metadataOverrides, options.sessionId ? hub.sessions.get(options.sessionId) : undefined);
-        hub.sessions.set(session.sessionId, session);
-        return { session: session as unknown as ApiSessionClient, workingDirectory: options.workingDirectory, metadata: session.metadata,
-            sessionInfo: { id: session.sessionId, namespace: 'test' } } as SessionBootstrapResult;
-    };
-    return { bootstrapSession: bootstrap, bootstrapExistingSession: bootstrap };
-});
 
 // P0 for externally owned engines: neither client goes through HAPI's gateway.
 // This verifies the native multi-client protocol, NOT the ChatGPT GUI. The real
@@ -71,7 +26,6 @@ describe.skipIf(process.env.HAPI_RUN_SHARED_CODEX_TESTS !== '1' || process.platf
     let modelRequests: Record<string, unknown>[];
     let answer: (request: Record<string, unknown>) => Promise<Record<string, unknown>>;
     const releases: Array<() => void> = [];
-    const workers: Array<{ abort: AbortController; running: Promise<unknown> }> = [];
 
     const message = (text: string) => ({ type: 'message', role: 'assistant', id: `msg_${randomUUID()}`,
         content: [{ type: 'output_text', text }] });
@@ -107,22 +61,9 @@ describe.skipIf(process.env.HAPI_RUN_SHARED_CODEX_TESTS !== '1' || process.platf
         await vi.waitFor(() => expect(peer.notifications).toContainEqual(expect.objectContaining({ method: 'turn/completed',
             params: expect.objectContaining({ turn: expect.objectContaining({ id: turnId, status: 'completed' }) }) })), { timeout: 15_000 });
     };
-    const attach = async (threadId: string, newView = false) => {
-        const { runAttachedRuntime } = await import('./attached');
-        const abort = new AbortController();
-        let ready!: (value: import('./attached').AttachedReady) => void;
-        const readiness = new Promise<import('./attached').AttachedReady>(resolve => { ready = resolve; });
-        const running = runAttachedRuntime({ endpoint, threadId, newView }, ready, abort.signal);
-        void running.catch(() => {});
-        workers.push({ abort, running });
-        const result = await Promise.race([readiness, running.then(() => { throw new Error('Bridge stopped before readiness'); })]);
-        return { ...result, abort, running, web: hub.sessions.get(result.sessionId)! };
-    };
-
     beforeEach(async () => {
         peers = []; modelRequests = []; engineLog = '';
         home = await mkdtemp('/tmp/hapi-external-');
-        hub.home = join(home, 'hapi'); hub.sessions.clear(); hub.stripRuntime = false;
         await chmod(home, 0o700);
         cwd = join(home, 'work');
         const codexHome = join(home, 'codex');
@@ -184,8 +125,6 @@ trust_level = "trusted"
 
     afterEach(async () => {
         for (const release of releases.splice(0)) release();
-        for (const worker of workers) worker.abort.abort();
-        await Promise.allSettled(workers.splice(0).map(worker => worker.running));
         await Promise.all(peers.map(peer => peer.client.disconnect()));
         // Only the fixture owns this PID. An attached runtime must never do this.
         if (engine?.pid && engine.exitCode === null && engine.signalCode === null) {
@@ -332,119 +271,4 @@ trust_level = "trusted"
         expect(engine!.exitCode).toBeNull();
     }, 45_000);
 
-    it('bridges an external engine without injection, preserves native work on detach and reuses the HAPI identity', async () => {
-        const desktop = await connect(); const threadId = await start(desktop);
-        const calls = vi.spyOn(CodexAppServerClient.prototype, 'request');
-        try {
-            const bridge = await attach(threadId);
-            expect(bridge.runtime).toMatchObject({ kind: 'attached', command: '', args: [] });
-            expect(bridge.runtime.serverPid).toBeUndefined();
-            expect(bridge.web.metadata.capabilities).toMatchObject({ terminal: false, concurrentClients: true,
-                conversationHistory: { forkCurrent: false, forkAtMessage: false, forkLatestCompleted: false, rewindToMessage: false } });
-            expect(calls.mock.calls.some(([method]) => ['thread/start', 'thread/metadata/update'].includes(method))).toBe(false);
-            // Invalid-ID capability probes do not carry settings, MCP or instructions.
-            expect(calls.mock.calls.filter(([method]) => method === 'thread/settings/update')
-                .every(([, params]) => record(params).threadId === '__hapi_capability_probe__')).toBe(true);
-            expect(calls.mock.calls.filter(([method]) => method === 'thread/resume')
-                .every(([, params]) => Object.keys(record(params)).every(key => ['threadId', 'excludeTurns'].includes(key)))).toBe(true);
-            expect(modelRequests).toHaveLength(0);
-
-            const hold = gate(); answer = async () => { await hold.waiting; return message('BRIDGED_DONE'); };
-            const turnId = await turn(desktop, threadId, 'DESKTOP_ACTIVE');
-            await vi.waitFor(() => expect(modelRequests).toHaveLength(1), { timeout: 15_000 });
-            bridge.web.user?.({ content: { text: 'MOBILE_QUEUED' } }, 'mobile-queued');
-            await vi.waitFor(async () => expect(JSON.stringify(await desktop.client.request('thread/queue/list', { threadId }))).toContain('MOBILE_QUEUED'));
-            const { runtimeControl } = await import('./frontend');
-            await runtimeControl(bridge.runtime, 'hapi/detach', bridge.sessionId);
-            await bridge.running;
-            expect(bridge.web.dead).toBe(true);
-            expect(bridge.web.metadata.codexRuntime?.state).toBe('detached');
-            expect(JSON.stringify(await desktop.client.request('thread/queue/list', { threadId }))).toContain('MOBILE_QUEUED');
-            expect(engine!.exitCode).toBeNull();
-            hold.release(); await completed(desktop, turnId);
-            await vi.waitFor(() => expect(desktop.notifications.filter(packet => packet.method === 'turn/completed')).toHaveLength(2), { timeout: 15_000 });
-
-            const reattached = await attach(threadId);
-            expect(reattached.sessionId).toBe(bridge.sessionId);
-            expect(reattached.web.messages).toContainEqual(expect.objectContaining({ type: 'message', message: 'BRIDGED_DONE' }));
-            expect(reattached.web.metadata.codexRuntime?.bindingId).toBe(bridge.web.metadata.codexRuntime?.bindingId);
-            const lastTurn = await turn(desktop, threadId, 'DESKTOP_AFTER_REATTACH');
-            await completed(desktop, lastTurn);
-            await vi.waitFor(() => expect(reattached.web.messages.filter(value => record(value).type === 'message')).toHaveLength(3));
-            expect(modelRequests).toHaveLength(3);
-        } finally { calls.mockRestore(); }
-    }, 60_000);
-
-    it('refuses an unloaded external thread before creating a HAPI session or sending resume', async () => {
-        const { runAttachedRuntime } = await import('./attached');
-        const calls = vi.spyOn(CodexAppServerClient.prototype, 'request');
-        try {
-            await expect(runAttachedRuntime({ endpoint, threadId: randomUUID() })).rejects.toThrow('not loaded');
-            expect(hub.sessions.size).toBe(0);
-            expect(calls.mock.calls.some(([method]) => method === 'thread/resume')).toBe(false);
-            expect(modelRequests).toHaveLength(0);
-        } finally { calls.mockRestore(); }
-    }, 30_000);
-
-    it('fails before exposing the native ID if an old Hub strips the attached marker', async () => {
-        const desktop = await connect(); const threadId = await start(desktop);
-        hub.stripRuntime = true;
-        const { runAttachedRuntime } = await import('./attached');
-        const calls = vi.spyOn(CodexAppServerClient.prototype, 'request');
-        try {
-            await expect(runAttachedRuntime({ endpoint, threadId })).rejects.toThrow('does not preserve');
-            const session = [...hub.sessions.values()][0];
-            expect(session.dead).toBe(true);
-            expect(session.metadata.codexSessionId).toBeUndefined();
-            expect(calls.mock.calls.some(([method]) => method === 'thread/resume')).toBe(false);
-            expect(modelRequests).toHaveLength(0);
-        } finally { calls.mockRestore(); }
-    }, 30_000);
-
-    it('ends only the bridge when the desktop archives its root, keeping sibling threads and engine alive', async () => {
-        const desktop = await connect(); const threadId = await start(desktop); const sibling = await start(desktop);
-        const bridge = await attach(threadId);
-        await desktop.client.request('thread/archive', { threadId });
-        await bridge.running;
-        expect(bridge.web.metadata.lifecycleState).toBe('archived');
-        expect(engine!.exitCode).toBeNull();
-        expect(record(await desktop.client.request('thread/loaded/list', {})).data).toContain(sibling);
-    }, 30_000);
-
-    it('freezes a mismatched durable view and only --new-view creates a distinct, reusable projection', async () => {
-        const desktop = await connect(); const threadId = await start(desktop);
-        const bridge = await attach(threadId);
-        const turnId = await turn(desktop, threadId, 'CHECKPOINT_BASELINE'); await completed(desktop, turnId);
-        const checkpoint = join(hub.home, 'codex-runtimes', 'attached-history', `${bridge.sessionId}-${createHash('sha256').update(threadId).digest('hex')}.json`);
-        await vi.waitFor(async () => expect(JSON.parse(await readFile(checkpoint, 'utf8'))).toContainEqual(expect.objectContaining({ id: turnId, hash: expect.any(String) })));
-        bridge.abort.abort(); await bridge.running;
-        // Simulate a durable checkpoint whose native prefix no longer exists
-        // (the same admission path as a rewrite missed while detached).
-        await writeFile(checkpoint, JSON.stringify([{ id: 'previous-native-turn', hash: 'previous-content' }]));
-        const { runAttachedRuntime } = await import('./attached');
-        await expect(runAttachedRuntime({ endpoint, threadId })).rejects.toThrow('Native history changed');
-        expect(hub.sessions.get(bridge.sessionId)!.metadata).toMatchObject({ conversationHistoryDiverged: true,
-            codexRuntime: { state: 'history-changed' } });
-        const replacement = await attach(threadId, true);
-        expect(replacement.sessionId).not.toBe(bridge.sessionId);
-        expect(replacement.web.metadata.codexRuntime?.bindingId).not.toBe(bridge.web.metadata.codexRuntime?.bindingId);
-        expect(replacement.web.messages).toContainEqual(expect.objectContaining({ type: 'message', message: 'EXTERNAL_MOCK_DONE' }));
-        replacement.abort.abort(); await replacement.running;
-        const again = await attach(threadId);
-        expect(again.sessionId).toBe(replacement.sessionId);
-        expect(modelRequests).toHaveLength(1); expect(engine!.exitCode).toBeNull();
-    }, 45_000);
-
-    it('freezes immediately on a real native revert while leaving the external engine alive', async context => {
-        const desktop = await connect(); const threadId = await start(desktop);
-        const turnId = await turn(desktop, threadId, 'BEFORE_NATIVE_REVERT'); await completed(desktop, turnId);
-        const native = record(record(await desktop.client.request('thread/read', { threadId, includeTurns: false })).thread);
-        if (native.historyMode !== 'paginated') context.skip('Native binary predates paginated thread/revert');
-        const bridge = await attach(threadId);
-        await desktop.client.request('thread/revert', { threadId, beforeTurnId: turnId });
-        await bridge.running;
-        expect(bridge.web.metadata).toMatchObject({ conversationHistoryDiverged: true, codexRuntime: { state: 'history-changed' } });
-        expect(bridge.web.messages).toContainEqual(expect.objectContaining({ type: 'message', message: 'EXTERNAL_MOCK_DONE' }));
-        expect(engine!.exitCode).toBeNull();
-    }, 30_000);
 });

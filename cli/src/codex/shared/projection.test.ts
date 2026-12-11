@@ -38,6 +38,17 @@ describe('shared history projection', () => {
         ]);
     });
 
+    it('publishes growing answers before completion with one renderer ID', async () => {
+        const sendAgentMessage = vi.fn()
+        const session = { sendAgentMessage, getMetadata: () => ({}) } as unknown as ApiSessionClient
+        const projection = new SharedCodexProjection(session, 'thread', async () => {})
+        const params = { threadId: 'thread', turnId: 't', itemId: 'm' }
+        for (const at of [0, 100, 600]) await projection.notification('item/agentMessage/delta', { ...params, delta: 'x' }, undefined, at)
+        expect(sendAgentMessage.mock.calls.map(([body]) => body.message)).toEqual(['x', 'xxx'])
+        await projection.notification('item/completed', { ...params, item: { id: 'm', type: 'agentMessage', text: 'final' } })
+        expect(sendAgentMessage.mock.calls.map(([body]) => body.id)).toEqual(Array(3).fill('codex:thread:t:m:agent_message'))
+        expect(sendAgentMessage.mock.calls.at(-1)?.[0].message).toBe('final')
+    })
     it('projects accepted batch members under their original IDs and one native turn', async () => {
         let metadata: Record<string, unknown> = {};
         const user = vi.fn();
@@ -204,6 +215,18 @@ describe('shared history projection', () => {
         await projection.history({ turns: [{ id: 'turn', status: 'completed', items }] });
         expect(results().map(body => body.is_error)).toEqual([true, true, true, false]);
     });
+    it('replays native timestamps and acknowledges the first user input once across item start and completion', async () => {
+        const send = vi.fn(), user = vi.fn(), committed = vi.fn(async () => {});
+        const session = { getMetadata: () => ({}), updateMetadata() {}, sendAgentMessage: send, sendUserMessage: user } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', committed);
+        const content = [{ type: 'text', text: 'Question' }];
+        await projection.history({ turns: [{ id: 'turn', startedAt: 1, completedAt: 3, status: 'completed', items: [
+            { type: 'userMessage', id: 'prompt', content }, { type: 'agentMessage', id: 'answer', text: 'Final answer' }
+        ] }] });
+        expect(user.mock.calls).toEqual([['Question', undefined, 'codex:thread:user:prompt', 1000]]);
+        expect(committed).toHaveBeenCalledWith('codex:thread:user:prompt', content, 1000);
+        expect(send).toHaveBeenCalledWith(expect.objectContaining({ message: 'Final answer' }), expect.any(String), 3000);
+    });
     it.each([undefined, 'root'])('publishes only final summaries in live output and history replay (parent: %s)', async parentThreadId => {
         const send = vi.fn();
         const session = { getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
@@ -225,6 +248,7 @@ describe('shared history projection', () => {
         projection.reset(); send.mockClear();
         await projection.history({ turns: [{ id: 'turn', status: 'completed', items }] });
         expect(send.mock.calls.filter(([body]) => body.type !== 'agent-run-update')).toEqual(live);
+        if (parentThreadId) expect(send.mock.lastCall?.[0]).toMatchObject({ type: 'agent-run-update', status: 'completed' });
     });
 
     it('keeps plan cards distinct across native turns and stable within each turn', async () => {

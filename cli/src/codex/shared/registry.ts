@@ -11,7 +11,7 @@ import { withSettingsFileLock } from '@hapi/protocol/settingsFileLock';
 
 const RuntimeSchema = z.object({
     id: z.string(), pid: z.number().int().positive(), marker: z.string(),
-    kind: z.literal('attached').optional(), nativeEndpoint: z.string().optional(), attachedAt: z.number().optional(), supersedes: z.string().optional(),
+    kind: z.literal('attached').optional(),
     serverPid: z.number().int().positive().optional(), serverMarker: z.string().optional(),
     endpoint: z.string(), token: z.string().optional(),
     command: z.string(), args: z.array(z.string()), codexHome: z.string(), hub: z.string(), authHash: z.string(),
@@ -85,7 +85,7 @@ export async function saveRuntime(record: CodexRuntimeRecord): Promise<void> {
 
 /** The store-wide lock spans cold resume, not merely registry writes. */
 export async function withThreadOwnership<T>(home: string, threadId: string, ownId: string, work: () => Promise<T>,
-    onPreflightRejected?: (error: unknown) => Promise<T>, intent: 'owned' | 'attached' = 'owned'): Promise<T> {
+    onPreflightRejected?: (error: unknown) => Promise<T>): Promise<T> {
     const directory = join(home, 'hapi-runtime-owners');
     await mkdir(directory, { recursive: true, mode: 0o700 });
     return withSettingsFileLock(join(directory, 'ownership'), async () => {
@@ -96,13 +96,10 @@ export async function withThreadOwnership<T>(home: string, threadId: string, own
                     throw new Error(`Codex runtime ${owner.id} has an unconfirmed creation. Inspect/stop that runtime before cold resume; its thread ID may be unknown.`);
                 }
                 const match = Object.entries(owner.sessions).find(([, session]) => session.threadId === threadId
-                    && (session.active || owner.kind === 'attached' || intent === 'attached'));
+                    && (session.active || owner.kind === 'attached'));
                 if (!match) continue;
-                if (owner.kind === 'attached' && intent === 'owned') {
-                    throw new Error('Externally attached thread: use hapi attach, never cold-resume it into an owned runtime');
-                }
-                if (owner.kind !== 'attached' && intent === 'attached') {
-                    throw new Error('Thread has an owned HAPI binding. Fork it in the external desktop before attaching; no automatic migration.');
+                if (owner.kind === 'attached') {
+                    throw new Error('This Desktop thread already has a native binding. Use hapi attach to select it.');
                 }
                 if (!match[1].active) continue;
                 const orphanAlive = owner.serverPid && generationMayBeAlive(owner.serverPid, owner.serverMarker);
@@ -130,17 +127,6 @@ export async function findColdBinding(home: string, threadId: string): Promise<s
         if (owner.kind === 'attached') continue;
         if (owner.codexHome !== home || owner.hub !== configuration.apiUrl || owner.authHash !== runtimeAuthHash()) continue;
         const match = Object.entries(owner.sessions).find(([, session]) => session.threadId === threadId);
-        if (match) return match[0];
-    }
-    return undefined;
-}
-
-export async function findAttachedBinding(home: string, threadId: string): Promise<string | undefined> {
-    const owners = (await readRuntimes({ strict: true })).filter(owner => owner.kind === 'attached' && owner.codexHome === home
-        && owner.hub === configuration.apiUrl && owner.authHash === runtimeAuthHash());
-    const retired = new Set(owners.map(owner => owner.supersedes).filter(id => id !== undefined));
-    for (const owner of owners) {
-        const match = Object.entries(owner.sessions).find(([id, binding]) => binding.threadId === threadId && !retired.has(id));
         if (match) return match[0];
     }
     return undefined;

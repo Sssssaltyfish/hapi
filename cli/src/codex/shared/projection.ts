@@ -5,6 +5,7 @@ import type { ApiSessionClient } from '@/api/apiSession';
 import { normalizeSessionDisplayTitle } from '@/agent/sessionDisplayRename';
 import { registerGeneratedImageFromPath } from '@/modules/common/generatedImages';
 import { AppServerEventConverter } from '../utils/appServerEventConverter';
+import { codexAssistantText } from '../utils/assistantText';
 import { record, string } from './gateway';
 import { codexPlanProposalId } from './plan';
 import { CodexCompactionSummaryLookup } from '../utils/codexCompactionSummary';
@@ -55,6 +56,7 @@ export class SharedCodexProjection {
     private readonly roundDuration = new CodexRoundDuration();
     private readonly generation = new CodexGenerationLedger();
     private readonly emitted = new Set<string>();
+    private readonly liveText = new Map<string, { sentAt: number; phase?: unknown }>();
     private readonly turns = new Map<string, string>();
     private readonly turnModels = new Map<string, string>();
     // Unlike transcript emission, title side effects survive reset/replay.
@@ -67,7 +69,7 @@ export class SharedCodexProjection {
     private readonly compactionSummaries: CodexCompactionSummaryLookup;
     private summaryThread: unknown;
     constructor(private readonly session: ApiSessionClient, readonly threadId: string,
-        private readonly committed: (id: string, content?: unknown) => Promise<void | Array<{ id: string; input: unknown }>>,
+        private readonly committed: (id: string, content?: unknown, invokedAt?: number) => Promise<void | Array<{ id: string; input: unknown }>>,
         private readonly parentThreadId?: string, private readonly readSummaryThread?: () => Promise<unknown>,
         private readonly observeItem?: (threadId: string, item: unknown) => void) {
         this.compactionSummaries = new CodexCompactionSummaryLookup(threadId);
@@ -78,7 +80,7 @@ export class SharedCodexProjection {
     // Transport replay clears emission state, not child ordering: queued native
     // events can drain before the replacement snapshot arrives. Reverted native
     // history uses a new projection/view instead of this reconnect path.
-    reset(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.generation.reset(); }
+    reset(): void { this.resetAfterHubReconnect(); this.generation.reset(); }
 
     /**
      * Hub-only reconnect variant: replay final history with stable IDs, but
@@ -87,15 +89,17 @@ export class SharedCodexProjection {
      * Only an app-server reconnect may drop the ledger (reset), because the
      * resumed turn re-announces itself and re-measures from its own start.
      */
-    resetAfterHubReconnect(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); }
-    private send(body: Record<string, unknown>, key: string): void {
+    resetAfterHubReconnect(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.liveText.clear(); }
+    private send(body: Record<string, unknown>, key: string, createdAt?: number): void {
         if (this.emitted.has(key)) return;
         this.emitted.add(key);
         const id = `codex:${this.threadId}:${key}`;
-        this.session.sendAgentMessage(this.parentThreadId && !String(body.type).startsWith('agent-run-') ? {
+        const message = this.parentThreadId && !String(body.type).startsWith('agent-run-') ? {
             type: 'agent-run-trace', agentId: this.threadId, cardId: `codex-agent:${this.threadId}`, message: { ...body, id }, id,
             scope: { role: 'child', threadId: this.threadId, parentThreadId: this.parentThreadId }, scope_role: 'child'
-        } : { ...body, id }, id);
+        } : { ...body, id };
+        if (createdAt === undefined) this.session.sendAgentMessage(message, id);
+        else this.session.sendAgentMessage(message, id, createdAt);
     }
 
     private projectChildLifecycle(method: 'turn/started' | 'turn/completed', turn: Record<string, unknown>, turnId: string | undefined, fromHistory: boolean): void {
@@ -170,14 +174,16 @@ export class SharedCodexProjection {
         }
     }
 
-    private async project(method: string, params: unknown, modelAtReceipt?: string, fromHistory = false, receivedAt = Date.now()): Promise<void> {
+    private async project(method: string, params: unknown, modelAtReceipt?: string, fromHistory = false, timestamp?: number): Promise<void> {
+        const receivedAt = timestamp ?? Date.now();
+        const createdAt = fromHistory ? timestamp : undefined;
         if (method.startsWith('codex/event/')) return;
         const p = record(params);
         const item = record(p.item);
         const turnId = string(p.turnId) ?? string(record(p.turn).id);
         const send = (body: Record<string, unknown>, key: string) => this.send({
             ...body, ...(turnId ? { turn_id: turnId } : {})
-        }, key);
+        }, key, createdAt);
         const asyncQuestions = asyncQuestionsForItem(this.threadId, item);
         if (asyncQuestions.length) {
             if (method === 'item/completed') {
@@ -198,17 +204,24 @@ export class SharedCodexProjection {
             this.turnModels.set(turnId, string(p.toModel)!);
         }
         const itemId = string(item.id) ?? string(p.itemId);
+        if (!this.parentThreadId && itemId && item.type === 'agentMessage' && method === 'item/started') {
+            this.liveText.set(itemId, { sentAt: -Infinity, phase: item.phase });
+        }
         if (!this.parentThreadId && (method === 'item/started' || method === 'item/completed') && item.type === 'userMessage') {
             const id = string(item.clientId ?? item.clientUserMessageId) ?? (itemId ? `codex:${this.threadId}:user:${itemId}` : undefined);
-            if (id) {
-                const aliases = await this.committed(id, item.content);
+            if (id && !this.emitted.has(`user:${id}`)) {
+                const aliases = createdAt === undefined ? await this.committed(id, item.content) : await this.committed(id, item.content, createdAt);
+                if (!aliases || aliases.length) this.emitted.add(`user:${id}`);
                 for (const member of aliases ?? [{ id, input: item.content }]) {
                     const firstInTurn = turnId ? [...this.turns].find(([, value]) => value === turnId)?.[0] : undefined;
                     if (turnId) this.turns.set(member.id, turnId);
                     const text = inputText(member.input);
                     const replies = asyncQuestionReplies(text);
                     const displayText = replies.length ? replies.map(reply => [reply.question, reply.answer].filter(Boolean).join('\n')).join('\n\n') : text;
-                    if (displayText) this.session.sendUserMessage(displayText, undefined, member.id);
+                    if (displayText) {
+                        if (createdAt === undefined) this.session.sendUserMessage(displayText, undefined, member.id);
+                        else this.session.sendUserMessage(displayText, undefined, member.id, createdAt);
+                    }
                     this.session.updateMetadata(metadata => ({ ...metadata, conversationHistoryTurns: Object.fromEntries(this.turns),
                         ...(turnId && (!firstInTurn || firstInTurn === member.id) ? {
                             conversationHistoryPoints: { ...metadata.conversationHistoryPoints, [member.id]: true }
@@ -221,6 +234,8 @@ export class SharedCodexProjection {
             this.projectChildLifecycle(method, record(p.turn), turnId, fromHistory);
         }
         const events = this.converter.handleNotification(method, params);
+        if (method === 'item/completed' && itemId) this.liveText.delete(itemId);
+        if (method === 'turn/completed') this.liveText.clear();
         // Only a live root-turn feed reaches the generation ledger: history
         // replays re-project old items, and child threads summarize nowhere.
         const liveRound = !fromHistory && !this.parentThreadId;
@@ -228,7 +243,17 @@ export class SharedCodexProjection {
             if (liveRound) this.observeGenerationEvent(event, receivedAt);
             const callId = string(event.call_id);
             const key = `${turnId ?? 'thread'}:${itemId ?? callId ?? createHash('sha256').update(JSON.stringify(event)).digest('hex')}:${event.type}`;
-            if (event.type === 'agent_message') send({ type: 'message', message: event.message }, key);
+            if (event.type === 'agent_message_delta' && liveRound && itemId) {
+                const state = this.liveText.get(itemId) ?? { sentAt: -Infinity };
+                if (receivedAt - state.sentAt < 500) continue;
+                const text = codexAssistantText(this.converter.bufferedAssistantText(itemId) ?? '', state.phase);
+                if (text) {
+                    this.session.sendAgentMessage({ type: 'message', message: text, live: true, streamSnapshot: true,
+                        id: `codex:${this.threadId}:${turnId ?? 'thread'}:${itemId}:agent_message`, turn_id: turnId });
+                    this.liveText.set(itemId, { ...state, sentAt: receivedAt });
+                }
+            }
+            else if (event.type === 'agent_message') send({ type: 'message', message: event.message }, key);
             else if (event.type === 'agent_reasoning') send({ type: 'reasoning', message: event.text }, key);
             else if (event.type === 'exec_command_begin' && callId) {
                 send({ type: 'tool-call', name: 'CodexBash', callId, input: event }, key);
@@ -315,7 +340,8 @@ export class SharedCodexProjection {
             for (const [agentId, state] of Object.entries(states)) {
                 const status = string(record(state).status) ?? 'running';
                 send({ type: 'agent-run-update', agentId, cardId: `codex-agent:${agentId}`,
-                    status: status === 'completed' ? 'completed' : status === 'errored' ? 'failed' : 'running',
+                    status: status === 'completed' || status === 'shutdown' ? 'completed'
+                        : status === 'errored' || status === 'notFound' ? 'failed' : 'running',
                     summary: record(state).message, input: item, scope: { role: 'child', threadId: agentId, parentThreadId: this.threadId }, scope_role: 'child', thread_id: agentId
                 }, `agent:${agentId}:${itemId}:${method}:${JSON.stringify(state)}`);
             }
@@ -397,7 +423,9 @@ export class SharedCodexProjection {
                 if (!this.parentThreadId && string(record(item).id) && pendingTitle && !this.completedTitles.has(titleKey)) {
                     this.pendingTitles.set(titleKey, pendingTitle);
                 }
-                await this.project('item/started', params, undefined, true);
+                const startedAt = typeof turn.startedAt === 'number' ? turn.startedAt * 1000 : undefined;
+                const completedAt = typeof turn.completedAt === 'number' ? turn.completedAt * 1000 : startedAt;
+                await this.project('item/started', params, undefined, true, startedAt);
                 // Active snapshots can contain partial assistant text. Do not
                 // settle it under the final stable id and suppress completion.
                 if (turn.status !== 'inProgress' || record(item).status === 'completed' || record(item).type === 'userMessage'
@@ -410,7 +438,7 @@ export class SharedCodexProjection {
                         }
                         this.pendingTitles.delete(titleKey);
                     }
-                    await this.project('item/completed', params, undefined, true);
+                    await this.project('item/completed', params, undefined, true, completedAt);
                 }
             }
         }
@@ -447,4 +475,5 @@ export class SharedCodexProjection {
             });
         }
     }
+
 }

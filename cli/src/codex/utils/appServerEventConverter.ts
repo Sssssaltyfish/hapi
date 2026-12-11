@@ -491,7 +491,7 @@ export class AppServerEventConverter {
     private readonly completedAgentMessageItems = new Set<string>();
     private readonly completedReasoningItems = new Set<string>();
     private readonly reasoningSectionBreakKeys = new Set<string>();
-    private readonly lastAgentMessageDeltaByItemId = new Map<string, string>();
+    private readonly lastAgentMessageDeltaByItemId = new Map<string, { source: string; delta: string }>();
     private readonly lastReasoningDeltaByItemId = new Map<string, string>();
     private readonly lastCommandOutputDeltaByItemId = new Map<string, string>();
     private readonly rawAgentToolCallIds = new Set<string>();
@@ -559,7 +559,7 @@ export class AppServerEventConverter {
             const itemId = asString(msg.item_id ?? msg.itemId ?? msg.id) ?? 'agent-message';
             const delta = asString(msg.delta ?? msg.text ?? msg.message);
             if (!delta) return [];
-            return this.handleNotification('item/agentMessage/delta', { itemId, delta, ...msgScope });
+            return this.handleNotification('item/agentMessage/delta', { itemId, delta, ...msgScope }, msgType);
         }
 
         if (msgType === 'reasoning_content_delta') {
@@ -642,7 +642,11 @@ export class AppServerEventConverter {
         return addEventScope([msg as ConvertedEvent], msgScope);
     }
 
-    handleNotification(method: string, params: unknown): ConvertedEvent[] {
+    bufferedAssistantText(itemId: string): string | undefined {
+        return this.agentMessageBuffers.get(itemId);
+    }
+
+    handleNotification(method: string, params: unknown, source = method): ConvertedEvent[] {
         const events: ConvertedEvent[] = [];
         const paramsRecord = asRecord(params) ?? {};
         const eventScope = extractEventScope(paramsRecord);
@@ -898,10 +902,12 @@ export class AppServerEventConverter {
             const delta = asString(paramsRecord.delta ?? paramsRecord.text ?? paramsRecord.message);
             if (itemId && delta) {
                 const lastDelta = this.lastAgentMessageDeltaByItemId.get(itemId);
-                if (lastDelta === delta) {
+                if (this.completedAgentMessageItems.has(itemId)) return events;
+                if (lastDelta && lastDelta.source !== source && lastDelta.delta === delta) {
+                    this.lastAgentMessageDeltaByItemId.delete(itemId);
                     return events;
                 }
-                this.lastAgentMessageDeltaByItemId.set(itemId, delta);
+                this.lastAgentMessageDeltaByItemId.set(itemId, { source, delta });
                 const prev = this.agentMessageBuffers.get(itemId) ?? '';
                 this.agentMessageBuffers.set(itemId, prev + delta);
                 events.push(scoped({ type: 'agent_message_delta' }));
@@ -992,6 +998,10 @@ export class AppServerEventConverter {
             }
 
             if (itemType === 'agentmessage') {
+                if (method === 'item/started' && !this.agentMessageBuffers.has(itemId) && !this.completedAgentMessageItems.has(itemId)) {
+                    const initial = extractItemText(item);
+                    if (initial) this.agentMessageBuffers.set(itemId, initial);
+                }
                 if (method === 'item/completed') {
                     if (this.completedAgentMessageItems.has(itemId)) {
                         return events;
