@@ -1,22 +1,21 @@
-import { clearDraft } from '@/lib/composer-drafts'
-import { clearDraftAttachments } from '@/lib/composer-attachment-drafts'
+import { clearDraft, getSavedDraftRevision } from '@/lib/composer-drafts'
+import { removeSentDraftAttachments } from '@/lib/composer-attachment-drafts'
 
-function clearComposerDraft(sessionId: string): void {
-    clearDraft(sessionId)
-    clearDraftAttachments(sessionId)
+export function captureDraftForSend(sessionId: string, attachmentIds: readonly string[], ownsText = true) {
+    return {
+        sessionId,
+        savedRevision: ownsText ? getSavedDraftRevision(sessionId) : undefined,
+        attachmentIds,
+    }
 }
 
-/**
- * Clear draft(s) after a successful send.
- * When `resolveSessionId` swaps the session (e.g. inactive → resumed),
- * the sent ID differs from the route's session ID, so both must be cleared.
- */
-export function clearDraftsAfterSend(
-    sentSessionId: string,
-    routeSessionId: string | null,
-): void {
-    clearComposerDraft(sentSessionId)
-    if (routeSessionId && sentSessionId !== routeSessionId) {
-        clearComposerDraft(routeSessionId)
+export type SentComposerDraft = ReturnType<typeof captureDraftForSend>
+
+export function clearDraftsAfterSend(drafts: readonly SentComposerDraft[]): void {
+    for (const { sessionId, savedRevision, attachmentIds } of drafts) {
+        if (savedRevision !== undefined && getSavedDraftRevision(sessionId) === savedRevision) {
+            clearDraft(sessionId)
+        }
+        void removeSentDraftAttachments(sessionId, attachmentIds)
     }
 }

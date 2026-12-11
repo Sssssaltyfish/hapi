@@ -6,16 +6,35 @@ type DraftsMap = Record<string, string>
 let cache: DraftsMap | null = null
 
 let revision = 0
-const revisions = new Map<string, number>()
+const revisions = new Map<string, { edited: number; saved?: number }>()
+const listeners = new Set<() => void>()
+
+export function subscribeDrafts(listener: () => void): () => void {
+    listeners.add(listener)
+    return () => { listeners.delete(listener) }
+}
 
 export function getDraftRevision(sessionId: string): number {
     // An evicted revision must never match an older pending send.
-    return revisions.get(sessionId) ?? revision
+    return revisions.get(sessionId)?.edited ?? revision
 }
 
 export function markDraftEdited(sessionId: string): void {
+    updateDraftRevision(sessionId, false)
+}
+
+/** Changes to the saved text, independent of the live composer's send reset. */
+export function getSavedDraftRevision(sessionId: string): number | undefined {
+    if (!getDraft(sessionId)) return undefined
+    if (revisions.get(sessionId)?.saved === undefined) updateDraftRevision(sessionId, true)
+    return revisions.get(sessionId)?.saved
+}
+
+function updateDraftRevision(sessionId: string, saved: boolean): void {
+    const previousSaved = revisions.get(sessionId)?.saved
     revisions.delete(sessionId)
-    revisions.set(sessionId, ++revision)
+    const edited = ++revision
+    revisions.set(sessionId, { edited, saved: saved ? edited : previousSaved })
     if (revisions.size > MAX_DRAFTS) {
         const oldest = revisions.keys().next().value
         if (oldest !== undefined) revisions.delete(oldest)
@@ -53,7 +72,7 @@ function hydrate(): DraftsMap {
             if (key.trim().length === 0) continue
             if (typeof value !== 'string') continue
             result[key] = value
-            markDraftEdited(key)
+            updateDraftRevision(key, true)
         }
         cache = result
         return cache
@@ -90,9 +109,9 @@ export function getDraft(sessionId: string): string {
 }
 
 export function saveDraft(sessionId: string, text: string): void {
-    markDraftEdited(sessionId)
     const trimmed = text.trim()
     const drafts = hydrate()
+    updateDraftRevision(sessionId, drafts[sessionId] !== (trimmed ? text : undefined))
     if (!trimmed) {
         delete drafts[sessionId]
     } else {
@@ -101,11 +120,13 @@ export function saveDraft(sessionId: string, text: string): void {
         drafts[sessionId] = text
     }
     persist()
+    for (const listener of listeners) listener()
 }
 
 export function clearDraft(sessionId: string): void {
-    markDraftEdited(sessionId)
     const drafts = hydrate()
+    updateDraftRevision(sessionId, drafts[sessionId] !== undefined)
     delete drafts[sessionId]
     persist()
+    for (const listener of listeners) listener()
 }

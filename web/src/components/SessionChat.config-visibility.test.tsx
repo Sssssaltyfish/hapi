@@ -43,6 +43,7 @@ if (typeof Element.prototype.scrollTo !== 'function') {
 const ok = (extra: Record<string, unknown> = {}) => ({ success: true, ...extra })
 
 const api = {
+    getConversationCacheScope: () => ({ key: 'test', persistent: false }),
     getSessionCodexModels: vi.fn(async () => ok({ models: [] })),
     getMachineCodexModels: vi.fn(async () => ok({ models: [] })),
     getSessionCursorModels: vi.fn(async () => ok({ availableModels: [], currentModelId: null })),

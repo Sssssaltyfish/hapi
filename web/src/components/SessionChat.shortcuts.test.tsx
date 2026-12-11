@@ -36,6 +36,7 @@ it('cycles DSH reasoning effort from the value applied to the session', async ()
     setChatShortcuts({ ...DEFAULT_CHAT_SHORTCUTS, effort: 'alt+e' })
     const setModelReasoningEffort = vi.fn<(id: string, effort: string | null) => Promise<void>>().mockResolvedValue(undefined)
     const api = {
+        getConversationCacheScope: () => ({ key: 'test', persistent: false }),
         setModelReasoningEffort,
         getSessionDshModels: vi.fn(async () => ({ success: true, availableModels: [], currentModelId: null })),
         fetchTranscriptionProviders: vi.fn(async () => []),

@@ -32,6 +32,7 @@ import {
     type SessionMentionTooltipModel,
 } from '@/lib/sessionReference'
 import { SessionRowSummary } from '@/components/SessionRowSummary'
+import { shortSessionId } from '@/lib/sessionTitle'
 import type { SessionSummary } from '@/types/api'
 
 export type RichComposerInputHandle = {
@@ -49,6 +50,7 @@ export type RichComposerInputHandle = {
     applyPlainSuggestion: (
         suggestionText: string,
         prefixes?: string[],
+        addSpace?: boolean,
         skillNames?: readonly string[]
     ) => { text: string; selection: ComposerSelection }
 }
@@ -98,9 +100,9 @@ function createMentionSpan(
     span.dataset.sessionTitle = title
     span.dataset.composerMention = 'session'
     span.className =
-        'mx-0.5 inline-flex max-w-[16rem] items-baseline rounded-md bg-[var(--app-subtle-bg)] px-1.5 py-0.5 align-baseline text-[0.95em] font-medium text-[var(--app-link)]'
+        'mx-0.5 inline-flex max-w-[min(12rem,calc(100%_-_0.25rem))] items-baseline rounded-md bg-[var(--app-subtle-bg)] px-1.5 py-0.5 align-baseline text-[0.95em] font-medium text-[var(--app-link)]'
     const label = document.createElement('span')
-    label.textContent = `@${title || id.slice(0, 8)}`
+    label.textContent = `@${title || shortSessionId(id)}`
     // Truncation lives on the inner label so the pill's own baseline stays a
     // text baseline (an overflow≠visible inline-block would align by its
     // bottom edge instead).
@@ -115,33 +117,6 @@ function createMentionSpan(
 const BLOCK_TAGS = new Set(['DIV', 'P', 'LI', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE'])
 /** Zero-width pad so a trailing linebreak keeps a caret line-box (pre-wrap / br). */
 const CARET_PAD = '\u200B'
-const PLACEHOLDER_MAX_FONT_SIZE_PX = 16
-const PLACEHOLDER_FIT_GUTTER_PX = 1
-
-export function fitSingleLineFontSize(
-    availableWidth: number,
-    contentWidth: number,
-    maxFontSize = PLACEHOLDER_MAX_FONT_SIZE_PX
-): number {
-    const resolvedMaxFontSize = Number.isFinite(maxFontSize) && maxFontSize > 0
-        ? maxFontSize
-        : PLACEHOLDER_MAX_FONT_SIZE_PX
-    if (
-        !Number.isFinite(availableWidth)
-        || !Number.isFinite(contentWidth)
-        || availableWidth <= 0
-        || contentWidth <= 0
-        || contentWidth <= availableWidth
-    ) {
-        return resolvedMaxFontSize
-    }
-
-    // Keep a tiny buffer for fractional glyph metrics: scrollWidth is rounded
-    // to an integer, while the browser can paint glyphs on sub-pixels.
-    return resolvedMaxFontSize
-        * Math.max(0, availableWidth - PLACEHOLDER_FIT_GUTTER_PX)
-        / contentWidth
-}
 
 function stripCaretPad(text: string): string {
     return text.replaceAll(CARET_PAD, '')
@@ -269,7 +244,7 @@ function mapComposerEditorDom(root: HTMLElement): ComposerDomMapping {
                 segments.push({
                     type: 'session',
                     id,
-                    title: el.dataset.sessionTitle || id.slice(0, 8),
+                    title: el.dataset.sessionTitle || shortSessionId(id),
                 })
                 mirrorLength += 1
             }
@@ -692,6 +667,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
     ref
 ) {
     const rootRef = useRef<HTMLDivElement>(null)
+    const caretOnFocus = useRef<ComposerSelection | null>(null)
     // null until first sync/emit so mount-time `value` always paints into the DOM.
     const lastEmittedRef = useRef<string | null>(null)
     const composingRef = useRef(false)
@@ -766,6 +742,22 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         }
     }, [onMirrorChange, onValueChange])
 
+    const emitSelection = useCallback(() => {
+        const root = rootRef.current
+        if (!root || composingRef.current || !root.contains(document.activeElement)) return
+        const selection = window.getSelection()
+        if (!selection?.rangeCount || !root.contains(selection.anchorNode) || !root.contains(selection.focusNode)) return
+        onMirrorChange({
+            text: mirrorComposerSegments(segmentsFromEditor(root)),
+            selection: getMirrorSelection(root),
+        })
+    }, [onMirrorChange])
+
+    useEffect(() => {
+        document.addEventListener('selectionchange', emitSelection)
+        return () => document.removeEventListener('selectionchange', emitSelection)
+    }, [emitSelection])
+
     const recordNativeEdit = useCallback((root: HTMLElement, inputType: string) => {
         const kind = inputType.startsWith('insert')
             ? 'insert'
@@ -815,9 +807,11 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         // Placing a Selection inside contenteditable focuses it in Blink/WebKit —
         // skip when the editor is not already focused (draft restore / queue edit).
         const hadFocus = root.contains(document.activeElement)
+        caretOnFocus.current = !hadFocus && !selection && mirror.length ? sel : null
         if (hadFocus || selection) {
             setMirrorSelection(root, sel)
         }
+        if (!selection && next) root.scrollTop = root.scrollHeight
         onMirrorChange({ text: mirror, selection: sel })
     }, [clearMentionTooltip, onMirrorChange, renderEditorSegments])
 
@@ -885,14 +879,14 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
             const serialized = commitSegments(root, result.segments, result.selection)
             return { text: serialized, selection: result.selection }
         },
-        applyPlainSuggestion: (suggestionText, prefixes = ['@', '/', '$'], skillNames) => {
+        applyPlainSuggestion: (suggestionText, prefixes = ['@', '/', '$'], addSpace = true, skillNames) => {
             const root = rootRef.current
             if (!root) {
                 return { text: value, selection: { start: value.length, end: value.length } }
             }
             const segments = segmentsFromEditor(root)
             const selection = getMirrorSelection(root)
-            const result = insertPlainTextInComposerSegments(segments, selection, suggestionText, prefixes, true, skillNames)
+            const result = insertPlainTextInComposerSegments(segments, selection, suggestionText, prefixes, addSpace, skillNames)
             recordUndo(segments, selection)
             const serialized = commitSegments(root, result.segments, result.selection)
             return { text: serialized, selection: result.selection }
@@ -933,7 +927,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
     const showMentionTooltipForChip = useCallback((chip: HTMLElement) => {
         const id = chip.dataset.sessionId
         if (!id) return
-        const title = chip.dataset.sessionTitle || id.slice(0, 8)
+        const title = chip.dataset.sessionTitle || shortSessionId(id)
         const resolved = resolveSessionMentionTooltip?.(id, title)
         const model = resolved?.model ?? formatSessionMentionTooltip(null, title, id)
         chip.setAttribute('aria-label', model.ariaLabel)
@@ -1018,8 +1012,9 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
 
     const handlePaste = useCallback((e: ReactClipboardEvent<HTMLDivElement>) => {
         const files = Array.from(e.clipboardData?.files ?? [])
+        onPaste?.(e)
+        if (e.defaultPrevented) return
         if (files.length > 0) {
-            onPaste?.(e)
             return
         }
         // Contenteditable default paste inserts HTML; nested blocks collapse in
@@ -1070,48 +1065,6 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
 
     // No onDrop: intercepting without caretRangeFromPoint appends at EOF / no-ops
     // in-editor moves. Native CE drop + plaintext-only / paste path is enough for #1215.
-
-    const placeholderRef = useRef<HTMLDivElement>(null)
-
-    useLayoutEffect(() => {
-        const element = placeholderRef.current
-        if (!element || !domIsEmpty || !placeholder) return
-
-        let cancelled = false
-        const fitPlaceholder = () => {
-            if (cancelled) return
-
-            // Restore the configured text-base size before measuring. Measuring
-            // the already-shrunk text would make successive resizes compound.
-            element.style.removeProperty('font-size')
-            const baseFontSize = Number.parseFloat(getComputedStyle(element).fontSize)
-            const fontSize = fitSingleLineFontSize(
-                element.clientWidth,
-                element.scrollWidth,
-                baseFontSize
-            )
-            element.style.fontSize = `${fontSize}px`
-        }
-
-        fitPlaceholder()
-
-        const resizeObserver = typeof ResizeObserver === 'undefined'
-            ? null
-            : new ResizeObserver(fitPlaceholder)
-        resizeObserver?.observe(element)
-        window.addEventListener('resize', fitPlaceholder)
-
-        const fonts = document.fonts
-        void fonts?.ready.then(fitPlaceholder)
-        fonts?.addEventListener?.('loadingdone', fitPlaceholder)
-
-        return () => {
-            cancelled = true
-            resizeObserver?.disconnect()
-            window.removeEventListener('resize', fitPlaceholder)
-            fonts?.removeEventListener?.('loadingdone', fitPlaceholder)
-        }
-    }, [domIsEmpty, placeholder])
 
     const handleKeyDown = useCallback((e: ReactKeyboardEvent<HTMLDivElement>) => {
         if (e.nativeEvent.isComposing || composingRef.current) {
@@ -1169,13 +1122,12 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
     ])
 
     return (
-        <div className="relative min-w-0 flex-1">
+        <div className="hapi-composer-field relative grid min-w-0 flex-1">
             {domIsEmpty && placeholder ? (
                 <div
-                    ref={placeholderRef}
                     aria-hidden
                     data-testid="rich-composer-placeholder"
-                    className="pointer-events-none absolute inset-0 overflow-hidden whitespace-nowrap text-base leading-[1.375rem] text-[var(--app-hint)]"
+                    className="hapi-composer-placeholder pointer-events-none col-start-1 row-start-1 self-start whitespace-pre-wrap break-words text-base leading-snug"
                 >
                     {placeholder}
                 </div>
@@ -1191,9 +1143,16 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
                 contentEditable={contentEditableValue(disabled)}
                 suppressContentEditableWarning
                 data-testid="rich-composer-input"
-                className={`${className ?? ''}${disabled ? ' cursor-not-allowed opacity-50' : ''}`}
+                className={`col-start-1 row-start-1 min-w-0 ${className ?? ''}${disabled ? ' cursor-not-allowed opacity-50' : ''}`}
                 onInput={handleInput}
-                onFocus={onFocus}
+                onFocus={event => {
+                    if (caretOnFocus.current) {
+                        setMirrorSelection(event.currentTarget, caretOnFocus.current)
+                        caretOnFocus.current = null
+                        event.currentTarget.scrollTop = event.currentTarget.scrollHeight
+                    }
+                    onFocus?.(event)
+                }}
                 onKeyDown={handleKeyDown}
                 onPointerOver={handlePointerOver}
                 onPointerLeave={handlePointerLeave}
@@ -1210,24 +1169,8 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
                     onEdit?.()
                     emitFromDom()
                 }}
-                onKeyUp={() => {
-                    const root = rootRef.current
-                    if (!root || composingRef.current) return
-                    const segments = segmentsFromEditor(root)
-                    onMirrorChange({
-                        text: mirrorComposerSegments(segments),
-                        selection: getMirrorSelection(root),
-                    })
-                }}
-                onMouseUp={() => {
-                    const root = rootRef.current
-                    if (!root) return
-                    const segments = segmentsFromEditor(root)
-                    onMirrorChange({
-                        text: mirrorComposerSegments(segments),
-                        selection: getMirrorSelection(root),
-                    })
-                }}
+                onKeyUp={emitSelection}
+                onMouseUp={emitSelection}
             />
             {mentionTooltip && typeof document !== 'undefined'
                 ? createPortal(

@@ -420,11 +420,11 @@ describe('skill completion in both composers', () => {
 })
 
 describe('findActiveWord with mention mirror atoms', () => {
-    it('treats U+FFFC as a word boundary so @ after a mention still triggers', () => {
-        const mirror = `${COMPOSER_MENTION_MIRROR_CHAR}@pee`
+    it('completes another mention after the space following a chip', () => {
+        const mirror = `${COMPOSER_MENTION_MIRROR_CHAR} @pee`
         const active = findActiveWord(mirror, { start: mirror.length, end: mirror.length }, ['@'])
         expect(active?.activeWord).toBe('@pee')
-        expect(active?.offset).toBe(1)
+        expect(active?.offset).toBe(2)
     })
 })
 
@@ -456,6 +456,13 @@ describe('isRichComposerMentionsEnabled', () => {
 })
 
 describe('resolveComposerPlaceholderKey', () => {
+    it('describes native file and app mentions when session handoff is unavailable', () => {
+        expect(resolveComposerPlaceholderKey({
+            richMentionsEnabled: true,
+            showContinueHint: false,
+            sessionMentionsEnabled: false,
+        })).toBe('misc.typeAMessageWithFileMentions')
+    })
     it('prefers continue hint over mention copy', () => {
         expect(resolveComposerPlaceholderKey({
             richMentionsEnabled: true,

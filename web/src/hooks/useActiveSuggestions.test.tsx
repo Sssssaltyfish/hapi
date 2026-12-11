@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { type Suggestion, type SuggestionRequestContext, useActiveSuggestions } from './useActiveSuggestions'
+import { type Suggestion, type SuggestionHandler, type SuggestionRequestContext, useActiveSuggestions } from './useActiveSuggestions'
 
 function suggestion(key: string): Suggestion {
     return {
@@ -66,6 +66,19 @@ describe('useActiveSuggestions', () => {
         expect(context.signal.aborted).toBe(true)
     })
 
+    it('lets keyboard selection expand one category without inserting or skipping hidden entries', async () => {
+        const files: Suggestion[] = Array.from({ length: 6 }, (_, index) => ({ ...suggestion(`file-${index}`), group: 'files' }))
+        const folder: Suggestion = { ...suggestion('folder'), group: 'folders' }
+        const handler = vi.fn(async () => [...files, folder])
+        const { result } = renderHook(() => useActiveSuggestions('@', handler))
+        await waitFor(() => expect(result.current[0]).toHaveLength(5))
+        act(() => { result.current[3](); result.current[3](); result.current[3]() })
+        expect(result.current[1]).toBe(3)
+        expect(result.current[0][3].expandGroup?.group).toBe('files')
+        act(() => result.current[5]('files'))
+        expect(result.current[0]).toHaveLength(7)
+        expect(result.current[0][result.current[1]].key).toBe('file-3')
+    })
     it('hides published suggestions immediately while a replacement query is pending', async () => {
         const first = deferred<Suggestion[]>()
         const second = deferred<Suggestion[]>()
@@ -259,6 +272,30 @@ describe('useActiveSuggestions', () => {
 
         await waitFor(() => expect(result.current[0].map((item) => item.key)).toEqual(['two', 'three', 'one']))
         expect(result.current[1]).toBe(0)
+    })
+
+    it('keeps the open command picker visible through a catalog refresh', async () => {
+        const refreshed = deferred<Suggestion[]>()
+        const cachedHandler = vi.fn(async () => [suggestion('/plan')])
+        const refreshedHandler = vi.fn(() => refreshed.promise)
+        const initialProps: { query: string | null; handler: SuggestionHandler } = { query: '/', handler: cachedHandler }
+        const { result, rerender } = renderHook(
+            ({ query, handler }) =>
+                useActiveSuggestions(query, handler, { keepResultsOnHandlerChange: true }),
+            { initialProps }
+        )
+
+        await waitFor(() => expect(result.current[0].map(item => item.key)).toEqual(['/plan']))
+        rerender({ query: '/', handler: refreshedHandler })
+        expect(result.current[0].map(item => item.key)).toEqual(['/plan'])
+
+        rerender({ query: null, handler: refreshedHandler })
+        expect(result.current[0]).toEqual([])
+        rerender({ query: '/', handler: refreshedHandler })
+        expect(result.current[0]).toEqual([])
+
+        await act(async () => { refreshed.resolve([suggestion('/goal'), suggestion('/plan')]) })
+        await waitFor(() => expect(result.current[0].map(item => item.key)).toEqual(['/goal', '/plan']))
     })
 
     it('clamps when the selected key disappears and clears the selection for empty results', async () => {

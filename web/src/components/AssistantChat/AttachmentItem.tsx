@@ -21,6 +21,7 @@ import { I18nContext } from '@/lib/i18n-context'
 type ComposerAttachmentWithPreview = PendingAttachment & {
     previewUrl?: string
     retryable?: boolean
+    errorMessage?: string
 }
 
 const TRUNCATED_REMOVE_MARGIN_LEFT = '-7px'
@@ -132,7 +133,7 @@ export function AttachmentItem(props: {
     retryingAttachmentIdsRef?: MutableRefObject<Set<string>>
     onRetry?: AttachmentRetryHandler
 } = {}) {
-    const { id, name, file, status, previewUrl, retryable } = useAuiState((s) => s.attachment) as ComposerAttachmentWithPreview
+    const { id, name, file, status, previewUrl, retryable, errorMessage } = useAuiState((s) => s.attachment) as ComposerAttachmentWithPreview
     const aui = useAui()
     const composer = aui.composer()
     const isParking = useComposerParking()
@@ -300,6 +301,9 @@ export function AttachmentItem(props: {
             >
                 {name}
             </span>
+            {isError && errorMessage ? (
+                <span role="alert" title={errorMessage} className="max-w-xs whitespace-pre-wrap break-words text-xs text-red-500">{errorMessage}</span>
+            ) : null}
             {!isParking ? (
                 <AttachmentPrimitive.Remove
                     className="hapi-composer-attachment-control hapi-composer-attachment-file-control -mx-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-transparent text-[var(--app-hint)] transition-colors hover:text-[var(--app-fg)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--app-link)]"

@@ -18,7 +18,8 @@ function renderCard(options: {
     }
 
     const getGeneratedImageBlob = options.getGeneratedImageBlob ?? vi.fn(async () => new Blob(['x'], { type: options.mimeType ?? 'image/png' }))
-    const api = { getGeneratedImageBlob } as unknown as ApiClient
+    const createSessionMediaUrl = options.getGeneratedImageBlob ?? vi.fn(async () => ({ url: '/api/media/stream-ticket', expiresAt: Date.now() + 60_000 }))
+    const api = { getGeneratedImageBlob, createSessionMediaUrl } as unknown as ApiClient
     const value: HappyChatContextValue = {
         api,
         sessionId: 'session-1',
@@ -51,7 +52,7 @@ function renderCard(options: {
         </I18nProvider>
     )
 
-    return { getGeneratedImageBlob }
+    return { getGeneratedImageBlob, createSessionMediaUrl }
 }
 
 describe('GeneratedImageCard media fetch', () => {
@@ -69,30 +70,30 @@ describe('GeneratedImageCard media fetch', () => {
         expect(screen.queryByText(/Generated image/)).not.toBeInTheDocument()
     })
 
-    it('does not call the API for an untouched video card', async () => {
-        const { getGeneratedImageBlob } = renderCard({ mimeType: 'video/mp4' })
+    it('prepares a stream for video without requesting its full blob', async () => {
+        const { getGeneratedImageBlob, createSessionMediaUrl } = renderCard({ mimeType: 'video/mp4' })
 
-        expect(screen.getByRole('button', { name: 'Load video' })).toBeInTheDocument()
-        await new Promise((resolve) => setTimeout(resolve, 20))
+        await waitFor(() => expect(document.querySelector('video[controls][playsinline][preload="none"]'))
+            .toHaveAttribute('src', '/api/media/stream-ticket'))
+        expect(createSessionMediaUrl).toHaveBeenCalledWith('session-1', { generatedImageId: 'img-1' }, expect.any(AbortSignal))
         expect(getGeneratedImageBlob).not.toHaveBeenCalled()
     })
 
-    it('fetches the blob after the user clicks Load video', async () => {
-        const { getGeneratedImageBlob } = renderCard({ mimeType: 'video/mp4' })
+    it('uses the browser-cacheable ticket for images', async () => {
+        const { getGeneratedImageBlob, createSessionMediaUrl } = renderCard({ mimeType: 'image/png' })
 
-        fireEvent.click(screen.getByRole('button', { name: 'Load video' }))
-
-        await waitFor(() => {
-            expect(getGeneratedImageBlob).toHaveBeenCalledWith('session-1', 'img-1')
-        })
+        expect(await screen.findByRole('img')).toHaveAttribute('src', '/api/media/stream-ticket')
+        expect(createSessionMediaUrl).toHaveBeenCalledWith('session-1', { generatedImageId: 'img-1' }, expect.any(AbortSignal))
+        expect(getGeneratedImageBlob).not.toHaveBeenCalled()
     })
 
-    it('still fetches images on mount', async () => {
-        const { getGeneratedImageBlob } = renderCard({ mimeType: 'image/png' })
+    it('renders audio with browser playback controls and a stream source', async () => {
+        const { getGeneratedImageBlob } = renderCard({ mimeType: 'audio/wav' })
 
         await waitFor(() => {
-            expect(getGeneratedImageBlob).toHaveBeenCalledWith('session-1', 'img-1')
+            expect(document.querySelector('audio[controls]')).toHaveAttribute('src', '/api/media/stream-ticket')
         })
+        expect(getGeneratedImageBlob).not.toHaveBeenCalled()
     })
 
     it('keeps tiny image previews sized to their content instead of stretching the frame', async () => {
@@ -112,28 +113,11 @@ describe('GeneratedImageCard media fetch', () => {
     it('reserves layout space when scaling a skinny tiny image', async () => {
         expect(computeTinyImageScale(16, 32)).toBe(2)
 
-        class MockImage {
-            naturalWidth = 16
-            naturalHeight = 32
-            onload: (() => void) | null = null
-
-            set src(_value: string) {
-                queueMicrotask(() => this.onload?.())
-            }
-        }
-
-        vi.stubGlobal('Image', MockImage)
-        try {
-            renderCard({ mimeType: 'image/png' })
-            const image = await screen.findByRole('img', { name: 'clip.mp4' })
-
-            await waitFor(() => {
-                expect(image).toHaveStyle({ width: '32px', height: '64px' })
-            })
-            expect(image).not.toHaveStyle({ transform: 'scale(2)' })
-        } finally {
-            vi.unstubAllGlobals()
-        }
+        renderCard({ mimeType: 'image/png' })
+        const image = await screen.findByRole('img', { name: 'clip.mp4' })
+        Object.defineProperties(image, { naturalWidth: { value: 16 }, naturalHeight: { value: 32 } })
+        fireEvent.load(image)
+        expect(image).toHaveStyle({ width: '32px', height: '64px' })
     })
 
     it('shows a friendly error and retries a failed image load', async () => {
@@ -343,15 +327,6 @@ describe('GeneratedImageCard media fetch', () => {
         expect(screen.queryByText('HTTP 404')).not.toBeInTheDocument()
     })
 
-    it('loads audio on demand and renders controls', async () => {
-        renderCard({ mimeType: 'audio/wav' })
-
-        fireEvent.click(screen.getByRole('button', { name: 'Load audio' }))
-
-        await waitFor(() => {
-            expect(document.querySelector('audio[controls]')).toBeInTheDocument()
-        })
-    })
 
     it('loads unknown files on demand and renders a download link', async () => {
         renderCard({ mimeType: 'application/octet-stream' })

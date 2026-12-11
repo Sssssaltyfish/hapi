@@ -1,6 +1,8 @@
 import { useSessionFilesPanel } from '@/components/SessionFilesPanel'
 import { BranchConversationDialog } from '@/components/BranchConversationDialog'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AgyCommandReportDialog } from '@/components/AgyCommandReportDialog'
+import { isAgyReportCommand, type AgyReportCommand } from '@hapi/protocol/slashCommands'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
@@ -22,8 +24,11 @@ import type {
     SlashCommand
 } from '@/types/api'
 import type { ChatBlock, NormalizedMessage } from '@/chat/types'
+import type { ContextUsage } from '@/lib/contextUsage'
 import type { SuggestionHandler, Suggestion } from '@/hooks/useActiveSuggestions'
 import { normalizeDecryptedMessage } from '@/chat/normalize'
+import { ResponseAnnotationResolver } from '@/lib/responseAnnotationResolver'
+import { ResponseAnnotationSessionProvider } from '@/components/AssistantChat/ResponseAnnotationSession'
 import { reduceChatBlocks } from '@/chat/reducer'
 import { reconcileChatBlocks } from '@/chat/reconcile'
 import { buildConversationOutline } from '@/chat/outline'
@@ -31,8 +36,9 @@ import { buildVisibleChatBlocks, isToolGroupBlock, type ToolGroupBlock, type Vis
 import { filterConciseChatBlocks } from '@/chat/conciseView'
 import { getAssistantResponseGroups, hasUnambiguousResponseOwner, responseBlockKey, responseBlockIdentity, responseGroupIdentity } from '@/chat/responseGroups'
 import { useUnseenBlockCount } from '@/hooks/useUnseenBlockCount'
-import { useCodexExplorationCollapse } from '@/hooks/useCodexExplorationCollapse'
-import { isQueuedForInvocation } from '@/lib/messages'
+import { useToolGroupCollapse } from '@/hooks/useToolGroupCollapse'
+import { showInInvocationQueue } from '@/lib/messages'
+import { getLiveReasoningStreamId } from '@hapi/protocol/messages'
 import { sendVoiceMessage } from '@/lib/dictationSend'
 import { inactiveSessionBannerKey, inactiveSessionCanResume } from '@/lib/sessionResume'
 import {
@@ -41,7 +47,10 @@ import {
     supportsCodexReasoningEffort
 } from '@/lib/codexModelCapabilities'
 import { createSerialAsyncQueue } from '@/lib/serialAsyncQueue'
-import { HappyComposer, type ComposerSendError } from '@/components/AssistantChat/HappyComposer'
+import { HappyComposer, type ComposerSendError, type ComposerCommandOutcome } from '@/components/AssistantChat/HappyComposer'
+import { getSessionConfigValueLabel, SessionConfigSettings } from '@/components/AssistantChat/SessionConfigSettings'
+import { useSideQuestion } from '@/hooks/useSideQuestion'
+import { SideQuestionPanel } from '@/components/AssistantChat/SideQuestionPanel'
 import {
     isDictateHotkeyBlockedTarget,
     isDictateToggleHotkey,
@@ -65,7 +74,7 @@ import { classifySessionAttention, getSessionAttentionLabelKey } from '@/lib/ses
 import { getSessionLastSeenAt } from '@/lib/sessionLastSeen'
 import { formatRelativeTime } from '@/lib/relativeTime'
 import { ScratchlistMigrationBanner } from '@/components/AssistantChat/ScratchlistMigrationBanner'
-import { assignThreadMessageIds, findLatestCompletedBoundaryId, useHappyRuntime } from '@/lib/assistant-runtime'
+import { assignThreadMessageIds, findLatestCompletedBoundaryId, useHappyRuntime, type HappyRuntimeExtras } from '@/lib/assistant-runtime'
 import { resolveAssistantForkPointsForCanonicalBlocks } from '@/lib/assistant-fork-points'
 import {
     getRestoredComposerSendIntent,
@@ -76,8 +85,11 @@ import type { MessageDeliveryMode } from '@hapi/protocol'
 import { hasActiveSteeringTurn } from '@hapi/protocol'
 import { AGY_MODEL_LABELS, AGY_MODEL_PRESETS, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
 import { getClaudeCatalogOptions } from '@/components/AssistantChat/modelOptions'
+import { isCursorAcpWireModelId, isCursorAutoModelId, parseCursorSkuParamHints } from '@hapi/protocol'
 import { createAttachmentAdapter } from '@/lib/attachmentAdapter'
-import { rewindMessageWindow, type OlderLoadOutcome } from '@/lib/message-window-store'
+import { getMessageWindowState, hasNewerMessagesOutsideWindow, hydrateMessageWindow, rewindMessageWindow, type OlderLoadOutcome } from '@/lib/message-window-store'
+import type { TimelineHistoryLocator } from '@/lib/stable-chat-timeline'
+import { buildTimelineHistoryLocators } from '@/lib/timeline-history-locators'
 import { ShareSeedConsumer } from '@/components/ShareSeedConsumer'
 import {
     createScratchlistAttachmentAdapter,
@@ -100,6 +112,7 @@ import {
 import { useTranslation } from '@/lib/use-translation'
 import { useOptionalAddToast } from '@/lib/toast-context'
 import { useSessionInputTranslation } from '@/hooks/useSessionInputTranslation'
+import { resolveQuoteInputCapability } from '@/lib/quoteInputCapabilities'
 import type { SendMessageAcceptance } from '@/hooks/mutations/useSendMessage'
 import { handoffComposerDraft, transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { SessionHeader } from '@/components/SessionHeader'
@@ -107,9 +120,14 @@ import { CursorMigrationBanner } from '@/components/CursorMigrationBanner'
 import { ModelErrorBanner, hasActiveModelError, isBridgeSettling, shouldKeepPendingBridge, visibleBridgeFailureReason } from '@/components/ModelErrorBanner'
 import { TeamPanel } from '@/components/TeamPanel'
 import { SessionStatusPanel } from '@/components/SessionStatusPanel'
+import { PendingApprovalDialog } from '@/components/ToolCard/PendingApprovalDialog'
+import { submitApproveCommand } from '@/lib/approveCommand'
+import { CodexGoalControls } from '@/components/CodexGoalControls'
+import { parseCodexThreadCommand } from '@hapi/protocol/codexThreadCommands'
+import { RunnerPlanButton, useRunnerCodexControls } from '@/hooks/useRunnerCodexControls'
 import { buildSessionStatusData } from '@/chat/sessionStatus'
 import { usePlatform } from '@/hooks/usePlatform'
-import { getToolCardDisplayPresentation, useToolCardDisplayMode } from '@/hooks/useToolCardDisplayMode'
+import { useToolDisplayPreferences } from '@/hooks/useToolDisplayPreferences'
 import { useConciseChatMode } from '@/hooks/useConciseChatMode'
 import { useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { useCodexModels } from '@/hooks/queries/useCodexModels'
@@ -117,6 +135,7 @@ import { useCursorModels } from '@/hooks/queries/useCursorModels'
 import { useCursorModelsForMachine } from '@/hooks/queries/useCursorModelsForMachine'
 import { useAgyModels } from '@/hooks/queries/useAgyModels'
 import { useClaudeModels } from '@/hooks/queries/useClaudeModels'
+import { useSessionModelFilter } from '@/hooks/queries/useModelFilters'
 import {
     mergeCursorCliModelSkus,
     resolveCursorBaseFromWire
@@ -130,7 +149,7 @@ import {
     resolveSessionCursorModelChange,
     resolveSessionCursorVariantSelectValue
 } from '@/lib/sessionChatCursorModel'
-import { buildCursorEffortPickerOptionsWithDefaultFirst } from '@/lib/cursorModelOptions'
+import { buildCursorEffortPickerOptionsWithDefaultFirst, parseCursorWireParams } from '@/lib/cursorModelOptions'
 import { useOpencodeModels } from '@/hooks/queries/useOpencodeModels'
 import { useGrokModels } from '@/hooks/queries/useGrokModels'
 import { useCopilotModels } from '@/hooks/queries/useCopilotModels'
@@ -150,6 +169,7 @@ import { ForkPreviewDialog } from '@/components/AssistantChat/ForkPreviewDialog'
 import { useForkFlow } from '@/hooks/useForkFlow'
 import { VoiceBackendSession, registerSessionStore, registerVoiceHooksStore, voiceHooks } from '@/realtime'
 import { isRemoteTerminalSupported } from '@/utils/terminalSupport'
+import { useConversationHistoryIndex } from '@/hooks/useConversationHistoryIndex'
 
 type SessionModelSelection = { provider: string; modelId: string } | string | null
 
@@ -397,11 +417,19 @@ export function applyGlobalSelectAll(e: KeyboardEvent): boolean {
         : document.querySelector<HTMLElement>('.happy-thread-messages')
     if (!scope || !scope.textContent) return false
     e.preventDefault()
-    const range = document.createRange()
-    range.selectNodeContents(scope)
-    const selection = window.getSelection()
-    selection?.removeAllRanges()
-    selection?.addRange(range)
+    const select = () => {
+        if (!scope.isConnected) return
+        const range = document.createRange()
+        range.selectNodeContents(scope)
+        const selection = window.getSelection()
+        selection?.removeAllRanges()
+        selection?.addRange(range)
+    }
+    // Mount the cached conversation for an explicit Select All operation;
+    // ordinary scrolling keeps its bounded virtual DOM.
+    const viewport = scope.closest<HTMLElement>('[data-hapi-thread-viewport]')
+    if (viewport) viewport.dispatchEvent(new CustomEvent('hapi:materialize-selection', { detail: select }))
+    else select()
     return true
 }
 
@@ -679,8 +707,19 @@ type SessionChatProps = {
     checkingSession?: boolean
     readThroughRevision?: number
     api: ApiClient
+    nativeCapabilities?: {
+        available: boolean
+        connected: boolean
+        approvalSettings?: ReactNode
+        approvalStatusLabel?: string | null
+        queueContent?: ReactNode
+        modeControls?: ReactNode
+        onSubmitCommand?: (text: string) => ComposerCommandOutcome | Promise<ComposerCommandOutcome>
+    }
     titleSuggestionAvailable?: boolean
     session: Session
+    resolveSlashCommands?: () => SlashCommand[] | null | Promise<SlashCommand[] | null>
+    contextUsage?: ContextUsage | null
     cursorChatOnDisk?: boolean
     reopenDisabledReason?: string
     reopenHint?: string
@@ -688,11 +727,12 @@ type SessionChatProps = {
     messagesWarning: string | null
     hasMoreMessages: boolean
     hasMoreNewerMessages?: boolean
+    hasNewerMessages?: boolean
     isSyncingTail: boolean
     /** Cached re-entry: the authoritative latest-page fetch is still in flight. */
-    isCatchingUpFromCache: boolean
+    isCatchingUpFromCache?: boolean
     /** Cached re-entry of a hydrated tail window: first frame can render at the bottom before the sync settles. */
-    cachedTailFirstFrame: boolean
+    cachedTailFirstFrame?: boolean
     isLoadingMoreMessages: boolean
     isSending: boolean
     viewMode: 'tail' | 'history'
@@ -702,8 +742,16 @@ type SessionChatProps = {
     onBack: () => void
     onRefresh: () => void | Promise<void>
     onLoadMore: (onBeforeApply?: (historyVersion: number) => boolean) => Promise<OlderLoadOutcome>
-    onLoadNewer?: (resolvePreserveMessageId?: () => string | null) => Promise<boolean>
+    onLoadContextNewer?: (resolvePreserveMessageId?: () => string | null) => Promise<boolean>
+    onLoadNewer?: (onBeforeApply?: (historyVersion: number) => boolean) => Promise<OlderLoadOutcome>
+    onPrefetchHistory?: (direction: 'older' | 'newer', pages?: number) => Promise<void>
+    conversationHistoryRevision?: number
     onCancelLoadMore: () => void
+    canContinueHistoryEdge?: (direction: 'older' | 'newer') => boolean
+    onLocateNativeHistoryTurn?: (turnId: string, itemId: string, targetMessageId: string, isCurrent?: () => boolean) => Promise<boolean>
+    historyLocators?: ReadonlyMap<string, TimelineHistoryLocator>
+    nativeHistoryDirection?: 'older' | 'newer'
+    onHydrateHistoryRow?: (locator: TimelineHistoryLocator, isCurrent?: () => boolean) => Promise<boolean>
     // Returns the accepted mutation's attempt id, or false when
     // pre-mutation guards (no-api / no-session / pending) rejected the call OR async
     // inactive-session resume failed. Composer state that should only be cleared on
@@ -769,15 +817,44 @@ export function SessionChat(props: SessionChatProps) {
 }
 
 function SessionChatInner(props: SessionChatProps) {
+    const native = props.nativeCapabilities
+    const [approvalRequestId, setApprovalRequestId] = useState<string | null>(null)
+    useEffect(() => {
+        if (approvalRequestId && (!props.session.agentState?.requests?.[approvalRequestId]
+            || props.session.agentState?.completedRequests?.[approvalRequestId])) setApprovalRequestId(null)
+    }, [approvalRequestId, props.session.agentState])
+    const runnerControls = useRunnerCodexControls(props.api, props.session, Boolean(native))
     const { haptic } = usePlatform()
     const { t } = useTranslation()
-    const { codexExplorationCollapsed } = useCodexExplorationCollapse()
+    const { toolGroupsCollapsed } = useToolGroupCollapse()
+    const sideQuestion = useSideQuestion(props.api, props.session.id)
+    const sideQuestionSupported = Boolean(native || props.session.metadata?.capabilities?.sideQuestion)
+    const sideQuestionAvailable = sideQuestionSupported && props.session.active && (!native || native.available && native.connected)
+    const [sideQuestionError, setSideQuestionError] = useState<string | null>(null)
+    const autocompleteSuggestions = useCallback<SuggestionHandler>(async (query, context) => {
+        const applyCapabilities = (suggestions: Suggestion[]): Suggestion[] => {
+            if (!query.startsWith('/')) return suggestions
+            const filtered = suggestions.filter(value => value.text !== '/btw' || value.source !== 'builtin')
+            if (sideQuestionSupported && 'btw'.startsWith(query.slice(1).toLowerCase()) && !filtered.some(value => value.text === '/btw')) {
+                filtered.push({ key: '/btw', text: '/btw', label: '/btw', source: 'builtin',
+                    description: t('sideQuestion.description'), invokeOnSelect: true })
+            }
+            return filtered
+        }
+        const suggestions = await props.autocompleteSuggestions?.(query, {
+            ...context,
+            publish: values => context.publish(applyCapabilities(values)),
+        }) ?? []
+        return applyCapabilities(suggestions)
+    }, [props.autocompleteSuggestions, sideQuestionSupported, t])
     const navigate = useNavigate()
-    const { toolCardDisplayMode } = useToolCardDisplayMode()
+    const { toolGroupingMode, groupReasoning } = useToolDisplayPreferences()
+    const grouping = useMemo(() => ({ groupingMode: toolGroupingMode, groupReasoning }), [toolGroupingMode, groupReasoning])
     const { conciseChatMode, setConciseChatMode } = useConciseChatMode()
-    const { groupingMode: toolGroupingMode } = getToolCardDisplayPresentation(toolCardDisplayMode)
     const [historyActionPending, setHistoryActionPending] = useState(false)
     const [branchPoint, setBranchPoint] = useState<{ messageLocalId?: string; messageId?: string } | null>(null)
+    const [agyReport, setAgyReport] = useState<AgyReportCommand | null>(null)
+    const [rewindRevision, setRewindRevision] = useState(0)
     const [rewindForkFallback, setRewindForkFallback] = useState<string | null>(null)
     const forkFlow = useForkFlow({
         session: props.session,
@@ -793,6 +870,7 @@ function SessionChatInner(props: SessionChatProps) {
             // Apply the deterministic local part immediately so the removed
             // suffix cannot flash back while the authoritative refresh runs.
             rewindMessageWindow(props.session.id, messageLocalId)
+            setRewindRevision(value => value + 1)
             await props.onRefresh()
             // Force the same tail behavior as a successful send after the
             // refreshed message window has been committed.
@@ -818,13 +896,13 @@ function SessionChatInner(props: SessionChatProps) {
         forkFlow.openFork(localId)
     }, [forkFlow, rewindForkFallback])
     const sessionInactive = !props.session.active
-    const inactiveCanResume = inactiveSessionCanResume(
+    const inactiveCanResume = !native && inactiveSessionCanResume(
         props.session,
         props.messages.length,
         props.cursorChatOnDisk
     )
     const inactiveBanner = inactiveSessionBannerKey(props.session, Boolean(props.checkingSession), inactiveCanResume)
-    const terminalSupported = isRemoteTerminalSupported(props.session.metadata)
+    const terminalSupported = !native && isRemoteTerminalSupported(props.session.metadata)
     // Offer the agent terminal only for an ACTIVE PTY session: a 'remote'/SDK
     // session has no agent PTY, and an archived/inactive one has no live PTY (and
     // no buffer once the runner exits), so its terminal would just be an empty,
@@ -836,7 +914,7 @@ function SessionChatInner(props: SessionChatProps) {
     const focusComposerRef = useRef<(() => void) | null>(null)
     const blocksByIdRef = useRef<Map<string, ChatBlock>>(new Map())
     const visibleGroupsRef = useRef<ToolGroupBlock[]>([])
-    const visibleGroupsModeRef = useRef(toolGroupingMode)
+    const previousGroupingRef = useRef(grouping)
     const [rememberedTailBoundary, setRememberedTailBoundary] = useState<CompletedBoundaryMemory | null>(null)
     const [forceScrollToken, setForceScrollToken] = useState(0)
     const uploadDraftSnapshotRef = useRef<{ text: string; attachments: AttachmentDraftInput[] }>({
@@ -950,7 +1028,7 @@ function SessionChatInner(props: SessionChatProps) {
     // after a later explicit variant click and overwrite it.
     const enqueueCursorModelApply = useMemo(() => createSerialAsyncQueue(), [])
     const lastSyncedCursorModelRef = useRef<string | null | undefined>(undefined)
-    const scratchlist = useHubScratchlist(props.session.id, props.api)
+    const scratchlist = useHubScratchlist(props.session.id, native ? null : props.api)
     const queryClient = useQueryClient()
     const { sessions: allSessions } = useSessions(props.api)
     const resolveSessionMentionTooltip = useCallback((id: string, title: string) => {
@@ -1174,7 +1252,7 @@ function SessionChatInner(props: SessionChatProps) {
                 }
                 return accepted
             }
-            if (!scratchlistMode && scheduledAt == null && !attachments?.length
+            if (!native && !scratchlistMode && scheduledAt == null && !attachments?.length
                 && props.session.metadata?.capabilities?.concurrentClients && /^\/(clear|new)\s*$/.test(text.trim())) {
                 const result = await props.api.clearConversation(props.session.id)
                 await navigate({ to: '/sessions/$sessionId', params: { sessionId: result.sessionId }, ...PRESERVE_SESSION_SIDEBAR_SCROLL })
@@ -1186,6 +1264,11 @@ function SessionChatInner(props: SessionChatProps) {
     )
     const agentFlavor = props.session.metadata?.flavor ?? null
     const supportsModelReasoningEffort = agentFlavor === 'codex' || agentFlavor === 'opencode' || agentFlavor === 'dsh'
+    const sessionConfigOptions = agentFlavor === 'dsh' ? props.session.metadata?.sessionConfigOptions ?? [] : []
+    const reasoningConfigOptions = sessionConfigOptions.filter(option => option.category === 'reasoning')
+    const approvalConfigOptions = sessionConfigOptions.filter(option => option.category !== 'reasoning')
+    const reasoningConfig = reasoningConfigOptions[0]
+    const permissionConfig = approvalConfigOptions.find(option => option.category === 'permission')
     // The effort-options query is keyed by session only, so a stale option
     // list from the previous model would survive a switch. Reset when the
     // session model changes. `session.model` is updated by the hub at REST-ack
@@ -1203,11 +1286,12 @@ function SessionChatInner(props: SessionChatProps) {
         void queryClient.resetQueries({ queryKey: effortInvalidationKey, exact: true })
     }, [agentFlavor, sessionId, sessionModel, queryClient])
     const controlledByUser = props.session.agentState?.controlledByUser === true && !props.session.metadata?.capabilities?.concurrentClients
+    const canSteer = props.session.active && props.session.thinking && !controlledByUser && hasActiveSteeringTurn(props.session)
     const codexCollaborationModeSupported = agentFlavor === 'codex' && !controlledByUser
     const codexModelsState = useCodexModels({
         api: props.api,
         sessionId: props.session.id,
-        machineId: props.session.metadata?.machineId ?? null,
+        machineId: native ? null : props.session.metadata?.machineId ?? null,
         preferSession: props.session.metadata?.capabilities?.concurrentClients === true,
         enabled: agentFlavor === 'codex' && props.session.active && !controlledByUser
     })
@@ -1242,6 +1326,9 @@ function SessionChatInner(props: SessionChatProps) {
         () => codexSupportedReasoningEfforts?.map((value) => ({ value })),
         [codexSupportedReasoningEfforts]
     )
+    const resolvedCodexModel = agentFlavor === 'codex'
+        ? resolveCodexModel(codexModelsState.models, props.session.model)
+        : undefined
     const opencodeModelsState = useOpencodeModels({
         api: props.api,
         sessionId: props.session.id,
@@ -1398,11 +1485,13 @@ function SessionChatInner(props: SessionChatProps) {
         sessionCliModelSkus,
         props.session.model
     ])
+    const modelFilter = useSessionModelFilter(props.api, native ? 'codex-native' : agentFlavor ?? 'claude')
     const agyModelsState = useAgyModels({
         api: props.api,
         machineId: sessionMachineId,
-        enabled: agentFlavor === 'agy' && props.session.active && Boolean(sessionMachineId)
+        enabled: agentFlavor === 'agy' && Boolean(sessionMachineId)
     })
+    const agySessionModel = props.session.model ?? agyModelsState.currentModelId
     // Options only: the composer has no surface for a catalog warning, so a
     // machine whose sign-in has lapsed shows its last known list here and New
     // Session is where that gets explained.
@@ -1416,10 +1505,10 @@ function SessionChatInner(props: SessionChatProps) {
             ? agyModelsState.availableModels
             : AGY_MODEL_PRESETS.map((modelId) => ({ modelId, name: AGY_MODEL_LABELS[modelId] }))
     ), [agyModelsState.availableModels])
-    const agySelection = splitAgyModelSelection(props.session.model)
-    const agySelectedChoice = agyChoices.find((choice) => choice.modelId === props.session.model)
+    const agySelection = splitAgyModelSelection(agySessionModel)
+    const agySelectedChoice = agyChoices.find((choice) => choice.modelId === agySessionModel)
         ?? agyChoices.find((choice) => choice.modelId === agySelection.model)
-    const agyCurrentModel = agySelectedChoice?.modelId ?? props.session.model
+    const agyCurrentModel = agySelectedChoice?.modelId ?? agySessionModel
     const agyCurrentEffort = agySelectedChoice?.supportedEfforts.length
         ? props.session.effort ?? agySelection.effort
         : null
@@ -1560,6 +1649,15 @@ function SessionChatInner(props: SessionChatProps) {
             ? resolveSessionCursorVariantSelectValue(props.session.model, cursorModelEffortOptions)
             : null
     ), [agentFlavor, cursorModelEffortOptions, props.session.model])
+    const cursorStatusModel = agentFlavor === 'cursor'
+        ? props.session.model && !isCursorAutoModelId(props.session.model) ? props.session.model : cursorModelsState.currentModelId
+        : null
+    const cursorStatusParams = cursorStatusModel && (isCursorAcpWireModelId(cursorStatusModel)
+        ? parseCursorWireParams(cursorStatusModel)
+        : parseCursorSkuParamHints(cursorStatusModel))
+    const cursorReasoningLabel = cursorStatusParams && cursorStatusParams.thinking !== 'false'
+        ? cursorStatusParams.reasoning ?? cursorStatusParams.effort
+        : null
     const {
         abortSession,
         isAborting,
@@ -1759,12 +1857,9 @@ function SessionChatInner(props: SessionChatProps) {
         setOutlineOpen(false)
     }, [props.session.id])
 
-    // Exclude user messages that haven't been invoked yet — those appear in the
-    // QueuedMessagesBar above the composer, not in the thread timeline. The
-    // `isQueuedForInvocation` predicate is shared with the window store and the
-    // floating bar so the three views never disagree about queued state.
+    // In-flight sends belong to the timeline; the queue bar takes over once accepted.
     const visibleMessages = useMemo(
-        () => props.messages.filter((m) => !isQueuedForInvocation(m)),
+        () => props.messages.filter((m) => !showInInvocationQueue(m)),
         [props.messages]
     )
 
@@ -1827,15 +1922,28 @@ function SessionChatInner(props: SessionChatProps) {
         () => reconcileChatBlocks(reduced.blocks, blocksByIdRef.current),
         [reduced.blocks]
     )
+    const hasNewerMessages = props.hasNewerMessages ?? hasNewerMessagesOutsideWindow(props.session.id)
+    const tailBlock = reconciled.blocks.at(-1)
+    const liveRunnerReasoningId = useMemo(() => {
+        if (!props.session.active || !props.session.thinking || props.isCatchingUpFromCache
+            || props.hasMoreNewerMessages || hasNewerMessages || tailBlock?.kind !== 'agent-reasoning') return null
+        // Group boundaries and virtualized rows can end on an older thought.
+        // Only the latest snapshot of the canonical tail can still be streaming.
+        const sourceId = tailBlock.sourceMessageIds?.at(-1)
+        const source = visibleMessages.findLast(message => message.id === sourceId)
+        if (!source || source.createdAt < (props.session.activeTurnStartedAt ?? 0)) return null
+        return getLiveReasoningStreamId(source.content)
+    }, [props.session.active, props.session.thinking, props.session.activeTurnStartedAt, props.isCatchingUpFromCache,
+        props.hasMoreNewerMessages, hasNewerMessages, tailBlock, visibleMessages])
     const sessionStatus = useMemo(
         () => buildSessionStatusData({
-            goal: reduced.latestGoal,
+            goal: runnerControls.goalControlsAvailable ? null : reduced.latestGoal,
             tasks: props.session.todos,
             blocks: reconciled.blocks,
             backgroundTasks: props.session.backgroundTasks
         }),
         [
-            reduced.latestGoal,
+            reduced.latestGoal, runnerControls.goalControlsAvailable,
             props.session.todos,
             props.session.backgroundTasks,
             reconciled.blocks
@@ -1855,20 +1963,27 @@ function SessionChatInner(props: SessionChatProps) {
     const conciseViewActive = conciseChatMode
         && !pendingMessageTarget
         && !(props.initialTargetMessageId && props.initialTargetMessageQuery)
+    const showWorkingRound = (props.session.thinking || hasRunningChildAgent)
+        && !props.isCatchingUpFromCache && !props.hasMoreNewerMessages && !hasNewerMessages
     const threadBlocks = useMemo(
-        () => conciseViewActive ? filterConciseChatBlocks(reconciled.blocks) : reconciled.blocks,
-        [conciseViewActive, reconciled.blocks]
+        () => conciseViewActive ? filterConciseChatBlocks(reconciled.blocks, showWorkingRound) : reconciled.blocks,
+        [conciseViewActive, reconciled.blocks, showWorkingRound]
     )
+    const hiddenBlockKeys = useMemo(() => {
+        if (!conciseViewActive) return undefined
+        const keys = new Set(reconciled.blocks.map(block => `${block.kind}:${block.id}`))
+        for (const block of threadBlocks) keys.delete(`${block.kind}:${block.id}`)
+        return keys
+    }, [conciseViewActive, reconciled.blocks, threadBlocks])
 
     const visibleBlocks = useMemo(
         () => buildVisibleChatBlocks(threadBlocks, {
             hasMoreMessages: props.hasMoreMessages,
-            previousGroups: visibleGroupsRef.current,
-            previousGroupingMode: visibleGroupsModeRef.current,
-            groupingMode: toolGroupingMode,
-            codexExplorationCollapsed
+            previousGroups: previousGroupingRef.current === grouping ? visibleGroupsRef.current : undefined,
+            ...grouping,
+            toolGroupsCollapsed
         }),
-        [threadBlocks, props.hasMoreMessages, toolGroupingMode, codexExplorationCollapsed]
+        [threadBlocks, props.hasMoreMessages, grouping, toolGroupsCollapsed]
     )
 
     // Fork-current must compare against assistant-ui message ids (`kind:id`),
@@ -1915,22 +2030,18 @@ function SessionChatInner(props: SessionChatProps) {
         // assistant fork point across them.
         () => resolveAssistantForkPointsForCanonicalBlocks(reconciled.blocks, {
             hasMoreMessages: props.hasMoreMessages,
-            previousGroups: visibleGroupsRef.current,
-            previousGroupingMode: visibleGroupsModeRef.current,
-            groupingMode: toolGroupingMode,
-            codexExplorationCollapsed
+            previousGroups: previousGroupingRef.current === grouping ? visibleGroupsRef.current : undefined,
+            ...grouping,
+            toolGroupsCollapsed
         }, props.session.metadata?.conversationHistoryPoints),
-        [reconciled.blocks, props.hasMoreMessages, toolGroupingMode, codexExplorationCollapsed,
+        [reconciled.blocks, props.hasMoreMessages, grouping, toolGroupsCollapsed,
             props.session.metadata?.conversationHistoryPoints]
     )
-    const isLatestCompletedBoundary = useCallback((messageId: string) => {
-        return latestCompletedBoundaryId === messageId
-    }, [latestCompletedBoundaryId])
 
     useEffect(() => {
-        visibleGroupsModeRef.current = toolGroupingMode
+        previousGroupingRef.current = grouping
         visibleGroupsRef.current = visibleBlocks.filter(isToolGroupBlock)
-    }, [toolGroupingMode, visibleBlocks])
+    }, [grouping, visibleBlocks])
 
     // "N new messages" counts rendered blocks, not raw messages: a subagent run
     // is dozens of sidechain messages but a single Task card, and a tool_use +
@@ -1941,6 +2052,16 @@ function SessionChatInner(props: SessionChatProps) {
         () => buildConversationOutline(reconciled.blocks),
         [reconciled.blocks]
     )
+    const historyIndex = useConversationHistoryIndex({
+        api: props.api,
+        session: props.session,
+        open: outlineOpen,
+        currentItems: outlineItems,
+        messagesVersion: props.messagesVersion,
+        viewMode: props.viewMode,
+        onLocateNativeTurn: props.onLocateNativeHistoryTurn,
+        conversationHistoryRevision: props.conversationHistoryRevision,
+    })
 
     // Permission mode change handler
     const handlePermissionModeChange = useCallback(async (mode: PermissionMode) => {
@@ -1979,7 +2100,7 @@ function SessionChatInner(props: SessionChatProps) {
     // Model mode change handler
     const handleModelChange = useCallback(async (model: SessionModelSelection) => {
         const previousModelReasoningEffort = props.session.modelReasoningEffort
-        const shouldClearReasoningEffort = shouldClearReasoningEffortForModelChange({
+        const shouldClearReasoningEffort = !native && shouldClearReasoningEffortForModelChange({
             agentFlavor,
             previousModelReasoningEffort,
             codexModels: codexModelsState.models,
@@ -2016,6 +2137,7 @@ function SessionChatInner(props: SessionChatProps) {
         }
     }, [
         agentFlavor,
+        native,
         codexModelsState.models,
         claudeModelsState.availableModels,
         agyChoices,
@@ -2257,7 +2379,15 @@ function SessionChatInner(props: SessionChatProps) {
         }
     }, [agentFlavor, onSendForComposer, props.session.thinking, scratchlistMode, updatePendingSchedule])
 
+    const nativeAttachmentAdapterRef = useRef<ReturnType<typeof createAttachmentAdapter> | null>(null)
     const attachmentAdapter = useMemo(() => {
+        if (native) {
+            if (!props.session.active) return undefined
+            // Native control state changes replace the API proxy. Keep the upload
+            // adapter's cancellation state for this keyed conversation lifecycle.
+            nativeAttachmentAdapterRef.current ??= createAttachmentAdapter(props.api, props.session.id, undefined, undefined, 'codex-native')
+            return nativeAttachmentAdapterRef.current
+        }
         if (props.session.active && scratchlistMode) {
             const adapter = createScratchlistAttachmentAdapter(props.api, props.session.id)
             scratchlistAdapterRef.current = adapter
@@ -2303,12 +2433,28 @@ function SessionChatInner(props: SessionChatProps) {
                 )
             },
         )
-    }, [props.api, props.session.id, props.session.active, props.resolveSessionIdForUpload, scratchlistMode, inactiveCanResume])
+    }, [props.api, props.session.id, props.session.active, props.resolveSessionIdForUpload, native, scratchlistMode, inactiveCanResume])
 
+
+    const historyEpoch = native ? null : getMessageWindowState(props.session.id).epoch
+    const historyLocators = useMemo(() => buildTimelineHistoryLocators(
+        visibleMessages, normalizedMessages, props.historyLocators, historyEpoch,
+    ), [visibleMessages, normalizedMessages, props.historyLocators, historyEpoch])
+    const hydrateHistoryRow = useCallback(async (locator: TimelineHistoryLocator, isCurrent?: () => boolean) => {
+        if (props.onHydrateHistoryRow) return props.onHydrateHistoryRow(locator, isCurrent)
+        if (locator.kind !== 'runner') return false
+        return hydrateMessageWindow(props.api, props.session.id, locator, isCurrent)
+    }, [props.onHydrateHistoryRow, props.api, props.session.id])
 
     const runtime = useHappyRuntime({
         session: props.session,
         blocks: visibleBlocks,
+        toolGroupsCollapsed,
+        grouping,
+        historyLocators,
+        hiddenBlockKeys,
+        nativeHistoryDirection: props.nativeHistoryDirection,
+        cacheResetRevision: JSON.stringify([native ? props.conversationHistoryRevision : historyEpoch, rewindRevision, conciseViewActive, toolGroupingMode, groupReasoning]),
         messagesVersion: props.messagesVersion,
         historyVersion: props.historyVersion,
         viewMode: props.viewMode,
@@ -2324,10 +2470,21 @@ function SessionChatInner(props: SessionChatProps) {
         pendingScheduleRef,
         pendingSendIntentRef,
     })
+    const annotationCacheScope = props.api.getConversationCacheScope?.().key
+    const annotationResolver = useMemo(() => new ResponseAnnotationResolver(props.api, props.session), [annotationCacheScope, props.session.id, props.conversationHistoryRevision, historyEpoch, rewindRevision])
+    annotationResolver.updateApi(props.api)
+    useMemo(() => annotationResolver.observe(visibleMessages), [annotationResolver, visibleMessages])
+    const isLatestCompletedBoundary = useCallback((messageId: string) => {
+        if (!latestCompletedBoundaryId) return false
+        const extras = runtime.thread.getState().extras as HappyRuntimeExtras | undefined
+        return (extras?.resolveRowId(latestCompletedBoundaryId) ?? latestCompletedBoundaryId)
+            === (extras?.resolveRowId(messageId) ?? messageId)
+    }, [runtime, latestCompletedBoundaryId])
 
     return (
         <div className="flex h-full min-h-0 flex-col">
             <SessionHeader
+                nativeCapabilities={native}
                 session={props.session}
                 serviceTier={effectiveCodexServiceTier}
                 onBack={props.onBack}
@@ -2341,7 +2498,7 @@ function SessionChatInner(props: SessionChatProps) {
                 terminalActive={terminalVisible}
                 api={props.api}
                 titleSuggestionAvailable={props.titleSuggestionAvailable}
-                canReopen={inactiveCanResume}
+                canReopen={!native && inactiveCanResume}
                 reopenDisabledReason={props.reopenDisabledReason}
                 reopenHint={props.reopenHint}
                 onSessionDeleted={props.onBack}
@@ -2385,6 +2542,7 @@ function SessionChatInner(props: SessionChatProps) {
             ) : null}
 
             <AssistantRuntimeProvider runtime={runtime}>
+                <ResponseAnnotationSessionProvider resolver={annotationResolver}>
                 <ShareSeedConsumer sessionId={props.session.id} sessionActive={props.session.active} />
                 {forkFlow.preview ? (
                     <ForkPreviewDialog
@@ -2481,6 +2639,7 @@ function SessionChatInner(props: SessionChatProps) {
                         }}
                     /> : null}
                     <HappyThread
+                        onSideQuestionSelection={sideQuestionAvailable && !sideQuestion.result?.pending ? sideQuestion.openWithSelection : undefined}
                         // Key with prefix: different components under the same session
                         // (thread, scratchlist, composer) must have distinct keys to avoid
                         // React reconciliation issues when switching sessions rapidly.
@@ -2488,6 +2647,7 @@ function SessionChatInner(props: SessionChatProps) {
                         key={`thread-${props.session.id}`}
                         api={props.api}
                         session={props.session}
+                        liveRunnerReasoningId={liveRunnerReasoningId}
                         serviceTier={effectiveCodexServiceTier}
                         sessionId={props.session.id}
                         metadata={props.session.metadata}
@@ -2498,10 +2658,10 @@ function SessionChatInner(props: SessionChatProps) {
                         onRetryMessage={props.onRetryMessage}
                         onContinuePlan={() => focusComposerRef.current?.()}
                         historyActionPending={forkFlow.loading || historyActionPending}
-                        onBranchConversation={Boolean(props.session.metadata?.machineId) && (!props.session.active || !controlledByUser) && ['claude', 'codex'].includes(props.session.metadata?.flavor ?? 'claude')
+                        onBranchConversation={!native && Boolean(props.session.metadata?.machineId) && (!props.session.active || !controlledByUser) && ['claude', 'codex'].includes(props.session.metadata?.flavor ?? 'claude')
                             ? (messageLocalId, messageId) => setBranchPoint({ messageLocalId, messageId }) : undefined}
-                        onForkConversation={controlledByUser && !sessionInactive ? undefined : onForkConversation}
-                        onRewindConversation={controlledByUser ? undefined : onRewindConversation}
+                        onForkConversation={native || (controlledByUser && !sessionInactive) ? undefined : onForkConversation}
+                        onRewindConversation={native || controlledByUser ? undefined : onRewindConversation}
                         isLatestCompletedBoundary={isLatestCompletedBoundary}
                         assistantForkPoints={assistantForkPoints}
                         onViewModeChange={props.onViewModeChange}
@@ -2513,10 +2673,15 @@ function SessionChatInner(props: SessionChatProps) {
                         messagesWarning={props.messagesWarning}
                         hasMoreMessages={props.hasMoreMessages}
                         hasMoreNewerMessages={props.hasMoreNewerMessages}
+                        onLoadContextNewer={props.onLoadContextNewer}
+                        hasNewerMessages={hasNewerMessages}
                         isLoadingMoreMessages={props.isLoadingMoreMessages}
                         onLoadMore={props.onLoadMore}
                         onLoadNewer={props.onLoadNewer}
+                        onHydrateHistoryRow={hydrateHistoryRow}
+                        onPrefetchHistory={props.onPrefetchHistory}
                         onCancelLoadMore={props.onCancelLoadMore}
+                        canContinueHistoryEdge={props.canContinueHistoryEdge}
                         unseenCount={unseenCount}
                         rawMessagesCount={visibleMessages.length}
                         normalizedMessagesCount={normalizedMessages.length}
@@ -2524,7 +2689,14 @@ function SessionChatInner(props: SessionChatProps) {
                         historyVersion={props.historyVersion}
                         forceScrollToken={forceScrollToken}
                         outlineOpen={outlineOpen}
-                        outlineItems={outlineItems}
+                        outlineItems={historyIndex.items}
+                        outlineHasEarlier={historyIndex.hasEarlier}
+                        outlineLoading={historyIndex.loading}
+                        outlineError={historyIndex.error}
+                        outlineCapped={historyIndex.capped}
+                        outlineScannedPages={historyIndex.scannedPages}
+                        onLoadEarlierOutline={historyIndex.loadEarlier}
+                        onLocateOutlineItem={historyIndex.locate}
                         onOutlineOpenChange={setOutlineOpen}
                         initialTargetMessageId={pendingMessageTarget?.messageId ?? props.initialTargetMessageId}
                         initialTargetMessageQuery={pendingMessageTarget ? undefined : props.initialTargetMessageQuery}
@@ -2593,7 +2765,19 @@ function SessionChatInner(props: SessionChatProps) {
                                     disabled={props.isSending || isScratchlistParking}
                                 />
                             ) : null}
-                            <QueuedMessagesBar
+                            {native?.queueContent}
+                            <SideQuestionPanel sideQuestion={sideQuestion} disabled={!sideQuestionAvailable} />
+                            {sideQuestionError && <div role="alert" className="mx-auto flex w-full max-w-content items-center gap-2 py-1 text-xs text-[var(--app-hint)]">
+                                <span className="flex-1">{sideQuestionError}</span>
+                                <button type="button" aria-label={t('button.close')} onClick={() => setSideQuestionError(null)}>×</button>
+                            </div>}
+                            {runnerControls.goalControlsAvailable || runnerControls.goalEditorOpen ? <div className="mx-auto w-full max-w-content">
+                                <CodexGoalControls goal={runnerControls.goal ?? null} editing={runnerControls.goalEditorOpen}
+                                    onEditingChange={runnerControls.setGoalEditorOpen} disabled={!props.session.active || Boolean(runnerControls.goalUnavailable)}
+                                    pending={runnerControls.pending} onAction={runnerControls.controlGoal} />
+                            </div> : null}
+                            {runnerControls.error ? <div role="alert" className="mx-auto w-full max-w-content py-1 text-xs text-red-600">{runnerControls.error}</div> : null}
+                            {!native && <QueuedMessagesBar
                                 sessionId={props.session.id}
                                 compactionPendingMessageIds={agentFlavor === 'codex' && props.session.active
                                     && props.session.agentState?.steeringActive === true
@@ -2606,17 +2790,18 @@ function SessionChatInner(props: SessionChatProps) {
                                     updatePendingSchedule(restored)
                                 }}
                                 deliveryActive={props.session.active && props.session.thinking}
-                                canSteer={props.session.active && props.session.thinking
-                                    && hasActiveSteeringTurn(props.session)
-                                    && !controlledByUser}
-                            />
+                                canSteer={canSteer}
+                            />}
                         </div>
 
                         <HappyComposer
+                        modeControls={native?.modeControls ?? <RunnerPlanButton controls={runnerControls} session={props.session} />}
+                        attachmentsDisabled={Boolean(native && !props.session.active)}
                         focusInputRef={focusComposerRef}
                         key={`composer-${props.session.id}`}
                         sessionId={props.session.id}
                         canRestoreAttachments={props.session.active}
+                        quoteInputFormat={resolveQuoteInputCapability(props.session.metadata).format}
                         isAborting={isAborting}
                         attachmentsEnabled={attachmentAdapter !== undefined}
                         onUploadDraftSnapshot={(text, attachments) => {
@@ -2624,18 +2809,31 @@ function SessionChatInner(props: SessionChatProps) {
                         }}
                         attachmentOrderRef={attachmentOrderRef}
                         resolveSessionMentionTooltip={resolveSessionMentionTooltip}
+                        sessionMentionsEnabled={!native}
                         disabled={props.isSending}
                         pendingSchedule={pendingSchedule}
-                        onSchedule={updatePendingSchedule}
+                        onSchedule={native ? undefined : updatePendingSchedule}
                         onClearSchedule={() => updatePendingSchedule(null)}
                         permissionMode={props.session.permissionMode}
-                        collaborationMode={codexCollaborationModeSupported ? props.session.collaborationMode : undefined}
+                        availablePermissionModes={props.session.metadata?.capabilities?.permissionModes}
+                        approvalSettingsTitle={approvalConfigOptions.length ? t('misc.permissionMode') : undefined}
+                        approvalSettings={native?.approvalSettings ?? (approvalConfigOptions.length
+                            ? <SessionConfigSettings api={props.api} sessionId={props.session.id}
+                                options={approvalConfigOptions} disabled={!props.session.active} />
+                            : undefined)}
+                        sessionPermissionLabel={native?.approvalStatusLabel
+                            ?? getSessionConfigValueLabel(permissionConfig, permissionConfig?.currentValue ?? permissionConfig?.selectedValue)}
+                        sessionReasoningLabel={cursorReasoningLabel
+                            ?? getSessionConfigValueLabel(reasoningConfig, reasoningConfig?.currentValue ?? reasoningConfig?.selectedValue)}
+                        reasoningSettings={reasoningConfigOptions.some(option => option.options.length > 0) ? {
+                            selectedLabel: getSessionConfigValueLabel(reasoningConfig, reasoningConfig?.selectedValue ?? reasoningConfig?.currentValue),
+                            content: <SessionConfigSettings api={props.api} sessionId={props.session.id}
+                                options={reasoningConfigOptions} disabled={!props.session.active} />,
+                        } : undefined}
+                        collaborationMode={!native && codexCollaborationModeSupported ? props.session.collaborationMode : undefined}
                         copilotAgentMode={agentFlavor === 'copilot' ? props.session.copilotAgentMode : undefined}
                         model={agentFlavor === 'agy' ? agyCurrentModel : props.session.model}
                         modelReasoningEffort={supportsModelReasoningEffort ? props.session.modelReasoningEffort : undefined}
-                        defaultModelReasoningEffort={agentFlavor === 'codex'
-                            ? resolveCodexModel(codexModelsState.models, props.session.model)?.defaultReasoningEffort
-                            : undefined}
                         effort={agentFlavor === 'agy' ? agyCurrentEffort : props.session.effort}
                         agentFlavor={agentFlavor}
                         machineId={sessionMachineId}
@@ -2645,6 +2843,14 @@ function SessionChatInner(props: SessionChatProps) {
                             pending: inputTranslation.pending,
                             onToggle: handleToggleInputTranslation
                         } : undefined}
+                        modelFilter={modelFilter}
+                        modelCatalog={agentFlavor === 'agy' ? {
+                            onOpen: agyModelsState.refreshIfStale,
+                            onRefresh: agyModelsState.refetch,
+                            isFetching: agyModelsState.isFetching,
+                            error: agyModelsState.error ?? agyModelsState.warning,
+                        } : undefined}
+                        concurrentClients={props.session.metadata?.capabilities?.concurrentClients}
                         availableModelOptions={
                             agentFlavor === 'codex'
                                 ? codexModelOptions
@@ -2678,6 +2884,10 @@ function SessionChatInner(props: SessionChatProps) {
                                         : claudeModelOptions
                         }
                         piModels={piModels}
+                        resolvedDefaultModelLabel={resolvedCodexModel?.displayName}
+                        defaultModelReasoningEffort={resolvedCodexModel?.defaultReasoningEffort
+                            ?? (agentFlavor === 'opencode' ? opencodeReasoningEffortState.currentValue : null)
+                            ?? (agentFlavor === 'grok' ? grokEffortState.currentValue : null)}
                         piSelectedModel={agentFlavor === 'pi' ? piSelectedModel : undefined}
                         availableModelReasoningEffortOptions={
                             agentFlavor === 'codex'
@@ -2706,13 +2916,11 @@ function SessionChatInner(props: SessionChatProps) {
                         agentState={props.session.agentState}
                         onPendingRequestClick={locatePendingRequest}
                         backgroundTaskCount={props.session.backgroundTaskCount}
-                        contextSize={reduced.latestUsage?.contextSize}
-                        contextCacheRead={reduced.latestUsage?.cacheRead}
-                        contextWindow={reduced.latestUsage?.contextWindow ?? piContextWindow}
-                        contextModel={reduced.latestUsage?.model ?? props.session.model}
+                        contextSize={props.contextUsage !== undefined ? props.contextUsage?.used : reduced.latestUsage?.contextSize}
+                        contextWindow={props.contextUsage !== undefined ? props.contextUsage?.max ?? piContextWindow : reduced.latestUsage?.contextWindow ?? piContextWindow}
                         controlledByUser={controlledByUser}
                         onCollaborationModeChange={
-                            codexCollaborationModeSupported && props.session.active && !controlledByUser
+                            !native && codexCollaborationModeSupported && props.session.active && !controlledByUser
                                 ? handleCollaborationModeChange
                                 : undefined
                         }
@@ -2722,7 +2930,7 @@ function SessionChatInner(props: SessionChatProps) {
                                 : undefined
                         }
                         onPermissionModeChange={
-                            agentFlavor === 'copilot' && controlledByUser
+                            native || (agentFlavor === 'copilot' && controlledByUser)
                                 ? undefined
                                 : handlePermissionModeChange
                         }
@@ -2829,6 +3037,7 @@ function SessionChatInner(props: SessionChatProps) {
                         serviceTier={effectiveCodexServiceTier}
                         onServiceTierChange={
                             agentFlavor === 'codex'
+                                && (!native || native.connected)
                                 && props.session.active
                                 && !controlledByUser
                                 && !codexModelsState.error
@@ -2836,10 +3045,55 @@ function SessionChatInner(props: SessionChatProps) {
                                 ? handleServiceTierChange
                                 : undefined
                         }
-                        onSwitchToRemote={handleSwitchToRemote}
+                        onSwitchToRemote={native ? undefined : handleSwitchToRemote}
                         onTerminal={props.session.active && terminalSupported ? handleViewTerminal : undefined}
                         terminalUnsupported={props.session.active && !terminalSupported}
-                        autocompleteSuggestions={props.autocompleteSuggestions}
+                        autocompleteSuggestions={autocompleteSuggestions}
+                        skillAutocompleteLeadingOnly={!native && (
+                            agentFlavor === 'codex' || agentFlavor === 'claude' || agentFlavor === 'pi'
+                            || agentFlavor === 'agy' || agentFlavor === 'dsh'
+                        )}
+                        onSubmitCommand={text => {
+                            const name = agentFlavor === 'agy' ? /^\s*\/(\w+)\s*$/.exec(text)?.[1].toLowerCase() : undefined
+                            if (name && !props.availableSlashCommands?.some(command =>
+                                command.name.toLowerCase() === name && command.source !== 'builtin')) {
+                                if (isAgyReportCommand(name)) {
+                                    setAgyReport(name)
+                                    return 'handled'
+                                }
+                                if (name === 'artifact' || name === 'diff') {
+                                    void navigate({ to: '/sessions/$sessionId/files', params: { sessionId: props.session.id },
+                                        search: { tab: name === 'artifact' ? 'artifacts' : 'changes' },
+                                        ...PRESERVE_SESSION_SIDEBAR_SCROLL })
+                                    return 'handled'
+                                }
+                            }
+                            const btw = /^\s*\/btw(?:\s+([\s\S]*))?$/i.exec(text)
+                            const customBtw = props.availableSlashCommands?.some(command => command.name === 'btw' && command.source !== 'builtin')
+                            if (btw && !customBtw) {
+                                if (!sideQuestionAvailable) {
+                                    setSideQuestionError(t(sideQuestionSupported ? 'sideQuestion.disconnected' : 'sideQuestion.unavailable'))
+                                    return 'failed'
+                                }
+                                setSideQuestionError(null)
+                                return sideQuestion.ask(btw[1] ?? '') ? 'handled' : 'failed'
+                            }
+                            if (native?.onSubmitCommand) return native.onSubmitCommand(text)
+                            if (runnerControls.enabled && /^\s*\/plan\s*$/i.test(text)) {
+                                return runnerControls.setPlan(true).then(success => success ? 'handled' as const : 'failed' as const)
+                            }
+                            if (runnerControls.goalControlsAvailable) {
+                                const command = parseCodexThreadCommand(text)
+                                if (command?.command === 'goal' && command.action === 'show') {
+                                    return runnerControls.controlGoal({ action: 'show' }).then(success => success ? 'handled' as const : 'failed' as const)
+                                }
+                            }
+                            if (!/^\s*\/approve\s*$/i.test(text) || agentFlavor === 'codex') return 'unhandled'
+                            return submitApproveCommand({ text, flavor: agentFlavor ?? 'claude', active: props.session.active,
+                                state: props.session.agentState, commands: props.availableSlashCommands ?? [],
+                                nativeCommands: props.session.metadata?.slashCommands,
+                                resolveCommands: props.resolveSlashCommands, open: setApprovalRequestId })
+                        }}
                         autocompleteSkillNames={props.autocompleteSkillNames}
                         voiceStatus={voice?.status}
                         voiceMicMuted={voice?.micMuted}
@@ -2848,8 +3102,8 @@ function SessionChatInner(props: SessionChatProps) {
                         voiceTranscriptionApi={props.api}
                         scratchlistMode={scratchlistMode}
                         scratchlistCount={scratchlist.entries.length}
-                        onScratchlistToggle={handleScratchlistToggle}
-                        onParkScratchlist={onParkScratchlist}
+                        onScratchlistToggle={native ? undefined : handleScratchlistToggle}
+                        onParkScratchlist={native ? undefined : onParkScratchlist}
                         onScratchlistParkingChange={setIsScratchlistParking}
                         dictateHotkeyRef={dictateHotkeyRef}
                         sendError={props.sendError ?? null}
@@ -2860,8 +3114,13 @@ function SessionChatInner(props: SessionChatProps) {
                     </div>
                     </div>
                 </DragDropZone>
+                </ResponseAnnotationSessionProvider>
             </AssistantRuntimeProvider>
             </div>
+            {agyReport && <AgyCommandReportDialog api={props.api} sessionId={props.session.id} command={agyReport} onClose={() => setAgyReport(null)} />}
+            {!native ? <PendingApprovalDialog api={props.api} sessionId={props.session.id} metadata={props.session.metadata}
+                state={props.session.agentState} requestId={approvalRequestId} disabled={sessionInactive}
+                onClose={() => setApprovalRequestId(null)} onRefresh={props.onRefresh} /> : null}
 
             {/* Voice session component - renders nothing but initializes voice backend */}
             {voice && (

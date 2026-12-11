@@ -7,6 +7,10 @@ import { MarkdownText } from '@/components/assistant-ui/markdown-text'
 import { CheckIcon } from '@/components/icons'
 import { useSessionSummaryInChat } from '@/hooks/useSessionSummaryInChat'
 import { useTranslation } from '@/lib/use-translation'
+import { parseScheduledMessage } from '@/lib/scheduledMessage'
+import { ScheduledMessageCard } from './ScheduledMessageCard'
+import { getBrowserCompletionTitle } from '@/chat/browserCompletion'
+import { BrowserCompletion } from './BrowserCompletion'
 
 type SummaryStatusPresentation = {
     labelKey: string
@@ -84,7 +88,7 @@ export function NotifySummaryFooter({ summary }: { summary: NotifySummary }) {
         >
             <SummaryStatusIndicator summary={summary} />
             {summaryText ? (
-                <span className="min-w-0 break-words text-sm leading-5 text-[var(--app-fg)]">
+                <span data-hapi-quote-body="true" className="min-w-0 break-words text-sm leading-5 text-[var(--app-fg)]">
                     {summaryText}
                 </span>
             ) : null}
@@ -93,7 +97,7 @@ export function NotifySummaryFooter({ summary }: { summary: NotifySummary }) {
                     <span className="col-start-1 inline-flex h-5 w-4 items-center justify-center text-xs leading-none text-[var(--app-hint)]">
                         <span aria-hidden="true">→</span>
                     </span>
-                    <span className="col-start-2 min-w-0 break-words text-xs leading-5 text-[var(--app-hint)]">
+                    <span data-hapi-quote-body="true" className="col-start-2 min-w-0 break-words text-xs leading-5 text-[var(--app-hint)]">
                         {actionText}
                     </span>
                 </>
@@ -109,11 +113,12 @@ type SourceAwareTextMessagePartProps = TextMessagePartProps & {
 
 type SearchSourceMarker = { id?: string; ids?: string[] }
 
-function withSearchSourceMarker(source: SearchSourceMarker, content: ReactNode): ReactNode {
-    if (!source.id || content === null || content === undefined) return content
+function withSearchSourceMarker(source: SearchSourceMarker, content: ReactNode, quotable = true): ReactNode {
+    if ((!source.id && !quotable) || content == null) return content
     return (
         <div
             data-hapi-source-message-id={source.id}
+            data-hapi-quote-body={quotable || undefined}
             // Every id this part was built from, so a hit on a later row (for
             // example the terminal snapshot of a stream that kept both rows)
             // anchors to this part instead of the group-wide marker.
@@ -155,6 +160,10 @@ export const NotifySummaryText: TextMessagePartComponent = (props) => {
         && (runStartedWithRunningRef.current || hasTextChangedDuringRunRef.current)
 
     previousTextRef.current = text
+    const browserTitle = getBrowserCompletionTitle(text)
+    if (browserTitle) return withSearchSourceMarker(searchSource, <BrowserCompletion title={browserTitle} className="-mx-1" />, false)
+    const scheduled = parseScheduledMessage(text)
+    if (scheduled) return <ScheduledMessageCard message={scheduled} />
 
     // A new send can temporarily mark the previous response running. Preserve
     // its completed presentation until its text changes; a genuinely streaming
@@ -168,21 +177,21 @@ export const NotifySummaryText: TextMessagePartComponent = (props) => {
     if (!showInChat) {
         const stripped = stripNotifySummaryFooter(text)
         if (!stripped) return null
-        if (stripped === text) return withSearchSourceMarker(searchSource, <MarkdownText smooth={smooth} />)
-        return withSearchSourceMarker(searchSource, <MarkdownRenderer content={stripped} />)
+        if (stripped === text) return withSearchSourceMarker(searchSource, <MarkdownText smooth={smooth} inlineMedia inlineVisualizations />)
+        return withSearchSourceMarker(searchSource, <MarkdownRenderer content={stripped} inlineMedia inlineVisualizations />)
     }
 
     if (status.type !== 'complete' && !(status.type === 'running' && completedTextRef.current === text)) {
-        return withSearchSourceMarker(searchSource, <MarkdownText smooth={smooth} />)
+        return withSearchSourceMarker(searchSource, <MarkdownText smooth={smooth} inlineMedia inlineVisualizations />)
     }
 
     const display = splitNotifySummary(text)
     if (!display) {
         // No summary to show, but a near-miss footer still has to be hidden.
         const stripped = stripNotifySummaryFooter(text)
-        if (stripped === text) return withSearchSourceMarker(searchSource, <MarkdownText smooth={smooth} />)
+        if (stripped === text) return withSearchSourceMarker(searchSource, <MarkdownText smooth={smooth} inlineMedia inlineVisualizations />)
         if (!stripped) return null
-        return withSearchSourceMarker(searchSource, <MarkdownRenderer content={stripped} />)
+        return withSearchSourceMarker(searchSource, <MarkdownRenderer content={stripped} inlineMedia inlineVisualizations />)
     }
 
     const hasDisplayableSummary = Boolean(
@@ -192,13 +201,13 @@ export const NotifySummaryText: TextMessagePartComponent = (props) => {
     )
     if (!hasDisplayableSummary) {
         if (!display.visibleText) return null
-        return withSearchSourceMarker(searchSource, <MarkdownRenderer content={display.visibleText} />)
+        return withSearchSourceMarker(searchSource, <MarkdownRenderer content={display.visibleText} inlineMedia inlineVisualizations />)
     }
 
     return withSearchSourceMarker(searchSource, (
         <>
-            {display.visibleText ? <MarkdownRenderer content={display.visibleText} /> : null}
+            {display.visibleText ? <div data-hapi-quote-body="true"><MarkdownRenderer content={display.visibleText} inlineMedia inlineVisualizations /></div> : null}
             <NotifySummaryFooter summary={display.summary} />
         </>
-    ))
+    ), false)
 }

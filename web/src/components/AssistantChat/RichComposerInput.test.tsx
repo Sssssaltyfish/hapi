@@ -3,7 +3,6 @@ import { flushSync } from 'react-dom'
 import { useRef, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-    fitSingleLineFontSize,
     mirrorOffsetFromPoint,
     RichComposerInput,
     type RichComposerInputHandle,
@@ -124,72 +123,36 @@ describe('RichComposerInput session mention pill', () => {
     })
 })
 
-describe('RichComposerInput responsive placeholder', () => {
-    it('calculates a smaller font that fits overflowing text', () => {
-        expect(fitSingleLineFontSize(160, 320)).toBeCloseTo(7.95)
-        expect(fitSingleLineFontSize(320, 320)).toBe(16)
-        expect(fitSingleLineFontSize(640, 320)).toBe(16)
-        expect(fitSingleLineFontSize(0, 320)).toBe(16)
-        expect(fitSingleLineFontSize(Number.NaN, 320)).toBe(16)
-        expect(fitSingleLineFontSize(384, 320, 19.2)).toBe(19.2)
-        expect(fitSingleLineFontSize(160, 320, 19.2)).toBeCloseTo(9.54)
-    })
+describe('RichComposerInput placeholder', () => {
+    it('keeps the hint readable at the editor font size and lets it wrap on narrow screens', () => {
+        const hint = 'Type a message'
+        render(<RichComposerInput value="" placeholder={hint} onValueChange={() => {}} onMirrorChange={() => {}} />)
 
-    it('refits the complete single-line placeholder when its container width changes', () => {
-        let resizeCallback: ResizeObserverCallback | undefined
-        class TestResizeObserver {
-            constructor(callback: ResizeObserverCallback) {
-                resizeCallback = callback
-            }
-            observe() {}
-            unobserve() {}
-            disconnect() {}
-        }
-        vi.stubGlobal('ResizeObserver', TestResizeObserver)
-        vi.spyOn(window, 'getComputedStyle').mockReturnValue({
-            fontSize: '19.2px',
-        } as CSSStyleDeclaration)
-
-        try {
-            render(
-                <RichComposerInput
-                    value=""
-                    placeholder="Type what you want the agent to do, without truncation"
-                    onValueChange={() => {}}
-                    onMirrorChange={() => {}}
-                />
-            )
-
-            const placeholder = screen.getByTestId('rich-composer-placeholder')
-            let availableWidth = 160
-            Object.defineProperty(placeholder, 'clientWidth', {
-                configurable: true,
-                get: () => availableWidth,
-            })
-            Object.defineProperty(placeholder, 'scrollWidth', {
-                configurable: true,
-                get: () => 320,
-            })
-
-            resizeCallback?.([], {} as ResizeObserver)
-            expect(placeholder).toHaveTextContent('Type what you want the agent to do, without truncation')
-            expect(placeholder).not.toHaveClass('text-ellipsis')
-            expect(placeholder).toHaveClass('text-base')
-            expect(placeholder.style.fontSize).toBe('9.54px')
-
-            availableWidth = 640
-            resizeCallback?.([], {} as ResizeObserver)
-            expect(placeholder.style.fontSize).toBe('19.2px')
-        } finally {
-            vi.restoreAllMocks()
-            vi.unstubAllGlobals()
-        }
+        const placeholder = screen.getByTestId('rich-composer-placeholder')
+        expect(placeholder).toHaveTextContent(hint)
+        expect(placeholder).toHaveClass('text-base', 'whitespace-pre-wrap', 'break-words')
+        expect(placeholder.style.fontSize).toBe('')
+        expect(screen.getByRole('textbox', { name: hint })).toBeInTheDocument()
     })
 })
 
 describe('RichComposerInput controlled synchronization', () => {
     afterEach(() => {
         window.getSelection()?.removeAllRanges()
+    })
+
+    it('updates the mirror when the caret moves without a mouse or keyboard event', () => {
+        const value = '保留草稿 /pl 后续'
+        const onMirrorChange = vi.fn()
+        render(<RichComposerInput value={value} onValueChange={() => {}} onMirrorChange={onMirrorChange} />)
+
+        const editor = screen.getByTestId('rich-composer-input')
+        editor.focus()
+        const tokenEnd = '保留草稿 /pl'.length
+        placeCaret(editor.firstChild as Text, tokenEnd)
+        fireEvent(document, new Event('selectionchange'))
+
+        expect(onMirrorChange).toHaveBeenLastCalledWith({ text: value, selection: { start: tokenEnd, end: tokenEnd } })
     })
 
     it('preserves a middle-caret DOM input through its synchronous controlled echo and accepts later external replacement', () => {
@@ -365,7 +328,7 @@ describe('RichComposerInput paste', () => {
         expect(onPaste).toHaveBeenCalledTimes(1)
     })
 
-    it('inserts plain text without calling onPaste when no files are pasted', () => {
+    it('inserts plain text when the paste handler leaves it unhandled', () => {
         const onPaste = vi.fn()
         const onValueChange = vi.fn()
         render(
@@ -381,8 +344,18 @@ describe('RichComposerInput paste', () => {
             clipboardData: { files: [], getData: () => 'pasted text' },
         })
 
-        expect(onPaste).not.toHaveBeenCalled()
+        expect(onPaste).toHaveBeenCalledOnce()
         expect(onValueChange).toHaveBeenLastCalledWith('pasted text')
+    })
+
+    it('leaves intercepted text paste to the attachment handler', () => {
+        const onValueChange = vi.fn()
+        render(<RichComposerInput value="draft" onValueChange={onValueChange} onMirrorChange={() => {}}
+            onPaste={event => event.preventDefault()} />)
+        fireEvent.paste(screen.getByTestId('rich-composer-input'), {
+            clipboardData: { files: [], getData: () => 'long pasted text' },
+        })
+        expect(onValueChange).not.toHaveBeenCalled()
     })
 })
 
