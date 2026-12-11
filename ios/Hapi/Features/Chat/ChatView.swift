@@ -495,25 +495,27 @@ private struct ChatMoreMenuButton: View {
             Button(action: onFindInConversation) {
                 Label("Find in Conversation…", systemImage: "magnifyingglass")
             }
-            Button(action: onOpenFiles) {
-                Label("Session files", systemImage: "folder")
-            }
-            if model.canOpenTerminal {
-                Button(action: onOpenTerminal) {
-                    Label("Terminal", systemImage: "terminal")
+            if !model.interactor.usesDesktopDaemon {
+                Button(action: onOpenFiles) {
+                    Label("Session files", systemImage: "folder")
                 }
-            }
-            Button {
-                model.interactor.setComposerDestination(.scratchlist)
-            } label: {
-                let count = model.interactor.scratchlistCount
-                if count > 0 {
-                    Label(
-                        String(format: String(localized: "Scratchlist (%lld)"), Int64(count)),
-                        systemImage: "note.text"
-                    )
-                } else {
-                    Label("Scratchlist", systemImage: "note.text")
+                if model.canOpenTerminal {
+                    Button(action: onOpenTerminal) {
+                        Label("Terminal", systemImage: "terminal")
+                    }
+                }
+                Button {
+                    model.interactor.setComposerDestination(.scratchlist)
+                } label: {
+                    let count = model.interactor.scratchlistCount
+                    if count > 0 {
+                        Label(
+                            String(format: String(localized: "Scratchlist (%lld)"), Int64(count)),
+                            systemImage: "note.text"
+                        )
+                    } else {
+                        Label("Scratchlist", systemImage: "note.text")
+                    }
                 }
             }
             Divider()
@@ -664,7 +666,7 @@ private struct ChatCommandsModifier: ViewModifier {
     func body(content: Content) -> some View {
         content.focusedSceneValue(\.chatCommands, ChatCommandActions(
             openSessionSettings: onOpenSessionSettings,
-            openFiles: onOpenFiles,
+            openFiles: model.interactor.usesDesktopDaemon ? nil : onOpenFiles,
             openTerminal: model.canOpenTerminal ? onOpenTerminal : nil,
             rename: onRename,
             export: model.isExporting ? nil : { model.exportConversation() },

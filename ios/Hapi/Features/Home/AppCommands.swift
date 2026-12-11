@@ -14,7 +14,7 @@ struct HomeCommandActions {
 /// Actions of the chat shown in the focused window.
 struct ChatCommandActions {
     var openSessionSettings: () -> Void
-    var openFiles: () -> Void
+    var openFiles: (() -> Void)?
     var openTerminal: (() -> Void)?
     var rename: () -> Void
     var export: (() -> Void)?
@@ -80,9 +80,9 @@ struct HapiCommands: Commands {
             Button("Session Settings…") { chat?.openSessionSettings() }
                 .keyboardShortcut("i")
                 .disabled(chat == nil)
-            Button("Session Files") { chat?.openFiles() }
+            Button("Session Files") { chat?.openFiles?() }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
-                .disabled(chat == nil)
+                .disabled(chat?.openFiles == nil)
             Button("Terminal") { chat?.openTerminal?() }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
                 .disabled(chat?.openTerminal == nil)

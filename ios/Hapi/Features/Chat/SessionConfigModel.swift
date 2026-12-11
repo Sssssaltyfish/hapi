@@ -17,7 +17,7 @@ final class SessionConfigModel {
     var modelLoadFailed: Bool { config.modelLoadFailed }
     var showsModel: Bool { config.modelOptions != nil || config.modelOptionsLoading }
     var showsEffort: Bool { config.effortOptions?.isEmpty == false }
-    var showsCollaborationMode: Bool { config.flavor == "codex" }
+    var showsCollaborationMode: Bool { config.flavor == "codex" && !interactor.usesDesktopDaemon }
     var hasSettings: Bool { !config.permissionModes.isEmpty || showsModel || showsEffort || showsCollaborationMode }
 
     var permission: PermissionMode { config.permissionMode ?? .default }

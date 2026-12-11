@@ -222,7 +222,7 @@ final class ChatModel {
 
     /// Whether the Terminal action should be offered for this session.
     var canOpenTerminal: Bool {
-        canOpenShellTerminal || canViewAgentTerminal
+        !interactor.usesDesktopDaemon && (canOpenShellTerminal || canViewAgentTerminal)
     }
 
     // MARK: Wiring
@@ -275,6 +275,7 @@ final class ChatModel {
     @ObservationIgnored private var lastEpoch: Int?
     @ObservationIgnored private var historyPumpScheduled = false
     @ObservationIgnored private var isActive = false
+    @ObservationIgnored private var observesScratchlist = false
     @ObservationIgnored private var wantsTailFollowing = false
     @ObservationIgnored private var registeredTailFollowing = false
     @ObservationIgnored private var everStarted = false
@@ -403,7 +404,8 @@ final class ChatModel {
         }
         // Badge count + SSE-invalidation refetch while the chat is open
         // (the Android ChatViewModel start/stop pairing).
-        hub.scratchlist.open(sessionId)
+        observesScratchlist = !interactor.usesDesktopDaemon
+        if observesScratchlist { hub.scratchlist.open(sessionId) }
         let chat = chat
         chat.onSessionRemoved = { [weak self] in
             self?.toolInspection.invalidate()
@@ -466,7 +468,7 @@ final class ChatModel {
         // deallocates with this model.
         dictation.cancel()
         interactor.deactivate()
-        hub.scratchlist.release(sessionId)
+        if observesScratchlist { hub.scratchlist.release(sessionId); observesScratchlist = false }
         chat.stop()
     }
 
