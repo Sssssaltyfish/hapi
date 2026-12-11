@@ -3,8 +3,28 @@ import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promi
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { withSettingsFileLock } from '@hapi/protocol/settingsFileLock'
+import type { FileAccess } from '@hapi/protocol/fileAccess'
+import type { MediaConfig } from './media'
 
 export interface Settings {
+    /** Hub-only display selections and bounded native directory snapshots. */
+    nativeCodexVisibility?: unknown
+    /** Native machine connections only; conversation state remains daemon-owned. */
+    nativeCodexEndpoints?: Array<{
+        id: string
+        namespace: string
+        endpoint: string
+        displayName?: string
+        token?: string
+        defaultCwd?: string
+        fileAccess?: FileAccess
+        allowedRoots?: string[]
+    }>
+    nativeCodexDisplayNames?: Array<{
+        id: string
+        namespace: string
+        displayName: string
+    }>
     machineId?: string
     machineIdConfirmedByServer?: boolean
     runnerAutoStartWhenRunningHappy?: boolean
@@ -25,6 +45,7 @@ export interface Settings {
     corsOrigins?: string[]
     /** Opt-in GitHub PR awareness for sessions (tiann/hapi#1162). Default off. */
     githubPrAwareness?: boolean
+    media?: Partial<MediaConfig>
     // Push delivery (FCM + iOS/APNs) — persisted from env like the rest of
     // this section; interpreted by fcmConfig.ts / iosPushConfig.ts.
     androidPushMode?: string
@@ -57,6 +78,8 @@ export interface Settings {
      * Default off: render/copy strip the footer; store stays raw.
      */
     sessionSummaryInChat?: boolean
+    /** Model picker visibility only; does not change provider catalogs or sessions. */
+    modelFilters?: Record<string, string | string[]> // Older clients stored lists of wildcard patterns.
     /**
      * When true, Cursor CLI sessions auto-enqueue a one-shot bridge after a
      * transient model error. Default off. Survives hub/CLI restarts.
