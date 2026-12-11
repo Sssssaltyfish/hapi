@@ -29,6 +29,7 @@ import { TunnelManager } from './tunnel'
 import { refreshRejectedRelayAuthKey, resolveRelayAuthKey } from './tunnel/relayAuth'
 import { waitForTunnelTlsReady } from './tunnel/tlsGate'
 import { ServerChanChannel } from './serverchan/channel'
+import { NativeRegistry } from './codexNative/registry'
 import QRCode from 'qrcode'
 import type { Server as BunServer } from 'bun'
 import type { WebSocketData } from '@socket.io/bun-engine'
@@ -195,7 +196,9 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     visibilityTracker = new VisibilityTracker()
     sseManager = new SSEManager(30_000, visibilityTracker)
 
+    const nativeRegistry = new NativeRegistry(undefined, undefined, { dataDir: config.dataDir })
     const socketServer = createSocketServer({
+        nativeRegistry,
         store,
         jwtSecret,
         corsOrigins,
@@ -318,6 +321,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
     // Start HTTP service first (before tunnel, so tunnel has something to forward to)
     webServer = await startWebServer({
+        nativeRegistry,
         getSyncEngine: () => syncEngine,
         getSseManager: () => sseManager,
         getVisibilityTracker: () => visibilityTracker,

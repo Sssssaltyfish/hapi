@@ -62,7 +62,7 @@ describe('SyncEngine.steerQueuedMessage', () => {
         }
     })
 
-    it.each(['queued', 'dispatching', 'indeterminate'] as const)('does not infer invocation from a failed RPC while the row is %s', async (state) => {
+    it.each(['queued', 'indeterminate'] as const)('does not infer invocation from a failed RPC while the row is %s', async (state) => {
         const { store, engine } = createEngine()
         const session = engine.getOrCreateSession(
             'steer-unconfirmed',
@@ -161,13 +161,13 @@ describe('SyncEngine.steerQueuedMessage', () => {
         }
     })
 
-    it('tells an Antigravity session without agy acp that Steer is not available yet', async () => {
+    it('honors an Antigravity runtime that explicitly disables steer', async () => {
         const { store, engine } = createEngine()
         const steer = spyOn(RpcGateway.prototype, 'steerQueuedMessage').mockResolvedValue({ steered: true })
         try {
             const session = engine.getOrCreateSession(
                 'steer-agy-starting',
-                { path: '/tmp/project', host: 'localhost', flavor: 'agy' },
+                { path: '/tmp/project', host: 'localhost', flavor: 'agy', capabilities: { steering: false } },
                 { requests: {}, completedRequests: {} },
                 'default'
             )
@@ -177,7 +177,7 @@ describe('SyncEngine.steerQueuedMessage', () => {
 
             expect(result).toEqual({
                 status: 'failed',
-                error: 'Antigravity is not running on agy acp (yet); Steer is not available',
+                error: 'The active agent adapter has not advertised steering support',
                 localId: null
             })
             expect(steer).not.toHaveBeenCalled()
@@ -202,11 +202,46 @@ describe('SyncEngine.steerQueuedMessage', () => {
 
             expect(result).toEqual({
                 status: 'failed',
-                error: 'Steering is only supported for Claude, Pi, Codex, OpenCode, Antigravity, and Cursor ACP sessions',
+                error: 'The active agent adapter has not advertised steering support',
                 localId: null
             })
         } finally {
             engine.stop()
         }
+    })
+
+    it('returns pending without consuming or dispatching the same reservation twice', async () => {
+        const { store, engine } = createEngine()
+        try {
+            const session = engine.getOrCreateSession('pending-steer', {
+                path: '/tmp/project', host: 'localhost', flavor: 'claude', capabilities: { steering: true }
+            }, {}, 'default')
+            const message = store.messages.addMessage(session.id, { text: 'long tool boundary' }, 'pending-id')
+            let calls = 0
+            const rpc = (engine as unknown as { rpcGateway: { steerQueuedMessage: () => Promise<unknown> } }).rpcGateway
+            rpc.steerQueuedMessage = async () => {
+                calls++
+                store.messages.setMessagesDeliveryState(session.id, ['pending-id'], 'dispatching')
+                return { steered: false, pending: true }
+            }
+            expect(await engine.steerQueuedMessage(session.id, message.id)).toEqual({ status: 'pending', localId: 'pending-id' })
+            expect(await engine.steerQueuedMessage(session.id, message.id)).toEqual({ status: 'pending', localId: 'pending-id' })
+            expect(calls).toBe(1)
+            expect(store.messages.getUninvokedLocalMessages(session.id)[0]).toMatchObject({ invokedAt: null, deliveryState: 'indeterminate', deliveryPending: true })
+        } finally { engine.stop() }
+    })
+
+    it('recovers an abandoned dispatch as unknown after a Hub restart without replaying or consuming it', () => {
+        const { store, engine } = createEngine()
+        const session = engine.getOrCreateSession('interrupted-steer', { path: '/tmp/project', host: 'localhost', flavor: 'claude' }, {}, 'default')
+        store.messages.addMessage(session.id, { text: 'still unconfirmed' }, 'lost-worker')
+        store.messages.setMessagesDeliveryState(session.id, ['lost-worker'], 'dispatching')
+        engine.stop()
+        // The connection layer has not started accepting workers at this point.
+        const restarted = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            expect(store.messages.getUninvokedLocalMessages(session.id)[0]).toMatchObject({ invokedAt: null, deliveryState: 'indeterminate' })
+            expect(store.messages.getImmediateQueuedLocalMessages(session.id)).toHaveLength(0)
+        } finally { restarted.stop() }
     })
 })

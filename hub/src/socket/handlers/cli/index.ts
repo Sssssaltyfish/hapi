@@ -1,4 +1,7 @@
 import type { BackgroundTask, CodexCollaborationMode, PermissionMode } from '@hapi/protocol/types'
+import { isCodexDesktopOwned } from '@hapi/protocol'
+import type { NativeRegistry } from '../../../codexNative/registry'
+import { registerDesktopRelaySocket } from '../../../codexNative/desktopRelay'
 import type { Store, StoredMachine, StoredSession } from '../../../store'
 import type { RpcRegistry } from '../../rpcRegistry'
 import type { SyncEvent } from '../../../sync/syncEngine'
@@ -10,6 +13,7 @@ import { registerRpcHandlers } from './rpcHandlers'
 import { registerSessionHandlers } from './sessionHandlers'
 import { cleanupTerminalHandlers, registerTerminalHandlers } from './terminalHandlers'
 import { sessionDeletionEpoch } from '../../../store/sessionInvalidation'
+import { recoverPendingSteering } from '../../../sync/pendingSteering'
 
 type SessionAlivePayload = {
     sid: string
@@ -41,6 +45,7 @@ type MachineAlivePayload = {
 export type CliHandlersDeps = {
     io: SocketServer
     store: Store
+    nativeRegistry?: NativeRegistry
     rpcRegistry: RpcRegistry
     terminalRegistry: TerminalRegistry
     onSessionAlive?: (payload: SessionAlivePayload) => void
@@ -112,6 +117,10 @@ export function registerCliHandlers(socket: CliSocketWithData, deps: CliHandlers
         }
         const session = store.sessions.getSessionByNamespace(sessionId, namespace)
         let access: AccessResult<StoredSession>
+        if (session && isCodexDesktopOwned(session.metadata)) {
+            sessionAccessCache.delete(sessionId)
+            return { ok: false, reason: 'access-denied' }
+        }
         if (session) {
             access = { ok: true, value: session }
             sessionAccessCache.set(sessionId, { access, expiresAt: now + SESSION_ACCESS_CACHE_TTL_MS, epoch: sessionDeletionEpoch() })
@@ -153,12 +162,26 @@ export function registerCliHandlers(socket: CliSocketWithData, deps: CliHandlers
     }
 
     const auth = socket.handshake.auth as Record<string, unknown> | undefined
+    const machineId = typeof auth?.machineId === 'string' ? auth.machineId : null
+    if (auth?.codexDesktopRelay === true) {
+        if (!namespace || !machineId || !deps.nativeRegistry || !resolveMachineAccess(machineId).ok) {
+            socket.disconnect(true)
+            return
+        }
+        registerDesktopRelaySocket(socket, namespace, machineId, deps.nativeRegistry)
+        return
+    }
     const sessionId = typeof auth?.sessionId === 'string' ? auth.sessionId : null
+    const desktopOwner = (id: string): boolean => id.startsWith('codex-native:')
+        || Boolean(namespace && isCodexDesktopOwned(store.sessions.getSessionByNamespace(id, namespace)?.metadata))
+    if (sessionId && desktopOwner(sessionId)) {
+        socket.disconnect(true)
+        return
+    }
     if (sessionId && resolveSessionAccess(sessionId).ok) {
         socket.join(`session:${sessionId}`)
     }
 
-    const machineId = typeof auth?.machineId === 'string' ? auth.machineId : null
     if (machineId && resolveMachineAccess(machineId).ok) {
         socket.join(`machine:${machineId}`)
     }
@@ -172,7 +195,14 @@ export function registerCliHandlers(socket: CliSocketWithData, deps: CliHandlers
         socket.emit('error', { message, code: reason, scope, id })
     }
 
-    registerRpcHandlers(socket, rpcRegistry)
+    registerRpcHandlers(socket, rpcRegistry, method => {
+        if (method.startsWith('codex-native:')) return false
+        const separator = method.indexOf(':')
+        if (separator < 0) return true
+        const ownerId = method.slice(0, separator)
+        if (sessionId && ownerId === sessionId) return true
+        return !desktopOwner(ownerId)
+    })
     registerSessionHandlers(socket, {
         store,
         resolveSessionAccess,
@@ -225,5 +255,10 @@ export function registerCliHandlers(socket: CliSocketWithData, deps: CliHandlers
     socket.on('disconnect', () => {
         rpcRegistry.unregisterAll(socket)
         cleanupTerminalHandlers(socket, { terminalRegistry, terminalNamespace })
+        const sessionIds = new Set([...sessionAccessCache.keys(), ...(sessionId ? [sessionId] : [])])
+        for (const id of sessionIds) {
+            if (io.of('/cli').adapter?.rooms.get(`session:${id}`)?.size || !resolveSessionAccess(id, { fresh: true }).ok) continue
+            recoverPendingSteering(store, id, event => onWebappEvent?.(event))
+        }
     })
 }

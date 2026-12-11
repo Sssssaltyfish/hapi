@@ -82,6 +82,7 @@ function harness() {
     }
     internals.titleTurnCompletedIds = new Set<string>()
     internals.sessionReadyIds = new Set<string>()
+    internals.dshResumeQuarantinedIds = new Set<string>()
     internals.piResumeQuarantinedIds = new Set<string>()
     internals.piUnexpectedTempOriginalIds = new Set<string>()
     internals.messageService = { replayImmediateQueuedMessages: () => 0 }
@@ -356,6 +357,7 @@ function realCacheHarness() {
     }
     internals.titleTurnCompletedIds = new Set<string>()
     internals.sessionReadyIds = new Set<string>()
+    internals.dshResumeQuarantinedIds = new Set<string>()
     internals.piResumeQuarantinedIds = new Set<string>()
     internals.piUnexpectedTempOriginalIds = new Set<string>()
     internals.messageService = { replayImmediateQueuedMessages: () => 0 }

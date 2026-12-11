@@ -3,6 +3,8 @@ import { Server, type DefaultEventsMap } from 'socket.io'
 import { jwtVerify } from 'jose'
 import { z } from 'zod'
 import type { Store } from '../store'
+import type { NativeRegistry } from '../codexNative/registry'
+import { isCodexDesktopOwned } from '@hapi/protocol'
 import { getConfiguration } from '../configuration'
 import { constantTimeEquals } from '../utils/crypto'
 import { parseAccessToken } from '../utils/accessToken'
@@ -35,9 +37,10 @@ function resolveEnvNumber(name: string, fallback: number): number {
 
 export type SocketServerDeps = {
     store: Store
+    nativeRegistry?: NativeRegistry
     jwtSecret: Uint8Array
     corsOrigins?: string[]
-    getSession?: (sessionId: string) => { active: boolean; namespace: string } | null
+    getSession?: (sessionId: string) => { active: boolean; namespace: string; metadata?: unknown } | null
     onWebappEvent?: (event: SyncEvent) => void
     onSessionAlive?: (payload: { sid: string; time: number; thinking?: boolean; mode?: 'local' | 'remote' }) => void
     onSessionReady?: (payload: { sid: string; time: number }) => void
@@ -128,6 +131,7 @@ export function createSocketServer(deps: SocketServerDeps): {
     cliNs.on('connection', (socket) => registerCliHandlers(socket as CliSocketWithData, {
         io,
         store: deps.store,
+        nativeRegistry: deps.nativeRegistry,
         rpcRegistry,
         terminalRegistry,
         onSessionAlive: deps.onSessionAlive,
@@ -169,7 +173,8 @@ export function createSocketServer(deps: SocketServerDeps): {
     terminalNs.on('connection', (socket) => registerTerminalHandlers(socket, {
         io,
         getSession: (sessionId) => {
-            return deps.getSession?.(sessionId) ?? deps.store.sessions.getSession(sessionId)
+            const session = deps.getSession?.(sessionId) ?? deps.store.sessions.getSession(sessionId)
+            return isCodexDesktopOwned(session?.metadata) ? null : session
         },
         terminalRegistry,
         maxTerminalsPerSocket,

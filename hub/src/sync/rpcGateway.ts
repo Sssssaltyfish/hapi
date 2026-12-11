@@ -1,3 +1,4 @@
+import type { AgyReportCommand } from '@hapi/protocol/slashCommands'
 import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol/types'
 import { DEFAULT_RPC_TIMEOUT_MS, getSessionStopPreparationMethod, PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS, type SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import {
@@ -9,6 +10,7 @@ import {
     type UsageQuerySettingsResponse,
     type UsageQueryTemplate
 } from '@hapi/protocol/usageQuery'
+import { SideQuestionCancelResponseSchema, SideQuestionResponseSchema, type SideQuestionRequest } from '@hapi/protocol/sideQuestion'
 import {
     ArchiveCodexSessionRpcResponseSchema,
     AgentAvailabilityResponseSchema,
@@ -39,6 +41,8 @@ import type {
     DshModelsResponse,
     FileReadResponse,
     GeneratedImageResponse,
+    ReadMediaRequest,
+    ReadMediaResponse,
     ImplementCodexPlanResult,
     InitChunkedUploadRequest,
     InitChunkedUploadResponse,
@@ -168,7 +172,8 @@ export type RpcUsageQueryResult = UsageQueryResult
 export class RpcGateway {
     constructor(
         private readonly io: Server,
-        private readonly rpcRegistry: RpcRegistry
+        private readonly rpcRegistry: RpcRegistry,
+        private readonly assertManagedSession?: (sessionId: string) => void
     ) {
     }
 
@@ -225,6 +230,10 @@ export class RpcGateway {
         }
     ): Promise<unknown> {
         return await this.sessionRpc(sessionId, RPC_METHODS.SetSessionConfig, config)
+    }
+
+    async setSessionConfigOption(sessionId: string, configId: string, value: string): Promise<unknown> {
+        return await this.sessionRpc(sessionId, RPC_METHODS.SetSessionConfigOption, { configId, value })
     }
 
     async killSession(sessionId: string, options: {
@@ -429,6 +438,14 @@ export class RpcGateway {
         return result as RpcListDirectoryResponse
     }
 
+    async readAgyCommandReport(machineId: string, cwd: string, command: AgyReportCommand): Promise<string> {
+        const result = await this.machineRpc(machineId, RPC_METHODS.AgyCommandReport, { cwd, command })
+        if (!result || typeof result !== 'object' || !('text' in result) || typeof result.text !== 'string') {
+            throw new Error('Unexpected Antigravity report response')
+        }
+        return result.text
+    }
+
     async getAgentAvailability(machineId: string): Promise<AgentAvailabilityResponse> {
         const result = await this.machineRpc(machineId, RPC_METHODS.AgentAvailability, {})
         return AgentAvailabilityResponseSchema.parse(result)
@@ -535,6 +552,10 @@ export class RpcGateway {
 
     async readGeneratedImage(sessionId: string, imageId: string): Promise<RpcGeneratedImageResponse> {
         return await this.sessionRpc(sessionId, RPC_METHODS.ReadGeneratedImage, { id: imageId }) as RpcGeneratedImageResponse
+    }
+
+    async readMedia(sessionId: string, request: ReadMediaRequest): Promise<ReadMediaResponse> {
+        return await this.sessionRpc(sessionId, RPC_METHODS.ReadMedia, request) as ReadMediaResponse
     }
 
     async listDirectory(sessionId: string, path: string): Promise<RpcListDirectoryResponse> {
@@ -791,9 +812,10 @@ export class RpcGateway {
         sessionId: string,
         localId: string,
         options?: { automatic?: boolean }
-    ): Promise<{ steered: boolean; error?: string }> {
+    ): Promise<{ steered: boolean; pending?: boolean; error?: string }> {
         return await this.sessionRpc(sessionId, RPC_METHODS.SteerQueuedMessage, { localId, ...options }) as {
             steered: boolean
+            pending?: boolean
             error?: string
         }
     }
@@ -844,6 +866,21 @@ export class RpcGateway {
         return await this.sessionRpc(sessionId, RPC_METHODS.ImplementCodexPlan, { planId }, 60_000) as ImplementCodexPlanResult
     }
 
+    async controlCodexGoal(sessionId: string, request: import('@hapi/protocol/codexGoalControl').CodexGoalControlRequest): Promise<import('@hapi/protocol/codexGoalControl').CodexGoalControlResult> {
+        return await this.sessionRpc(sessionId, RPC_METHODS.CodexGoalControl, request) as import('@hapi/protocol/codexGoalControl').CodexGoalControlResult
+    }
+
+    async askSideQuestion(sessionId: string, request: SideQuestionRequest) {
+        const result = await this.sessionRpc(sessionId, RPC_METHODS.SideQuestion, request, 80_000)
+        if (result && typeof result === 'object' && 'error' in result && typeof result.error === 'string') throw new Error(result.error)
+        return SideQuestionResponseSchema.parse(result)
+    }
+
+    async cancelSideQuestion(sessionId: string, clientId: string) {
+        const result = await this.sessionRpc(sessionId, RPC_METHODS.CancelSideQuestion, { clientId })
+        return SideQuestionCancelResponseSchema.parse(result)
+    }
+
     async rewindConversation(
         sessionId: string,
         params: { messageLocalId: string; discardedThroughSeq?: number; opencodeRewind?: import('@hapi/protocol/schemas').OpenCodeRewindOperation }
@@ -883,6 +920,7 @@ export class RpcGateway {
         params: unknown,
         timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS
     ): Promise<unknown> {
+        this.assertManagedSession?.(sessionId)
         return await this.rpcCall(`${sessionId}:${method}`, params, timeoutMs)
     }
 

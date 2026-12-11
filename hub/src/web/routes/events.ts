@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { FOLLOW_SESSION_REDIRECTS_HEADER } from '@hapi/protocol'
 import { streamSSE } from 'hono/streaming'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -9,6 +10,8 @@ import type { VisibilityTracker } from '../../visibility/visibilityTracker'
 import type { WebAppEnv } from '../middleware/auth'
 import { compressSseResponse } from '../sseCompression'
 import { requireSession } from './guards'
+import { type NativeRegistry, nativeSessionId, parseNativeSessionId } from '../../codexNative/registry'
+import { subscribeCompanionEvents } from '../../codexNative/companionEvents'
 
 function parseOptionalId(value: string | undefined): string | null {
     if (!value) {
@@ -36,11 +39,12 @@ const visibilitySchema = z.object({
 export function createEventsRoutes(
     getSseManager: () => SSEManager | null,
     getSyncEngine: () => SyncEngine | null,
-    getVisibilityTracker: () => VisibilityTracker | null
+    getVisibilityTracker: () => VisibilityTracker | null,
+    nativeRegistry?: NativeRegistry,
 ): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
-    app.get('/events', (c) => {
+    app.get('/events', async (c) => {
         const manager = getSseManager()
         if (!manager) {
             return c.json({ error: 'Not connected' }, 503)
@@ -60,6 +64,7 @@ export function createEventsRoutes(
             ?? parseOptionalId(query.lastEventId)
         const namespace = c.get('namespace')
         let resolvedSessionId = sessionId
+        let native: { endpoint: NativeRegistry['endpoints'][number]; threadId: string } | undefined
 
         if (sessionId || machineId) {
             const engine = getSyncEngine()
@@ -67,11 +72,28 @@ export function createEventsRoutes(
                 return c.json({ error: 'Not connected' }, 503)
             }
             if (sessionId) {
-                const sessionResult = requireSession(c, engine, sessionId)
-                if (sessionResult instanceof Response) {
-                    return sessionResult
+                if (nativeRegistry) {
+                    await nativeRegistry.refresh()
+                    const parsed = parseNativeSessionId(sessionId)
+                    if (parsed) {
+                        const endpoint = nativeRegistry.get(namespace, parsed.endpointId)
+                        if (!endpoint) return c.json({ error: 'Native session not found' }, 404)
+                        native = { endpoint, threadId: parsed.threadId }
+                    } else {
+                        const followRedirects = c.req.header(FOLLOW_SESSION_REDIRECTS_HEADER) === '1'
+                        const access = engine.resolveSessionAccess(sessionId, namespace, { followRedirects })
+                        if (access.ok) native = nativeRegistry.alias(access.session, namespace)
+                    }
                 }
-                resolvedSessionId = sessionResult.sessionId
+                if (native && nativeRegistry) {
+                    if (await nativeRegistry.isDesktopDetached(namespace, native.endpoint.config.id, native.threadId))
+                        return c.json({ error: 'Desktop thread is detached' }, 409)
+                    resolvedSessionId = nativeSessionId(native.endpoint.config.id, native.threadId)
+                } else {
+                    const sessionResult = requireSession(c, engine, sessionId)
+                    if (sessionResult instanceof Response) return sessionResult
+                    resolvedSessionId = sessionResult.sessionId
+                }
             }
             if (machineId) {
                 const machine = engine.getMachine(machineId)
@@ -85,6 +107,7 @@ export function createEventsRoutes(
         }
 
         const response = streamSSE(c, async (stream) => {
+            let release: (() => void) | undefined
             // Reconnects supply the last SSE id they saw; when the manager
             // still has everything after it, the missed events are replayed
             // here and the client skips its REST resync (`resume: 'ok'`).
@@ -95,7 +118,7 @@ export function createEventsRoutes(
                 sessionId: resolvedSessionId,
                 machineId,
                 visibility,
-                resumeFrom,
+                resumeFrom: native ? null : resumeFrom,
                 send: (event, eventId, serializedEvent) => stream.writeSSE({ data: serializedEvent ?? JSON.stringify(event), id: eventId }),
                 close: () => stream.abort(),
                 sendHeartbeat: async () => {
@@ -121,7 +144,7 @@ export function createEventsRoutes(
                         data: {
                             status: 'connected',
                             subscriptionId,
-                            resume
+                            resume: native ? 'gap' : resume
                         }
                     })
                 })
@@ -130,6 +153,10 @@ export function createEventsRoutes(
                     await stream.writeSSE({ data: item.serialized, id: item.eventId })
                 }
                 await manager.drainPending(subscriptionId)
+                if (native && sessionId && !stream.aborted && !c.req.raw.signal.aborted) {
+                    release = await subscribeCompanionEvents(native.endpoint.service, native.threadId, sessionId,
+                        event => stream.writeSSE({ data: JSON.stringify(event) }), () => stream.abort())
+                }
 
                 await new Promise<void>((resolve) => {
                     const done = () => resolve()
@@ -138,6 +165,7 @@ export function createEventsRoutes(
                     stream.onAbort(done)
                 })
             } finally {
+                release?.()
                 manager.unsubscribe(subscriptionId)
             }
         })
