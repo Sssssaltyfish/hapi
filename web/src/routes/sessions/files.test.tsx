@@ -160,6 +160,7 @@ describe('FilesPage search navigation', () => {
                 tab: 'directories',
                 query: '感',
             },
+            state: { sessionFileParent: 'session-1' },
             resetScroll: false,
         })
 

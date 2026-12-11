@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ApiClient } from '@/api/client'
+import { readSessionFile } from '@/api/sessionFiles'
+import type { NativeSessionIdentity } from '@/codex-native/session-key'
+import { isWindowsAbsolutePath, resolveAbsoluteFilePath } from '@/lib/file-path'
 import { FileIcon } from '@/components/FileIcon'
 import { useSessionDirectory } from '@/hooks/queries/useSessionDirectory'
 import { useFileMenuTrigger } from '@/hooks/useFileMenuTrigger'
@@ -140,6 +143,7 @@ function DirectoryFileRow(props: {
 
 function DirectoryNode(props: {
     api: ApiClient | null
+    native?: NativeSessionIdentity | null
     sessionId: string
     path: string
     label: string
@@ -155,7 +159,7 @@ function DirectoryNode(props: {
     const [downloadingPath, setDownloadingPath] = useState<string | null>(null)
     const isExpanded = props.expanded.has(props.path)
     const { entries, error, isLoading } = useSessionDirectory(props.api, props.sessionId, props.path, {
-        enabled: isExpanded
+        enabled: isExpanded, native: props.native,
     })
 
     const sortedEntries = useMemo(
@@ -173,7 +177,7 @@ function DirectoryNode(props: {
         if (!props.api || downloadingPath) return
         setDownloadingPath(filePath)
         try {
-            const result = await props.api.readSessionFile(props.sessionId, filePath)
+            const result = await readSessionFile(props.api, props.sessionId, filePath, props.native)
             if (!result.success || result.content === undefined) {
                 throw new Error(result.error ?? t('files.directories.download.error.default'))
             }
@@ -195,6 +199,7 @@ function DirectoryNode(props: {
             <button
                 type="button"
                 onClick={() => props.onToggle(props.path)}
+                aria-expanded={isExpanded}
                 className="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-[var(--app-subtle-bg)] transition-colors"
                 style={{ paddingLeft: indent }}
             >
@@ -213,11 +218,12 @@ function DirectoryNode(props: {
                 ) : (
                     <div>
                         {directories.map((entry) => {
-                            const childPath = props.path ? `${props.path}/${entry.name}` : entry.name
+                            const childPath = joinEntry(props.path, entry.name)
                             return (
                                 <DirectoryNode
                                     key={childPath}
                                     api={props.api}
+                                    native={props.native}
                                     sessionId={props.sessionId}
                                     path={childPath}
                                     label={entry.name}
@@ -232,7 +238,7 @@ function DirectoryNode(props: {
                         })}
 
                         {files.map((entry) => {
-                            const filePath = props.path ? `${props.path}/${entry.name}` : entry.name
+                            const filePath = joinEntry(props.path, entry.name)
                             const metadata = formatFileMetadata(entry.size, entry.modified, locale)
                             const isDownloading = downloadingPath === filePath
                             return (
@@ -269,7 +275,12 @@ function DirectoryNode(props: {
 
 const STORAGE_KEY_PREFIX = 'hapi-dir-expanded-'
 
-function readExpanded(sessionId: string): Set<string> {
+function joinEntry(path: string, name: string): string {
+    if (path.startsWith('/') || isWindowsAbsolutePath(path)) return resolveAbsoluteFilePath(path, name)
+    return path ? path + '/' + name : name
+}
+
+function readExpanded(sessionId: string, rootPath: string): Set<string> {
     try {
         const raw = sessionStorage.getItem(STORAGE_KEY_PREFIX + sessionId)
         if (raw) {
@@ -279,7 +290,7 @@ function readExpanded(sessionId: string): Set<string> {
     } catch {
         // ignore
     }
-    return new Set([''])
+    return new Set([rootPath])
 }
 
 function writeExpanded(sessionId: string, expanded: Set<string>) {
@@ -292,17 +303,21 @@ function writeExpanded(sessionId: string, expanded: Set<string>) {
 
 export function DirectoryTree(props: {
     api: ApiClient | null
+    native?: NativeSessionIdentity | null
     sessionId: string
+    rootPath?: string
     rootLabel: string
     onOpenFile: (path: string) => void
     onRequestFileMenu?: FileMenuRequestHandler
     sort: DirectorySort
 }) {
-    const [expanded, setExpanded] = useState<Set<string>>(() => readExpanded(props.sessionId))
+    const root = props.rootPath ?? ''
+    const storageKey = root ? JSON.stringify([props.sessionId, root]) : props.sessionId
+    const [expanded, setExpanded] = useState<Set<string>>(() => readExpanded(storageKey, root))
 
     useEffect(() => {
-        writeExpanded(props.sessionId, expanded)
-    }, [props.sessionId, expanded])
+        writeExpanded(storageKey, expanded)
+    }, [storageKey, expanded])
 
     const handleToggle = useCallback((path: string) => {
         setExpanded((prev) => {
@@ -320,8 +335,9 @@ export function DirectoryTree(props: {
         <div className="border-t border-[var(--app-divider)]">
             <DirectoryNode
                 api={props.api}
+                native={props.native}
                 sessionId={props.sessionId}
-                path=""
+                path={root}
                 label={props.rootLabel}
                 depth={0}
                 onOpenFile={props.onOpenFile}

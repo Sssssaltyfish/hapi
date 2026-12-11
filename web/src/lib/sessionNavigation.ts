@@ -9,6 +9,15 @@ export const PRESERVE_SESSION_SIDEBAR_SCROLL = {
 
 export const SESSION_SIDEBAR_HIDDEN = 'hidden' as const
 
+export function sessionFileNavigation(sessionId: string) {
+    return {
+        to: '/sessions/$sessionId/file' as const,
+        params: { sessionId },
+        state: { sessionFileParent: sessionId },
+        ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+    }
+}
+
 export function isSessionSidebarHidden(search: unknown): boolean {
     if (!search || typeof search !== 'object') return false
     return (search as { sidebar?: unknown }).sidebar === SESSION_SIDEBAR_HIDDEN

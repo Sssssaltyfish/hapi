@@ -3,6 +3,12 @@ import type { ParsedLocation } from '@tanstack/react-router'
 const FILE_ROUTE = /^\/sessions\/[^/]+\/file$/
 const FILES_ROUTE = /^\/sessions\/[^/]+\/files$/
 
+export function shouldRestoreRouterScroll({ location }: { location: ParsedLocation }): boolean {
+    // A transcript restores a measured message anchor and a file restores its
+    // loaded content. Router pixel offsets can overwrite either after mount.
+    return !FILE_ROUTE.test(location.pathname) && !/^\/sessions\/(?!new\/?$)[^/]+\/?$/.test(location.pathname)
+}
+
 /**
  * Derive the cache key TanStack Router uses to remember scroll positions.
  *

@@ -9,6 +9,14 @@ const MAX_IMAGE_SCALE = 8
 const IMAGE_SCALE_STEP = 0.25
 const BACKDROP_CLICK_MAX_MOVEMENT = 4
 
+let touchViewport = typeof window === 'undefined' ? undefined : { width: window.innerWidth, height: window.innerHeight }
+function getImageViewportHeight() {
+    const { innerWidth: width, innerHeight: height } = window
+    if (!window.matchMedia?.('(pointer: coarse)').matches) return height
+    if (touchViewport?.width !== width || height > touchViewport.height) touchViewport = { width, height }
+    return touchViewport.height
+}
+
 function clampImageScale(value: number): number {
     return Math.min(MAX_IMAGE_SCALE, Math.max(MIN_IMAGE_SCALE, value))
 }
@@ -16,6 +24,7 @@ function clampImageScale(value: number): number {
 type ImagePoint = { x: number; y: number }
 
 type PreviewImage = {
+    trigger: HTMLButtonElement
     src: string
     fileName: string
     label: string
@@ -57,6 +66,10 @@ export function ImagePreview(props: {
     buttonClassName?: string
     imageClassName?: string
     imageStyle?: CSSProperties
+    sourceRevision?: number
+    imageLoading?: ComponentPropsWithoutRef<'img'>['loading']
+    onError?: () => void
+    onLoad?: (event: SyntheticEvent<HTMLImageElement>) => void
     caption?: ReactNode
     galleryId?: string
     fileSize?: number
@@ -77,6 +90,7 @@ export function ImagePreview(props: {
     const [imageDimensions, setImageDimensions] = useState<ImageDimensions | null>(null)
     const [scale, setScale] = useState(1)
     const [offset, setOffset] = useState({ x: 0, y: 0 })
+    const [imageFrameHeight, setImageFrameHeight] = useState<number>()
     const triggerRef = useRef<HTMLButtonElement | null>(null)
     const scaleRef = useRef(scale)
     const offsetRef = useRef(offset)
@@ -84,6 +98,15 @@ export function ImagePreview(props: {
     const dragRef = useRef<{ pointerId: number; startX: number; startY: number; originX: number; originY: number } | null>(null)
     const pinchRef = useRef<{ startDistance: number; startScale: number; startCenter: ImagePoint; origin: ImagePoint } | null>(null)
     const backdropPressRef = useRef<{ pointerId: number; x: number; y: number } | null>(null)
+    const backdropClickRef = useRef(false)
+
+    const attachViewerCanvas = useCallback((canvas: HTMLDivElement | null) => {
+        if (!canvas) return
+        const measure = () => setImageFrameHeight(Math.max(1, getImageViewportHeight() - canvas.getBoundingClientRect().top))
+        measure()
+        window.addEventListener('resize', measure)
+        return () => window.removeEventListener('resize', measure)
+    }, [])
 
     const stopEvent = useCallback((event: SyntheticEvent) => {
         event.stopPropagation()
@@ -99,6 +122,7 @@ export function ImagePreview(props: {
             const image = trigger.querySelector('img')
             if (!image) return []
             return [{
+                trigger,
                 src: image.getAttribute('src') ?? image.src,
                 fileName: trigger.dataset.imagePreviewFileName ?? image.alt,
                 label: trigger.dataset.imagePreviewLabel ?? image.alt,
@@ -147,6 +171,7 @@ export function ImagePreview(props: {
         dragRef.current = null
         pinchRef.current = null
         backdropPressRef.current = null
+        backdropClickRef.current = false
         resetView()
     }, [resetView])
 
@@ -198,6 +223,7 @@ export function ImagePreview(props: {
 
     const handlePointerDown = useCallback((event: PointerEvent<HTMLDivElement>) => {
         if (event.button !== 0) return
+        backdropClickRef.current = false
         event.currentTarget.setPointerCapture(event.pointerId)
         activePointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
         backdropPressRef.current = event.target === event.currentTarget
@@ -254,7 +280,7 @@ export function ImagePreview(props: {
         const moved = backdropPress
             ? Math.hypot(event.clientX - backdropPress.x, event.clientY - backdropPress.y)
             : Number.POSITIVE_INFINITY
-        const shouldCloseFromBackdrop = event.type === 'pointerup'
+        backdropClickRef.current = event.type === 'pointerup'
             && backdropPress?.pointerId === event.pointerId
             && event.target === event.currentTarget
             && activePointersRef.current.size === 1
@@ -279,10 +305,17 @@ export function ImagePreview(props: {
                 originY: offsetRef.current.y
             }
         }
-        if (shouldCloseFromBackdrop) {
+    }, [])
+
+    const handleBackdropClick = (event: MouseEvent<HTMLDivElement>) => {
+        // Close after the click is targeted so the gesture cannot activate
+        // content beneath the preview when pointerup removes the overlay.
+        if (backdropClickRef.current && event.target === event.currentTarget) {
+            event.preventDefault()
             closeViewer()
         }
-    }, [closeViewer])
+        backdropClickRef.current = false
+    }
 
     useEffect(() => {
         if (!viewerOpen) return
@@ -312,12 +345,14 @@ export function ImagePreview(props: {
         return () => window.removeEventListener('keydown', handleKeyDown)
     }, [closeViewer, previewImages.length, previewIndex, resetView, showPreview, viewerOpen, zoomBy])
 
-    const activePreview = previewImages[previewIndex] ?? {
+    const selected = previewImages[previewIndex]
+    const showingOwnImage = !selected || selected.trigger === triggerRef.current
+    const activePreview = showingOwnImage ? {
         src: props.src,
         fileName: props.fileName,
         label: props.label,
         fileSize: props.fileSize
-    }
+    } : selected
     const activeImageDimensions = imageDimensions?.src === activePreview.src ? imageDimensions : null
     const activeImageFileSize = formatFileSize(activePreview.fileSize)
     const imageMetadata = [
@@ -350,15 +385,16 @@ export function ImagePreview(props: {
             >
                 <img
                     {...props.thumbnailProps}
+                    key={props.sourceRevision}
                     src={props.src}
                     alt={props.label}
-                    loading={props.loading}
+                    loading={props.imageLoading ?? props.loading}
                     referrerPolicy={props.referrerPolicy}
                     className={props.imageClassName ?? 'max-h-[calc(100vh-14rem)] max-w-full object-contain transition-transform group-hover:scale-[1.01]'}
                     style={props.imageStyle}
                     draggable={false}
-                    onLoad={props.onThumbnailLoad}
-                    onError={props.onThumbnailError}
+                    onLoad={event => { props.onThumbnailLoad?.(event); props.onLoad?.(event) }}
+                    onError={event => { props.onThumbnailError?.(event); props.onError?.() }}
                 />
                 {props.caption}
                 <span className="sr-only">{props.fileName}</span>
@@ -372,16 +408,18 @@ export function ImagePreview(props: {
             >
                 <DialogPrimitive.Portal>
                     <DialogPrimitive.Content
-                    className="pointer-events-auto fixed inset-0 z-[60] flex flex-col bg-black/90 text-white"
+                    className="pointer-events-auto fixed inset-0 z-[60] flex h-[100dvh] flex-col overflow-hidden overscroll-none bg-black/90 text-white"
                     aria-label={activePreview.label}
                     aria-describedby={undefined}
                     data-image-preview-viewer=""
                     onCloseAutoFocus={(event) => {
                         event.preventDefault()
-                        triggerRef.current?.focus()
+                        triggerRef.current?.focus({ preventScroll: true })
                     }}
                     // Keep preview gestures from starting an ancestor's attachment drag.
                     onPointerDown={stopEvent}
+                    onMouseDown={stopEvent}
+                    onTouchStart={stopEvent}
                     // Portaled DOM events still follow React's logical tree. Stop
                     // clicks so viewer controls cannot activate an enclosing link.
                     onClick={stopEvent}
@@ -467,16 +505,20 @@ export function ImagePreview(props: {
                         </div>
                     </div>
                     <div
+                        ref={attachViewerCanvas}
                         className="relative min-h-0 flex-1 cursor-grab touch-none overflow-hidden active:cursor-grabbing"
                         onWheel={handleWheel}
                         onPointerDown={handlePointerDown}
                         onPointerMove={handlePointerMove}
                         onPointerUp={handlePointerUp}
                         onPointerCancel={handlePointerUp}
+                        onClick={handleBackdropClick}
                         onDoubleClick={resetView}
                     >
                         <img
+                            key={showingOwnImage ? props.sourceRevision : undefined}
                             src={activePreview.src}
+                            onError={showingOwnImage ? props.onError : undefined}
                             alt={activePreview.label}
                             draggable={false}
                             referrerPolicy={props.referrerPolicy}
@@ -492,6 +534,8 @@ export function ImagePreview(props: {
                             }}
                             className="absolute left-1/2 top-1/2 max-h-full max-w-full select-none object-contain"
                             style={{
+                                top: imageFrameHeight === undefined ? undefined : imageFrameHeight / 2,
+                                maxHeight: imageFrameHeight === undefined ? undefined : imageFrameHeight * 0.9,
                                 transform: `translate(calc(-50% + ${offset.x}px), calc(-50% + ${offset.y}px)) scale(${scale})`,
                                 transformOrigin: 'center center'
                             }}

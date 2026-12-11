@@ -1,7 +1,7 @@
 import '@assistant-ui/react-markdown/styles/dot.css'
 
 import type { ComponentPropsWithoutRef, ComponentType, MouseEvent, ReactNode } from 'react'
-import { Children, Fragment, cloneElement, isValidElement, useState, useCallback, useEffect, useMemo, createContext, useContext } from 'react'
+import { useState, useCallback, useEffect, useMemo, createContext, useContext, Children, Fragment, cloneElement, isValidElement } from 'react'
 import {
     MarkdownTextPrimitive,
     unstable_memoizeMarkdownComponents as memoizeMarkdownComponents,
@@ -17,7 +17,7 @@ import remarkDisableIndentedCode from '@/lib/remark-disable-indented-code'
 import remarkRepairTables from '@/lib/remark-repair-tables'
 import remarkLatexBracketMath from '@/lib/remark-latex-bracket-math'
 import { useNavigate } from '@tanstack/react-router'
-import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
+import { PRESERVE_SESSION_SIDEBAR_SCROLL, sessionFileNavigation } from '@/lib/sessionNavigation'
 import remarkStripCjkAutolink from '@/lib/remark-strip-cjk-autolink'
 import remarkNonHttpsAutolink from '@/lib/remark-non-https-autolink'
 import { cn, encodeBase64 } from '@/lib/utils'
@@ -29,34 +29,38 @@ import { CopyIcon, CheckIcon, WrapIcon } from '@/components/icons'
 import { useTranslation } from '@/lib/use-translation'
 import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
 import { decodeFilePathCandidateHref, decodeFilePathHref, remarkFilePathLinks } from '@/lib/remark-file-path-links'
-import { classifyNoSchemeHref, resolveMarkdownRelativePath } from '@/lib/markdown-href-policy'
-import { useQuery } from '@tanstack/react-query'
+import { resolveSessionMarkdownHref } from '@/lib/markdown-href-policy'
+import { isWindowsAbsolutePath } from '@/lib/file-path'
 import { useAppContext } from '@/lib/app-context'
-import { queryKeys } from '@/lib/query-keys'
+import { mediaSourceCacheKey, useMediaSource } from '@/hooks/useMediaSource'
 import { useSessionDirectory } from '@/hooks/queries/useSessionDirectory'
+import { queryKeys } from '@/lib/query-keys'
 import { resolveImageMimeType } from '@/lib/file-markdown-preview'
+import { parseFileReferenceLocation } from '@/lib/file-reference-location'
+import { parseCodexNativeSessionId } from '@/codex-native/session-key'
 import { remarkSessionPathLinks } from '@/lib/remark-session-path-links'
 import { buildSessionReferencePath, parseSessionPathHref } from '@/lib/sessionReference'
 import { UriConfirmDialog } from '@/components/UriConfirmDialog'
 import { DEFAULT_OPEN_EXTERNAL_LINKS_IN_NEW_TAB, useOpenExternalLinksInNewTab } from '@/hooks/useOpenExternalLinksInNewTab'
+import { parseResponseAnnotationHref, remarkResponseAnnotations } from '@/lib/remark-response-annotations'
 import { ChatMarkdownImage } from '@/components/assistant-ui/markdown-image'
-import {
-    classifyScheme,
-    denyOnlyTransform,
-    hasScheme,
-    isDeniedScheme,
-    isExternalHttpHref,
-    normalizedScheme,
-} from '@/lib/markdown-uri-policy'
-
+import { classifyScheme, denyOnlyTransform, hasScheme, isDeniedScheme, isExternalHttpHref, normalizedScheme } from '@/lib/markdown-uri-policy'
 export { classifyScheme, denyOnlyTransform, isExternalHttpHref } from '@/lib/markdown-uri-policy'
+import { ResponseAnnotationReference } from '@/components/AssistantChat/ResponseAnnotationReference'
+import { parseNativeThreadHref } from '@hapi/protocol/sessionCitation'
+import { useQuery } from '@tanstack/react-query'
+import { MarkdownMediaPreview, useMarkdownMediaSource } from './markdown-inline-media'
+import { InlineVisualization } from '@/components/InlineVisualization'
+import { remarkVisualizations } from '@/lib/remark-visualizations'
 
 import type { MarkdownTextPrimitiveProps } from '@assistant-ui/react-markdown'
 
 // Session file being previewed; relative links/images resolve against its directory.
 // fileSearch carries the preview's browsing context (origin/tab/query) so Back still returns to it.
-export type MarkdownFileSearch = { origin?: 'chat'; tab?: 'changes' | 'directories'; query?: string }
+export type MarkdownFileSearch = { origin?: 'chat'; tab?: 'changes' | 'directories' | 'artifacts'; query?: string; dir?: string }
 export type MarkdownFileBaseValue = {
+    native?: import('@/codex-native/session-key').NativeSessionIdentity | null
+    homeDir?: string
     sessionId: string
     filePath: string
     workspacePath: string | null
@@ -65,7 +69,7 @@ export type MarkdownFileBaseValue = {
 export const MarkdownFileBaseContext = createContext<MarkdownFileBaseValue | null>(null)
 
 // ── Plugin array ────────────────────────────────────────────────────────────
-// Order: remarkGfm → remarkRepairTables → remarkCjkFriendly → remarkLatexBracketMath → remarkNonHttpsAutolink → remarkStripCjkAutolink → remarkMath → remarkDisableIndentedCode → remarkSessionPathLinks → remarkFilePathLinks
+// Order: remarkGfm → remarkRepairTables → remarkLatexBracketMath → remarkResponseAnnotations → remarkNonHttpsAutolink → remarkStripCjkAutolink → remarkMath → remarkDisableIndentedCode → remarkSessionPathLinks → remarkFilePathLinks
 // remarkRepairTables must run immediately after remarkGfm — it reads file.value
 // (raw source) to pad short separator rows before remark-gfm parses the table.
 // remarkCjkFriendly is a parse-time micromark extension
@@ -88,6 +92,7 @@ export const MarkdownFileBaseContext = createContext<MarkdownFileBaseValue | nul
 // shared TAIL so both MARKDOWN_PLUGINS (default) and MARKDOWN_PLUGINS_WITH_BREAKS
 // (user-prompt rendering with hard breaks) inherit the fix.
 const MARKDOWN_PLUGIN_TAIL_HEAD = [
+    remarkResponseAnnotations,
     remarkNonHttpsAutolink,
     remarkStripCjkAutolink,
     [remarkMath, { singleDollarTextMath: false }],
@@ -100,10 +105,7 @@ const MARKDOWN_PLUGIN_TAIL = [
     remarkFilePathLinks,        // upstream — file path → link conversion, runs last
 ] satisfies NonNullable<MarkdownTextPrimitiveProps['remarkPlugins']>
 
-// Standalone surfaces (file-preview) render without HappyChatContext, so the
-// FilePathAnchor cannot route hapi-file: hrefs — rewriting explicit markdown
-// links there would collapse them to plain text. Keep bare-path / inlineCode
-// autolinks (already inert on that surface) but disable explicit-link rewrite.
+// File previews keep the original href so relative links resolve against the document.
 const MARKDOWN_PLUGIN_TAIL_STANDALONE = [
     ...MARKDOWN_PLUGIN_TAIL_HEAD,
     remarkSessionPathLinks,
@@ -143,6 +145,9 @@ export const MARKDOWN_PLUGINS_WITH_BREAKS = [
     remarkBreaks,
     ...MARKDOWN_PLUGIN_TAIL,
 ] satisfies NonNullable<MarkdownTextPrimitiveProps['remarkPlugins']>
+
+export const MARKDOWN_PLUGINS_WITH_VISUALIZATIONS = [...MARKDOWN_PLUGINS, remarkVisualizations]
+export const MARKDOWN_PLUGINS_WITH_BREAKS_AND_VISUALIZATIONS = [...MARKDOWN_PLUGINS_WITH_BREAKS, remarkVisualizations]
 
 export const MARKDOWN_PLUGINS_STANDALONE_WITH_BREAKS = [
     REMARK_GFM_PLUGIN,
@@ -497,18 +502,14 @@ function Code(props: ComponentPropsWithoutRef<'code'>) {
     )
 }
 
-function FilePathAnchor(props: ComponentPropsWithoutRef<'a'> & {
-    filePath: string
-    sessionId: string
-    fileSearch?: MarkdownFileSearch
-}) {
+export function FilePathAnchor(props: ComponentPropsWithoutRef<'a'> & { filePath: string; sessionId: string; fileSearch?: MarkdownFileSearch }) {
     const { filePath, sessionId, fileSearch = { origin: 'chat' }, ...anchorProps } = props
     const navigate = useNavigate()
     const rel = anchorProps.target === '_blank' ? (anchorProps.rel ?? 'noreferrer') : anchorProps.rel
-    const fileRouteSearch = { path: encodeBase64(filePath), ...fileSearch }
-    const search = new URLSearchParams(
-        Object.entries(fileRouteSearch).filter((entry): entry is [string, string] => entry[1] !== undefined)
-    ).toString()
+    const sourceHref = typeof anchorProps.href === 'string' ? anchorProps.href : filePath
+    const location = parseFileReferenceLocation(decodeFilePathCandidateHref(sourceHref) ?? decodeFilePathHref(sourceHref) ?? sourceHref)
+    const fileRouteSearch = { path: encodeBase64(filePath), ...fileSearch, ...(location.line ? { line: location.line } : {}) }
+    const search = new URLSearchParams(Object.entries(fileRouteSearch).filter((entry) => entry[1] !== undefined).map(([key, value]) => [key, String(value)])).toString()
     const href = `/sessions/${encodeURIComponent(sessionId)}/file?${search}`
 
     const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -518,10 +519,8 @@ function FilePathAnchor(props: ComponentPropsWithoutRef<'a'> & {
 
         event.preventDefault()
         void navigate({
-            to: '/sessions/$sessionId/file',
-            params: { sessionId },
+            ...sessionFileNavigation(sessionId),
             search: fileRouteSearch,
-            ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
     }
 
@@ -565,6 +564,39 @@ function SessionPathAnchor(props: ComponentPropsWithoutRef<'a'> & { targetSessio
             className={cn('aui-md-a font-medium text-[var(--app-link)] underline decoration-[color:var(--app-link-muted)] underline-offset-3', props.className)}
         />
     )
+}
+
+function NativeThreadAnchor(props: ComponentPropsWithoutRef<'a'> & { reference: NonNullable<ReturnType<typeof parseNativeThreadHref>> }) {
+    const chat = useOptionalHappyChatContext()
+    const navigate = useNavigate()
+    const { t } = useTranslation()
+    const { reference, ...anchor } = props
+    const endpointId = chat?.metadata?.nativeCodex?.endpointId ?? parseCodexNativeSessionId(chat?.sessionId ?? '')?.endpointId
+    const api = chat?.api
+    const resolved = useQuery({
+        queryKey: ['codex-native', 'thread-reference', api?.getConversationCacheScope().key, endpointId, reference.hostId, reference.threadId],
+        queryFn: () => {
+            if (!api) throw new Error('No conversation connection')
+            const scoped = endpointId ? api.withCodexNativeEndpoint(endpointId) : api
+            return scoped.resolveCodexNativeThreadReference(reference)
+        },
+        enabled: Boolean(api), staleTime: 30_000, retry: false,
+    })
+    if (!resolved.data) return (
+        <span className="aui-md-a-inert text-[var(--app-hint)]" aria-busy={Boolean(api) && resolved.isPending || undefined}
+            title={t(api && resolved.isPending ? 'suggestions.threadLoading' : 'suggestions.threadUnavailable')}>
+            {props.children}
+        </span>
+    )
+    const targetSessionId = resolved.data.sessionId
+    return <a {...anchor} href={buildSessionReferencePath(targetSessionId)} rel={props.target === '_blank' ? (props.rel ?? 'noreferrer') : props.rel}
+        className={cn('aui-md-a font-medium text-[var(--app-link)] underline decoration-[color:var(--app-link-muted)] underline-offset-3', props.className)}
+        onClick={event => {
+            props.onClick?.(event)
+            if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+            event.preventDefault()
+            void navigate({ to: '/sessions/$sessionId', params: { sessionId: targetSessionId }, ...PRESERVE_SESSION_SIDEBAR_SCROLL })
+        }} />
 }
 
 /**
@@ -616,10 +648,7 @@ function splitInteractiveImageNodes(child: ReactNode, fileBase: MarkdownFileBase
 
     const src = typeof child.props.src === 'string' ? child.props.src : null
     if (src) {
-        const standalonePath = fileBase
-            ? resolveMarkdownRelativePath(fileBase.filePath, src, fileBase.workspacePath)
-            : null
-        return [{ interactiveImage: !standalonePath, node: child }]
+        return [{ interactiveImage: !fileBase || !previewFilePath(fileBase, src), node: child }]
     }
 
     const nestedChildren = Children.toArray(child.props.children)
@@ -669,8 +698,63 @@ function renderSplitInteractiveImageLink(
     )
 }
 
+function scrollMarkdownFragment(target: HTMLElement): void {
+    const boundary = target.closest('[data-hapi-thread-viewport], [data-hapi-file-scroll], [role="dialog"]')
+    const document = target.ownerDocument
+    const view = document.defaultView
+    if (!boundary || !view) return
+
+    // Align from the innermost scroller outward and stop at the content
+    // viewport. scrollIntoView would also move the shell around the composer.
+    for (let pane = target.parentElement;
+        pane && pane !== document.scrollingElement && pane !== document.body && pane !== document.documentElement;
+        pane = pane.parentElement) {
+        const overflow = view.getComputedStyle(pane).overflowY
+        if (pane.clientHeight > 0 && pane.scrollHeight > pane.clientHeight
+            && (overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay')) {
+            const rect = target.getBoundingClientRect()
+            const top = pane.getBoundingClientRect().top + pane.clientTop
+            const bottom = top + pane.clientHeight
+            let delta = 0
+            if (rect.top < top && rect.bottom <= bottom) {
+                delta = Math.max(rect.top - top, rect.bottom - bottom)
+            } else if (rect.top >= top && rect.bottom > bottom) {
+                delta = Math.min(rect.top - top, rect.bottom - bottom)
+            }
+            if (delta !== 0) pane.scrollTo({ top: pane.scrollTop + delta, behavior: 'instant' })
+        }
+        if (pane === boundary) break
+    }
+}
+
+function revealMarkdownFragment(link: HTMLAnchorElement, fragment: string): void {
+    const root = link.closest('.aui-md')
+    if (!root || !fragment) return
+
+    let decoded = fragment
+    try {
+        decoded = decodeURIComponent(fragment)
+    } catch {
+        // Generated IDs can contain literal percent signs.
+    }
+
+    const targets = Array.from(root.querySelectorAll('[id], a[name]'))
+    const findTarget = (id: string) => targets.find(element =>
+        (element.id === id || (element.localName === 'a' && element.getAttribute('name') === id))
+        && element.closest('.aui-md') === root
+    )
+    // GFM can use the encoded spelling in the generated ID itself.
+    const target = findTarget(fragment) ?? (decoded !== fragment ? findTarget(decoded) : undefined)
+    if (!(target instanceof HTMLElement)) return
+
+    if (target.tabIndex < 0 && !target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1')
+    target.focus({ preventScroll: true })
+    scrollMarkdownFragment(target)
+}
+
 function A(props: ComponentPropsWithoutRef<'a'>) {
     const chat = useOptionalHappyChatContext()
+    const linkedInlineMedia = useContext(AssistantMediaLinkContext)
     // useContext must be called unconditionally before any early return so that
     // the Rules of Hooks are satisfied regardless of whether `filePath` is set.
     // isAllowed comes exclusively from the shared context. Every call site
@@ -683,31 +767,23 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
     // <UriConfirmProvider> (or supply a mock UriConfirmContext.Provider).
     const ctx = useContext(UriConfirmContext)
     const filePath = typeof props.href === 'string' ? decodeFilePathHref(props.href) : null
-    const candidatePath =
-        typeof props.href === 'string' ? decodeFilePathCandidateHref(props.href) : null
+
     const targetSessionId = typeof props.href === 'string' ? parseSessionPathHref(props.href) : null
     const fileBase = useContext(MarkdownFileBaseContext)
     const rel = props.target === '_blank' ? (props.rel ?? 'noreferrer') : props.rel
+    const annotation = parseResponseAnnotationHref(props.href)
+    const nativeThread = typeof props.href === 'string' ? parseNativeThreadHref(props.href) : null
 
-    if (filePath) {
-        if (!chat) {
-            return <>{props.children}</>
-        }
-        const split = renderSplitInteractiveImageLink(
-            props.children,
-            fileBase,
-            (children, key) => (
-                <FilePathAnchor key={key} {...props} filePath={filePath} sessionId={chat.sessionId}>
-                    {children}
-                </FilePathAnchor>
-            ),
-        )
-        if (split) return split
-        return <FilePathAnchor {...props} filePath={filePath} sessionId={chat.sessionId} />
+    if (annotation) {
+        return <ResponseAnnotationReference {...annotation}>{props.children}</ResponseAnnotationReference>
     }
 
+    if (nativeThread) return <NativeThreadAnchor {...props} reference={nativeThread} />
+
+
+
     if (targetSessionId) {
-        const split = renderSplitInteractiveImageLink(
+        const split = linkedInlineMedia ? null : renderSplitInteractiveImageLink(
             props.children,
             fileBase,
             (children, key) => (
@@ -720,90 +796,28 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
         return <SessionPathAnchor {...props} targetSessionId={targetSessionId} />
     }
 
-    const relativeFilePath = fileBase && typeof props.href === 'string'
-        ? resolveMarkdownRelativePath(fileBase.filePath, props.href, fileBase.workspacePath)
-        : null
-    if (fileBase && relativeFilePath) {
-        const split = renderSplitInteractiveImageLink(
-            props.children,
-            fileBase,
-            (children, key) => (
-                <FilePathAnchor
-                    key={key}
-                    {...props}
-                    filePath={relativeFilePath}
-                    sessionId={fileBase.sessionId}
-                    fileSearch={fileBase.fileSearch}
-                >
+    const { onClick, href, ...rest } = props
+    const sessionId = fileBase?.sessionId ?? chat?.sessionId
+    const windowsPath = href && /^[A-Za-z]:(?:[\\/]|%5c)/i.test(href)
+    const fileCandidate = href && normalizedScheme(href) === 'hapi-file-candidate'
+    if (href && (filePath || fileCandidate || windowsPath || !hasScheme(href))) {
+        const decision = resolveSessionMarkdownHref(href, {
+            workspacePath: fileBase?.workspacePath ?? chat?.metadata?.path,
+            homeDir: fileBase?.homeDir ?? chat?.metadata?.homeDir,
+            hostFileLinks: Boolean(sessionId),
+            filePath: fileBase?.filePath,
+        })
+        if (decision.action === 'file' && sessionId) {
+            const renderLink = (children: ReactNode, key?: string) => (
+                <FilePathAnchor key={key} {...props} filePath={decision.path} sessionId={sessionId} fileSearch={fileBase?.fileSearch}>
                     {children}
                 </FilePathAnchor>
-            ),
-        )
-        if (split) return split
-        return (
-            <FilePathAnchor
-                {...props}
-                filePath={relativeFilePath}
-                sessionId={fileBase.sessionId}
-                fileSearch={fileBase.fileSearch}
-            />
-        )
-    }
-
-    const { onClick, href, ...rest } = props
-
-    // Windows candidate (or raw / %5C-normalized drive path): classify with workspace
-    // before painting FilePathAnchor or treating `C:` as a custom URI scheme.
-    // Candidates are Windows-only; reject empty / non-drive payloads fail-closed
-    // (do not fall through to custom-scheme confirmation for this scheme).
-    const isCandidateHref = href ? normalizedScheme(href) === 'hapi-file-candidate' : false
-    if (isCandidateHref && (!candidatePath || !/^[A-Za-z]:[\\/]/.test(candidatePath))) {
-        return (
-            <InertMarkdownHref href={href ?? ''} className={props.className}>
-                {props.children}
-            </InertMarkdownHref>
-        )
-    }
-
-    const windowsPathFromHref = (() => {
-        if (candidatePath) return candidatePath
-        if (!href) return null
-        if (/^[A-Za-z]:[\\/]/.test(href)) return href
-        // mdast→hast may percent-encode backslashes before props.href arrives.
-        if (/^[A-Za-z]:(?:%5[Cc]|\/)/.test(href)) {
-            try {
-                return decodeURIComponent(href)
-            } catch {
-                return null
-            }
-        }
-        return null
-    })()
-
-    if (windowsPathFromHref || (href && !hasScheme(href))) {
-        const decision = classifyNoSchemeHref(windowsPathFromHref ?? href!, {
-            workspacePath: chat?.metadata?.path ?? null,
-        })
-        if (decision.action === 'file') {
-            if (!chat) {
-                return <InertMarkdownHref href={href ?? windowsPathFromHref ?? ''} className={props.className}>{props.children}</InertMarkdownHref>
-            }
-            const split = renderSplitInteractiveImageLink(
-                props.children,
-                fileBase,
-                (children, key) => (
-                    <FilePathAnchor key={key} {...props} filePath={decision.path} sessionId={chat.sessionId}>
-                        {children}
-                    </FilePathAnchor>
-                ),
             )
-            if (split) return split
-            return <FilePathAnchor {...props} filePath={decision.path} sessionId={chat.sessionId} />
+            return (!linkedInlineMedia && renderSplitInteractiveImageLink(props.children, fileBase, renderLink)) || renderLink(props.children)
         }
-        if (decision.action === 'inert') {
-            return <InertMarkdownHref href={href ?? windowsPathFromHref ?? ''} className={props.className}>{props.children}</InertMarkdownHref>
+        if (decision.action !== 'navigate' || fileCandidate || filePath) {
+            return <InertMarkdownHref href={href} className={props.className}>{props.children}</InertMarkdownHref>
         }
-        // action === 'navigate' → fall through (only for non-Windows scheme-less SPA)
     }
 
     const isAllowed = ctx?.isAllowed ?? (() => false)
@@ -813,7 +827,7 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
     // scheme, which previously caused the onClick handler to preventDefault and
     // silently break all relative markdown links. Treat them as 'iana' so the
     // browser or SPA router can navigate normally.
-    const isRelative = href ? (!hasScheme(href) || Boolean(windowsPathFromHref)) : false
+    const isRelative = href ? (!hasScheme(href) || Boolean(windowsPath)) : false
     const classification = href && !isRelative ? classifyScheme(href) : 'iana'
     const colonIdx = href ? href.indexOf(':') : -1
     const scheme = colonIdx > 0 && !isRelative ? href!.slice(0, colonIdx).toLowerCase() : ''
@@ -848,6 +862,13 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
 
         if (classification === 'iana') {
             onClick?.(e)
+            const fragmentHref = url.trim()
+            if (!e.defaultPrevented && fragmentHref.startsWith('#')) {
+                // Fragment links belong to this Markdown render, even when
+                // another mounted message has an identical GFM footnote ID.
+                e.preventDefault()
+                revealMarkdownFragment(e.currentTarget, fragmentHref.slice(1))
+            }
             return
         }
 
@@ -861,7 +882,7 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
         ctx?.openUri(url, scheme)
     }
 
-    const split = renderSplitInteractiveImageLink(
+    const split = linkedInlineMedia ? null : renderSplitInteractiveImageLink(
         props.children,
         fileBase,
         (children, key) => (
@@ -994,36 +1015,79 @@ function Em(props: ComponentPropsWithoutRef<'em'>) {
     return <em {...props} className={cn('aui-md-em italic', props.className)} />
 }
 
-// Previews read referenced images automatically; stay well below the hub's RPC payload limit.
-const MAX_MARKDOWN_IMAGE_BYTES = 10 * 1024 * 1024
+function previewFilePath(base: MarkdownFileBaseValue, href: string) {
+    const result = resolveSessionMarkdownHref(href, { ...base, hostFileLinks: Boolean(base.native) })
+    return result.action === 'file' ? result.path : null
+}
 
-function SessionFileImage(props: ComponentPropsWithoutRef<'img'> & { sessionId: string; path: string }) {
-    const { sessionId, path, ...imgProps } = props
+type FileImageProps = ComponentPropsWithoutRef<'img'> & { sessionId: string; path: string }
+
+function NativeFileImage({ sessionId, path, ...props }: FileImageProps) {
     const { api } = useAppContext()
     const mimeType = resolveImageMimeType(path)
-    const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
-    const directory = useSessionDirectory(api, sessionId, path.slice(0, Math.max(slash, 0)), { enabled: Boolean(mimeType) })
-    const entry = directory.entries.find((candidate) => candidate.name === path.slice(slash + 1))
+    const load = useCallback((signal: AbortSignal) =>
+        api.createSessionMediaUrl(sessionId, { path, mimeType: mimeType! }, signal), [api, sessionId, path, mimeType])
+    const { url, onPlaybackError } = useMediaSource(mimeType ? load : null,
+        mimeType ? mediaSourceCacheKey(api, sessionId, { path, mimeType }) : undefined)
+    return <img {...props} src={url} loading="lazy" onError={onPlaybackError} className={cn('aui-md-img my-3 max-w-full rounded-xl', props.className)} />
+}
+
+function SessionFileImage({ sessionId, path, ...props }: FileImageProps) {
+    const { api } = useAppContext()
+    const base = useContext(MarkdownFileBaseContext)
+    const windows = isWindowsAbsolutePath(base?.workspacePath ?? path)
+    const slash = windows ? Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) : path.lastIndexOf('/')
+    const mimeType = resolveImageMimeType(path)
+    const parent = slash <= 0 || (windows && slash === 2 && path[1] === ':') ? path.slice(0, slash + 1) : path.slice(0, slash)
+    const directory = useSessionDirectory(api, sessionId, parent, { enabled: Boolean(mimeType) })
+    const entry = directory.entries.find(candidate => candidate.name === path.slice(slash + 1))
     const query = useQuery({
         queryKey: queryKeys.sessionFile(sessionId, path),
-        queryFn: async () => await api.readSessionFile(sessionId, path),
-        enabled: Boolean(mimeType) && entry?.type === 'file' && (entry.size ?? Infinity) <= MAX_MARKDOWN_IMAGE_BYTES,
+        queryFn: () => api.readSessionFile(sessionId, path),
+        enabled: Boolean(mimeType) && entry?.type === 'file' && (entry.size ?? Infinity) <= 10 * 1024 * 1024,
     })
     const src = query.data?.success && query.data.content && mimeType
-        ? `data:${mimeType};base64,${query.data.content}`
-        : undefined
-    return <img {...imgProps} src={src} className={cn('aui-md-img my-3 max-w-full rounded-xl', props.className)} />
+        ? 'data:' + mimeType + ';base64,' + query.data.content : undefined
+    return <img {...props} src={src} className={cn('aui-md-img my-3 max-w-full rounded-xl', props.className)} />
 }
 
 function Image(props: ComponentPropsWithoutRef<'img'>) {
     const fileBase = useContext(MarkdownFileBaseContext)
-    const path = fileBase && typeof props.src === 'string'
-        ? resolveMarkdownRelativePath(fileBase.filePath, props.src, fileBase.workspacePath)
-        : null
+    const path = fileBase && typeof props.src === 'string' ? previewFilePath(fileBase, props.src) : null
     if (fileBase && path) {
-        return <SessionFileImage {...props} sessionId={fileBase.sessionId} path={path} />
+        const Preview = fileBase.native ? NativeFileImage : SessionFileImage
+        return <Preview {...props} sessionId={fileBase.sessionId} path={path} />
     }
     return <ChatMarkdownImage {...props} />
+}
+
+const AssistantMediaLinkContext = createContext(false)
+
+function AssistantMediaImage(props: ComponentPropsWithoutRef<'img'>) {
+    const linked = useContext(AssistantMediaLinkContext)
+    const source = useMarkdownMediaSource(typeof props.src === 'string' ? props.src : undefined, true)
+    if (linked && source && !source.mimeType.startsWith('image/')) return <>{props.alt}</>
+    return source
+        ? <MarkdownMediaPreview source={source} label={props.alt ?? ''} imageProps={props} linkedImage={linked} />
+        : <Image {...props} />
+}
+
+function hasAssistantMediaImage(children: ReactNode): boolean {
+    return Children.toArray(children).some(child => isValidElement<{ children?: ReactNode }>(child)
+        && (child.type === assistantMediaComponents.img || hasAssistantMediaImage(child.props.children)))
+}
+
+function AssistantMediaAnchor(props: ComponentPropsWithoutRef<'a'>) {
+    const source = useMarkdownMediaSource(props.href, false)
+    const linkedImage = hasAssistantMediaImage(props.children)
+    const anchor = linkedImage
+        ? <AssistantMediaLinkContext.Provider value={true}><A {...props} /></AssistantMediaLinkContext.Provider>
+        : <A {...props} />
+    if (!source || (linkedImage && source.mimeType.startsWith('image/'))) return anchor
+
+    const fileName = source.src.split(/[\\/]/).pop() ?? source.src
+    const label = typeof props.children === 'string' ? props.children : props.title ?? fileName
+    return <>{anchor}<MarkdownMediaPreview source={source} label={label} /></>
 }
 
 type DefaultComponentsMap = {
@@ -1034,7 +1098,7 @@ type DefaultComponentsMap = {
     SyntaxHighlighter: ComponentType<any>
 }
 
-export const defaultComponents: DefaultComponentsMap = memoizeMarkdownComponents({
+const markdownComponents = {
     SyntaxHighlighter,
     CodeHeader,
     pre: Pre,
@@ -1061,16 +1125,35 @@ export const defaultComponents: DefaultComponentsMap = memoizeMarkdownComponents
     th: Th,
     td: Td,
     img: Image,
-} as const) as unknown as DefaultComponentsMap
+} as const
 
-export function MarkdownText({ smooth }: { smooth?: boolean } = {}) {
+export const defaultComponents = memoizeMarkdownComponents(markdownComponents) as unknown as DefaultComponentsMap
+export const assistantMediaComponents = memoizeMarkdownComponents({
+    ...markdownComponents,
+    img: AssistantMediaImage,
+    a: AssistantMediaAnchor,
+}) as unknown as DefaultComponentsMap
+
+function VisualizationReference(props: { 'data-path'?: string; 'data-mode'?: string; title?: string; children?: ReactNode }) {
+    const path = props['data-path']
+    return path ? <InlineVisualization reference={{ path, mode: props['data-mode'] === 'wide' ? 'wide' : undefined, title: props.title }}>
+        {props.children}
+    </InlineVisualization> : <>{props.children}</>
+}
+
+export const visualizationComponents = { 'hapi-visualization': VisualizationReference }
+
+export function MarkdownText({ smooth, inlineMedia, inlineVisualizations }: {
+    smooth?: boolean; inlineMedia?: boolean; inlineVisualizations?: boolean
+} = {}) {
+    const baseComponents = inlineMedia ? assistantMediaComponents : defaultComponents
     return (
         <UriConfirmProvider>
             <MarkdownTextPrimitive
                 smooth={smooth}
-                remarkPlugins={MARKDOWN_PLUGINS}
+                remarkPlugins={inlineVisualizations ? MARKDOWN_PLUGINS_WITH_VISUALIZATIONS : MARKDOWN_PLUGINS}
                 rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
-                components={defaultComponents}
+                components={inlineVisualizations ? { ...baseComponents, ...visualizationComponents } : baseComponents}
                 componentsByLanguage={MARKDOWN_COMPONENTS_BY_LANGUAGE}
                 urlTransform={denyOnlyTransform}
                 className={cn(MARKDOWN_CLASSNAME)}
