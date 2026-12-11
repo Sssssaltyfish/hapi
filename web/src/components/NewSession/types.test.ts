@@ -1,21 +1,9 @@
-import { CLAUDE_MODEL_PRESETS, getClaudeModelLabel } from '@hapi/protocol'
 import { describe, expect, it } from 'vitest'
 import { CLAUDE_EFFORT_OPTIONS, GROK_EFFORT_OPTIONS, MODEL_OPTIONS, isOpencodeReasoningEffortValid } from './types'
 
 describe('Claude model options', () => {
-    it('derives options from shared Claude model presets', () => {
-        expect(MODEL_OPTIONS.claude).toEqual([
-            { value: 'auto', label: 'Default' },
-            ...CLAUDE_MODEL_PRESETS.map((model) => ({
-                value: model,
-                label: getClaudeModelLabel(model) ?? model
-            }))
-        ])
-    })
-
-    it('exposes friendly labels for Claude model presets', () => {
-        expect(CLAUDE_MODEL_PRESETS).toEqual(['opus', 'fable', 'sonnet', 'haiku'])
-        expect(getClaudeModelLabel('haiku')).toBe('Haiku')
+    it('gets selectable model IDs from the runner', () => {
+        expect(MODEL_OPTIONS.claude).toEqual([{ value: 'auto', label: 'Default' }])
     })
 })
 

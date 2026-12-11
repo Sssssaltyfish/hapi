@@ -292,6 +292,7 @@ sessions, the runner for remote spawns.
 | Variable | Agent | Default | Description |
 |----------|-------|---------|-------------|
 | `HAPI_CLAUDE_PATH` | Claude Code | `claude` on `PATH` | Path to the `claude` executable. |
+| `HAPI_CLAUDE_MODEL_CATALOG_COMMAND` | Claude Code | Unset | Optional runner-side executable for gateway model discovery. It takes no arguments and prints a JSON array of `{ "id": "...", "display_name": "..." }` rows (`display_name` is optional). Requires Claude Code 2.1.242+ for custom picker rows. |
 | `CLAUDE_REMOTE_RESPAWN_BACKOFF_MS` | Claude Code | `1000` | Delay before respawning a failed remote-mode Claude process. |
 | `HAPI_CODEX_APP_SERVER_BIN` | Codex | `codex` | Command used to start `codex app-server` for remote sessions. |
 | `HAPI_CODEX_MODEL_CATALOG_JSON` | Codex | – | Absolute path (or `~/…`) to a static Codex model catalog, passed as `-c model_catalog_json=…`. |
@@ -301,6 +302,12 @@ sessions, the runner for remote spawns.
 | `HAPI_DSH_ACP_COMMAND` | DeepSeek Harness | `dsh` (with `--profile acp`) | ACP server executable. |
 | `HAPI_DSH_ACP_ARGS_JSON` | DeepSeek Harness | – | JSON array of ACP server arguments. |
 | `HAPI_DSH_ACP_CONFIG` | DeepSeek Harness | – | Absolute config path for the ACP server. |
+
+For an Anthropic-compatible gateway, the repository includes an executable example at
+`cli/scripts/claude-gateway-models.py`. Run it from a wrapper with the same
+`ANTHROPIC_BASE_URL` and credentials as Claude Code. The runner reads the
+catalog on demand and caches successful results for five minutes. Use the
+Claude Code rule in **Settings → General → Model filters** to narrow the picker.
 
 See [Supported Agents](./agents.md) for installing and authenticating each
 agent.
