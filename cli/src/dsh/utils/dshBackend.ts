@@ -76,12 +76,13 @@ export function dshPermissionModeEnvOverlay(
 
 export function createDshBackend(
     env: NodeJS.ProcessEnv = process.env,
-    opts: { permissionMode?: string } = {}
+    opts: { permissionMode?: string; extraArgs?: string[] } = {}
 ): AcpSdkBackend {
     const { command, args } = resolveDshAcpCommand(env)
     return new AcpSdkBackend({
         command,
-        args,
+        args: [...args, ...(opts.extraArgs ?? [])],
+        configOptionUpdates: true,
         env: filterEnv({ ...env, ...dshPermissionModeEnvOverlay(opts.permissionMode, env) }),
         flavor: 'dsh'
     })

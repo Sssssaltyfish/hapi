@@ -1,10 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
+import { formatQueuedSkillMessage } from '@/utils/queuedSkillReference'
 import type { DshMode } from './types'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 
 const FLASH = '["deepseek-official","deepseek-flash"]'
 const PRO = '["deepseek-official","deepseek-v4-pro"]'
+
+function reasoningOption() {
+    return { id: 'reasoning_effort', name: 'Reasoning effort', category: 'thought_level', currentValue: 'high',
+        options: [{ value: 'high', name: 'High' }, { value: 'off', name: 'Off' }, { value: 'max', name: 'Max' }] }
+}
 
 const harness = vi.hoisted(() => ({
     // Latest created backend (existing tests assert against it); `backends`
@@ -68,7 +74,17 @@ const harness = vi.hoisted(() => ({
     // Mirrors the backend's advertised promptCapabilities.image gate.
     supportsImages: false,
     // Recorded by the buildDshPromptContent mock.
-    promptContentInputs: [] as Array<{ text: string; images: unknown[] | undefined }>
+    promptContentInputs: [] as Array<{ text: string; images: unknown[] | undefined }>,
+    configOptions: [] as Array<{ id: string; name?: string; category?: string; currentValue?: string; options: Array<{ value: string; name?: string }> }>,
+    promptPermissions: [] as Array<string | undefined>,
+    promptReasoning: [] as Array<string | undefined>,
+    bridgeCleanup: vi.fn(async () => {}),
+    rejectInFlight: null as null | ((error: Error) => void),
+    steeringCapability: null as unknown,
+    commandCapability: null as unknown,
+    commandCatalog: [] as Array<{ name: string }>,
+    skills: [] as Array<{ name: string }>,
+    steerResult: null as Promise<unknown> | null,
 }))
 
 vi.mock('./utils/dshBackend', () => ({
@@ -95,6 +111,8 @@ vi.mock('./utils/dshBackend', () => ({
             prompt: vi.fn(async (sessionId: string, content: unknown[], onUpdate: (message: unknown) => void) => {
                 harness.promptSessionIds.push(sessionId)
                 harness.prompts.push(content)
+                harness.promptPermissions.push(harness.configOptions.find(option => option.category === 'permission')?.currentValue)
+                harness.promptReasoning.push(harness.configOptions.find(option => option.category === 'thought_level')?.currentValue)
                 if (harness.promptBlocker) {
                     await harness.promptBlocker
                 }
@@ -120,7 +138,15 @@ vi.mock('./utils/dshBackend', () => ({
             supportsImagePrompts: vi.fn(() => harness.supportsImages),
             getConfigOptionByCategory: vi.fn((_sessionId: string, category: string) =>
                 category === 'thought_level' ? harness.thoughtLevelOption : harness.modelOption),
+            getPromptGeneration: vi.fn(() => 1),
+            getAgentExtensionCapability: vi.fn((key: string) => key === 'hapi.dshCommands' ? harness.commandCapability : harness.steeringCapability),
+            sendExtensionRequest: vi.fn(async (method: string, request: { operation?: string }) => method === '_hapi/dsh/command'
+                ? request.operation === 'list' ? { commands: harness.commandCatalog }
+                    : { commandId: 'native-command-1', result: { kind: 'success', text: 'No compactable history yet.' } }
+                : await harness.steerResult),
             getSessionModelsMetadata: vi.fn(() => harness.modelsMetadata),
+            getSessionConfigOptions: vi.fn(() => harness.configOptions),
+            onSessionConfigOptionsUpdate: vi.fn(),
             setConfigOption: vi.fn(async (sessionId: string, configId: string, value: string) => {
                 harness.setConfigOptionCalls.push({ sessionId, configId, value })
                 if (harness.setConfigOptionErrorQueue.length > 0) {
@@ -128,11 +154,14 @@ vi.mock('./utils/dshBackend', () => ({
                     if (error) throw error
                 }
                 if (harness.configOptionError) throw harness.configOptionError
+                const option = harness.configOptions.find(option => option.id === configId)
+                if (option) option.currentValue = value
                 return {}
             }),
             onStderrError: vi.fn(),
             onPermissionRequest: vi.fn(),
             disconnect: vi.fn(async () => {
+                harness.rejectInFlight?.(new Error('ACP connection closed'))
                 if (harness.disconnectBlocker) {
                     await harness.disconnectBlocker
                 }
@@ -176,6 +205,7 @@ vi.mock('@/codex/utils/buildHapiMcpBridge', () => ({
         mcpServers: {}
     }))
 }))
+vi.mock('./utils/permissionBridge', () => ({ prepareDshPermissionBridge: async () => ({ args: [], cleanup: harness.bridgeCleanup }) }))
 
 vi.mock('@/modules/common/permission/AcpPermissionHandler', () => ({
     AcpPermissionHandler: class {
@@ -194,6 +224,7 @@ vi.mock('@/modules/common/permission/AcpPermissionHandler', () => ({
 
 vi.mock('@/ui/ink/RemoteModeDisplay', () => ({ RemoteModeDisplay: () => null }))
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn() } }))
+vi.mock('@/modules/common/skills', () => ({ listSkills: async () => harness.skills }))
 
 import { ACP_INDETERMINATE_SYMBOL } from '@/agent/backends/acp/AcpStdioTransport'
 import { DshRemoteLauncher } from './dshRemoteLauncher'
@@ -229,6 +260,10 @@ function createSession(queue = createQueue(), sessionId: string | null = null) {
         client: {
             rpcHandlerManager: { registerHandler: vi.fn() },
             updateMetadata: vi.fn((fn: (metadata: unknown) => unknown) => fn({})),
+            updateAgentState: vi.fn(), emitSessionReady: vi.fn(),
+            setSteerDeliveryState: vi.fn(async () => true),
+            emitMessagesConsumed: vi.fn<(_ids: string[], _options: { steered?: boolean; invokedAt?: number }) => void>(),
+            emitSteerIndeterminate: vi.fn(),
             flushMetadata: vi.fn(async () => true)
         },
         queue,
@@ -290,6 +325,17 @@ describe('DshRemoteLauncher', () => {
         harness.thoughtLevelOption = null
         harness.setConfigOptionCalls = []
         harness.configOptionError = null
+        harness.configOptions = []
+        harness.promptPermissions = []
+        harness.promptReasoning = []
+        harness.bridgeCleanup.mockClear()
+        harness.rejectInFlight = null
+        harness.promptBlocker = null
+        harness.steeringCapability = null
+        harness.commandCapability = null
+        harness.commandCatalog = []
+        harness.skills = []
+        harness.steerResult = null
         harness.newSessionBlocker = null
         harness.cancelAll.mockReset().mockResolvedValue(undefined)
         harness.setConfigOptionErrorQueue = []
@@ -638,6 +684,19 @@ describe('DshRemoteLauncher', () => {
 
         expect(harness.resumeCalls).toEqual([])
         expect(harness.newSessionCalls).toEqual([{ cwd: '/tmp/dsh-test', mcpServers: [] }])
+    })
+
+    it('leaves an existing HAPI row bound to its native session when the resume is refused', async () => {
+        harness.supportsResume = true
+        harness.resumeError = new Error('session not found on disk')
+        const session = createSessionWithBatches([['pending', {}]], 'saved-native-id')
+        const launcher = new DshRemoteLauncher(session as never, { requireExistingSession: true })
+
+        await expect(launcher.launch()).rejects.toThrow('session not found on disk')
+        expect(harness.newSessionCalls).toEqual([])
+        expect(session.onSessionFound).not.toHaveBeenCalled()
+        expect(session.client.emitSessionReady).not.toHaveBeenCalled()
+        expect(harness.prompts).toEqual([])
     })
 
     it('pins dshSessionId metadata for a fresh session before the main loop', async () => {
@@ -1195,6 +1254,299 @@ describe('DshRemoteLauncher', () => {
             type: 'message',
             message: 'DSH session restart failed: session/new failed: ACP process exited (code=1)'
         })
+    })
+
+    it('resumes the exact native session and applies its selected permission and reasoning to the first message', async () => {
+        harness.supportsResume = true
+        const session = createSessionWithBatches([['first', {}]], 'persisted-dsh-id')
+        const permission = {
+            id: 'permission', name: 'Permission', category: 'permission', type: 'select' as const,
+            currentValue: 'default', options: [{ value: 'default', name: 'Default' }, { value: 'review', name: 'Review' }]
+        }
+        const reasoning = reasoningOption()
+        harness.configOptions = [permission, reasoning]
+        harness.modelOption = { id: 'model', currentValue: PRO }
+        const launcher = new DshRemoteLauncher(session as never, {
+            requireExistingSession: true, model: PRO,
+            preferredOptions: [{ ...permission, selectedValue: 'review' }, { ...reasoning, category: 'reasoning', selectedValue: 'max' }]
+        })
+
+        await launcher.launch()
+
+        expect(harness.backend?.resumeSession).toHaveBeenCalledWith({
+            sessionId: 'persisted-dsh-id', cwd: '/tmp/dsh-test', mcpServers: []
+        })
+        expect(harness.backend?.newSession).not.toHaveBeenCalled()
+        expect(session.onSessionFound).toHaveBeenCalledWith('persisted-dsh-id')
+        expect(session.client.emitSessionReady).toHaveBeenCalledOnce()
+        expect(harness.setConfigOptionCalls).toEqual([
+            { sessionId: 'persisted-dsh-id', configId: 'permission', value: 'review' },
+            { sessionId: 'persisted-dsh-id', configId: 'reasoning_effort', value: 'max' }
+        ])
+        expect(harness.promptPermissions).toEqual(['review'])
+        expect(harness.promptReasoning).toEqual(['max'])
+    })
+
+    it('executes compact through the advertised native command registry without a model prompt', async () => {
+        harness.commandCapability = { version: 1, method: '_hapi/dsh/command' }
+        harness.commandCatalog = [{ name: 'compact' }, { name: 'permission' }]
+        const session = createSession()
+        session.queue.reset()
+        session.queue.pushIsolated('/compact', {})
+        session.queue.close()
+        const launcher = new DshRemoteLauncher(session as never)
+        await launcher.launch()
+        expect(harness.prompts).toEqual([])
+        expect(harness.backend!.sendExtensionRequest).toHaveBeenCalledWith('_hapi/dsh/command',
+            { sessionId: 'dsh-session-1', operation: 'execute', text: '/compact' }, { timeoutMs: 600_000 })
+        expect(session.sendSessionEvent).toHaveBeenCalledWith({ type: 'message', message: 'No compactable history yet.' })
+        const listCommands = session.client.rpcHandlerManager.registerHandler.mock.calls.find(call => call[0] === 'listSlashCommands')![1] as () => Promise<{ commands: Array<{ name: string; source: string }> }>
+        const catalog = await listCommands()
+        expect(catalog.commands).toContainEqual(expect.objectContaining({ name: 'permission', source: 'plugin' }))
+        expect(catalog.commands).toContainEqual(expect.objectContaining({ name: 'approve', source: 'builtin' }))
+    })
+
+    it('delivers an explicit skill through ACP despite a same-name native command', async () => {
+        harness.commandCapability = { version: 1, method: '_hapi/dsh/command' }
+        harness.commandCatalog = [{ name: 'compact' }]
+        harness.skills = [{ name: 'compact' }]
+        const session = createSession()
+        session.queue.reset()
+        session.queue.push('earlier prompt', {})
+        const first = formatQueuedSkillMessage('$compact keep the details')
+        session.queue.pushIsolated(first.message, { skillReference: first.skillReference })
+        const attached = formatQueuedSkillMessage(' $compact check this', [{
+            id: 'file', filename: 'notes.txt', mimeType: 'text/plain', size: 1, path: '/tmp/notes.txt'
+        }])
+        session.queue.pushIsolated(attached.message, { skillReference: attached.skillReference })
+        const unknown = formatQueuedSkillMessage('$HOME is a variable')
+        session.queue.pushIsolated(unknown.message, { skillReference: unknown.skillReference })
+        session.queue.close()
+
+        await new DshRemoteLauncher(session as never).launch()
+
+        expect(harness.prompts).toEqual([
+            [{ type: 'text', text: 'earlier prompt' }],
+            [{ type: 'text', text: '/compact keep the details' }],
+            [{ type: 'text', text: '@/tmp/notes.txt\n\n /compact check this' }],
+            [{ type: 'text', text: '$HOME is a variable' }]
+        ])
+        expect(harness.backend!.sendExtensionRequest).not.toHaveBeenCalledWith(
+            '_hapi/dsh/command', expect.objectContaining({ operation: 'execute' }), expect.anything()
+        )
+    })
+
+    it('preserves a same-name custom command instead of executing native compaction', async () => {
+        harness.commandCapability = { version: 1, method: '_hapi/dsh/command' }
+        harness.commandCatalog = [{ name: 'compact' }]
+        const session = createSession()
+        session.queue.reset()
+        session.queue.pushIsolated('/compact project-specific instructions', { customSlash: true })
+        session.queue.close()
+        await new DshRemoteLauncher(session as never).launch()
+        expect(harness.prompts).toEqual([[{ type: 'text', text: '/compact project-specific instructions' }]])
+        expect(harness.backend!.sendExtensionRequest).toHaveBeenCalledTimes(1)
+    })
+
+    it('consumes a queued steer only after native admission without another prompt', async () => {
+        harness.steeringCapability = { version: 1, method: '_hapi/dsh/steer' }
+        let releasePrompt!: () => void
+        harness.promptBlocker = new Promise(resolve => { releasePrompt = resolve })
+        let accept!: (result: unknown) => void
+        harness.steerResult = new Promise(resolve => { accept = resolve })
+        const session = createSession()
+        session.queue.reset()
+        session.queue.push('first', {})
+        const launcher = new DshRemoteLauncher(session as never)
+        const done = launcher.launch()
+        await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+        session.queue.push('additional instruction', {}, 'steer-1')
+        const registration = session.client.rpcHandlerManager.registerHandler.mock.calls.find(call => call[0] === 'steer-queued-message')!
+        const pending = (registration[1] as (payload: unknown) => Promise<unknown>)({ localId: 'steer-1' })
+        await vi.waitFor(() => expect(harness.backend?.sendExtensionRequest).toHaveBeenCalled())
+        const firstDispatchFinishedAt = Date.now()
+        await new Promise(resolve => setTimeout(resolve, 5))
+        session.sendAgentMessage({ type: 'message', message: 'response before receipt callback' })
+        const responseArrivedAt = Date.now()
+        expect(session.client.emitMessagesConsumed).not.toHaveBeenCalled()
+        expect(harness.prompts).toHaveLength(1)
+        accept({ accepted: true, requestId: 'steer-1', delivery: 'native-steer' })
+        await expect(pending).resolves.toEqual({ steered: true })
+        expect(session.client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-1'], { steered: true, invokedAt: expect.any(Number) })
+        const consumedAt = session.client.emitMessagesConsumed.mock.calls[0][1]!.invokedAt!
+        expect(consumedAt).toBeLessThanOrEqual(firstDispatchFinishedAt)
+        expect(consumedAt).toBeLessThan(responseArrivedAt)
+        expect(harness.backend?.cancelPrompt).not.toHaveBeenCalled()
+        session.queue.close()
+        releasePrompt()
+        await done
+        expect(harness.prompts).toHaveLength(1)
+    })
+
+    it('steers the first message queued before discovery using the same effective model and presets', async () => {
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        harness.configOptions = [{ id: 'permissions', category: 'permission', currentValue: 'inspect', options: [{ value: 'inspect' }] }]
+        harness.steeringCapability = { version: 1, method: '_hapi/dsh/steer' }
+        harness.steerResult = Promise.resolve({ accepted: true, requestId: 'first-turn-steer', delivery: 'native-steer' })
+        let releaseNewSession!: () => void
+        harness.newSessionBlocker = new Promise(resolve => { releaseNewSession = resolve })
+        let releasePrompt!: () => void
+        harness.promptBlocker = new Promise(resolve => { releasePrompt = resolve })
+        const session = createSession()
+        session.queue.reset()
+        const launcher = new DshRemoteLauncher(session as never)
+        const done = launcher.launch()
+        await vi.waitFor(() => expect(harness.backend?.newSession).toHaveBeenCalled())
+        expect(launcher.getConfigPreferences()).toBeUndefined()
+        session.queue.push('queued before ready', {})
+        releaseNewSession()
+        await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+        session.queue.push('same settings after ready', { model: FLASH, configOptions: launcher.getConfigPreferences() }, 'first-turn-steer')
+        const registration = session.client.rpcHandlerManager.registerHandler.mock.calls.find(call => call[0] === 'steer-queued-message')!
+        await expect((registration[1] as (payload: unknown) => Promise<unknown>)({ localId: 'first-turn-steer' })).resolves.toEqual({ steered: true })
+        expect(session.client.emitMessagesConsumed).toHaveBeenCalledWith(['first-turn-steer'], { steered: true, invokedAt: expect.any(Number) })
+        session.queue.close()
+        releasePrompt()
+        await done
+        expect(harness.prompts).toHaveLength(1)
+    })
+
+    it('restores a natively rejected steer to the ordinary queue', async () => {
+        harness.steeringCapability = { version: 1, method: '_hapi/dsh/steer' }
+        let releasePrompt!: () => void
+        harness.promptBlocker = new Promise(resolve => { releasePrompt = resolve })
+        const session = createSession()
+        session.queue.reset()
+        session.queue.push('first', {})
+        const launcher = new DshRemoteLauncher(session as never)
+        const done = launcher.launch()
+        await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+        harness.backend!.sendExtensionRequest.mockRejectedValueOnce(new Error('No active DSH prompt accepts steering'))
+        session.queue.push('try next', {}, 'steer-2')
+        const registration = session.client.rpcHandlerManager.registerHandler.mock.calls.find(call => call[0] === 'steer-queued-message')!
+        await expect((registration[1] as (payload: unknown) => Promise<unknown>)({ localId: 'steer-2' })).resolves.toEqual({
+            steered: false, error: 'No active DSH prompt accepts steering'
+        })
+        expect(session.queue.peekByLocalId('steer-2')?.message).toBe('try next')
+        expect(session.client.emitMessagesConsumed).not.toHaveBeenCalled()
+        expect(session.client.setSteerDeliveryState).toHaveBeenLastCalledWith(['steer-2'], 'queued')
+        session.queue.close()
+        releasePrompt()
+        await done
+        expect(harness.prompts).toHaveLength(2)
+    })
+
+    it('holds an unconfirmed steer outside automatic queue replay', async () => {
+        harness.steeringCapability = { version: 1, method: '_hapi/dsh/steer' }
+        harness.steerResult = Promise.resolve({})
+        let releasePrompt!: () => void
+        harness.promptBlocker = new Promise(resolve => { releasePrompt = resolve })
+        const session = createSession()
+        session.queue.reset()
+        session.queue.push('first', {})
+        const launcher = new DshRemoteLauncher(session as never)
+        const done = launcher.launch()
+        await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+        session.queue.push('uncertain delivery', {}, 'steer-3')
+        const registration = session.client.rpcHandlerManager.registerHandler.mock.calls.find(call => call[0] === 'steer-queued-message')!
+        await expect((registration[1] as (payload: unknown) => Promise<unknown>)({ localId: 'steer-3' })).resolves.toMatchObject({ steered: false })
+        expect(session.client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-3'])
+        expect(session.queue.peekByLocalId('steer-3')).toBeNull()
+        expect(session.client.emitMessagesConsumed).not.toHaveBeenCalled()
+        session.queue.close()
+        releasePrompt()
+        await done
+        expect(harness.prompts).toHaveLength(1)
+    })
+
+    it('applies opaque plugin permission values from each queued message before prompting', async () => {
+        harness.configOptions = [{ id: 'plugin-permissions', name: 'Plugin permissions', category: 'permission', currentValue: 'plugin:edit',
+            options: [{ value: 'plugin:inspect', name: 'Inspect' }, { value: 'plugin:edit', name: 'Edit' }] }]
+        const session = createSessionWithBatches([
+            ['inspect first', { configOptions: { 'plugin-permissions': 'plugin:inspect' } }],
+            ['edit next', { configOptions: { 'plugin-permissions': 'plugin:edit' } }],
+        ])
+        await new DshRemoteLauncher(session as never).launch()
+        expect(harness.promptPermissions).toEqual(['plugin:inspect', 'plugin:edit'])
+        expect(harness.setConfigOptionCalls.map(call => call.value)).toEqual(['plugin:inspect', 'plugin:edit'])
+    })
+
+    it('publishes the ACP reasoning catalog and captures each selection without changing an active prompt', async () => {
+        const reasoning = reasoningOption()
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        harness.configOptions = [reasoning]
+        let releasePrompt!: () => void
+        harness.promptBlocker = new Promise(resolve => { releasePrompt = resolve })
+        const session = createSession()
+        session.queue.reset()
+        session.queue.push('in progress', {})
+        let preferredModel = FLASH
+        const launcher = new DshRemoteLauncher(session as never, { getPreferredModel: () => preferredModel })
+        const done = launcher.launch()
+        await vi.waitFor(() => expect(harness.promptReasoning).toEqual(['high']))
+
+        const handler = session.client.rpcHandlerManager.registerHandler.mock.calls.find(call => call[0] === 'set-session-config-option')?.[1]
+        const select = (value: string) => handler({ configId: reasoning.id, value })
+        await expect(select('unsupported')).rejects.toThrow('not currently advertised')
+        await expect(select('off')).resolves.toEqual({ applied: { configId: reasoning.id, value: 'off' }, applyAt: 'next-message' })
+        const publish = session.client.updateMetadata.mock.lastCall![0]
+        expect(publish({})).toMatchObject({ sessionConfigOptions: [{ ...reasoning, category: 'reasoning', selectedValue: 'off' }] })
+        session.queue.push('use off', { model: FLASH, configOptions: launcher.getConfigPreferences() })
+        await select('max')
+        session.queue.push('use max', { model: FLASH, configOptions: launcher.getConfigPreferences() })
+
+        preferredModel = PRO
+        launcher.refreshConfigOptions()
+        expect(launcher.getConfigPreferences()).toEqual({})
+        expect(session.client.updateMetadata.mock.lastCall![0]({})).toMatchObject({ sessionConfigOptions: [] })
+        await expect(select('max')).rejects.toThrow('not currently advertised')
+        expect(harness.setConfigOptionCalls).toEqual([])
+        session.queue.close()
+        releasePrompt()
+        await done
+        expect(harness.promptReasoning).toEqual(['high', 'off', 'max'])
+    })
+
+    it('does not send a queued prompt when the permission preset is refused', async () => {
+        harness.configOptions = [{ id: 'permissions', category: 'permission', currentValue: 'original', options: [{ value: 'original' }, { value: 'requested' }] }]
+        harness.configOptionError = new Error('Preset is no longer installed')
+        const session = createSessionWithMode({ configOptions: { permissions: 'requested' } })
+        await new DshRemoteLauncher(session as never).launch()
+        expect(harness.prompts).toEqual([])
+        expect(harness.configOptions[0]!.currentValue).toBe('original')
+        expect(session.sendSessionEvent).toHaveBeenCalledWith({ type: 'message', message: expect.stringContaining('this message was not sent') })
+    })
+
+    it('rejects a withdrawn queued preset even if a stale current value still names it', async () => {
+        harness.configOptions = [{ id: 'permissions', category: 'permission', currentValue: 'removed', options: [{ value: 'available' }] }]
+        const session = createSessionWithMode({ configOptions: { permissions: 'removed' } })
+        await new DshRemoteLauncher(session as never).launch()
+        expect(harness.prompts).toEqual([])
+        expect(harness.setConfigOptionCalls).toEqual([])
+        expect(session.sendSessionEvent).toHaveBeenCalledWith({ type: 'message', message: expect.stringContaining('no longer available') })
+    })
+
+    it('waits for ACP and temporary plugin cleanup when killed during initialization', async () => {
+        harness.newSessionBlocker = new Promise((_resolve, reject) => { harness.rejectInFlight = reject })
+        const launcher = new DshRemoteLauncher(createSessionWithMode() as never)
+        const running = launcher.launch()
+        await vi.waitFor(() => expect(harness.backend?.newSession).toHaveBeenCalled())
+        await launcher.shutdown()
+        await running
+        expect(harness.backend?.disconnect).toHaveBeenCalledOnce()
+        expect(harness.bridgeCleanup).toHaveBeenCalledOnce()
+        expect(harness.prompts).toEqual([])
+    })
+
+    it('ends an unresponsive prompt by closing ACP before waiting for cleanup', async () => {
+        harness.promptBlocker = new Promise((_resolve, reject) => { harness.rejectInFlight = reject })
+        const launcher = new DshRemoteLauncher(createSessionWithMode() as never)
+        const running = launcher.launch()
+        await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+        await launcher.shutdown()
+        await running
+        expect(harness.backend?.disconnect).toHaveBeenCalledOnce()
+        expect(harness.bridgeCleanup).toHaveBeenCalledOnce()
     })
 
     it('discovers the current model from the model config option', async () => {
