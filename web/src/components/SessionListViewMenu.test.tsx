@@ -4,7 +4,10 @@ import { I18nProvider } from '@/lib/i18n-context'
 import { DEFAULT_SESSION_LIST_VIEW, type SessionListView } from '@/hooks/useSessionListView'
 import { SessionListViewMenu } from './SessionListViewMenu'
 
-afterEach(cleanup)
+afterEach(() => {
+    cleanup()
+    window.localStorage.removeItem('hapi.fue.v1.session-list-view-menu')
+})
 
 function renderMenu(view: SessionListView = DEFAULT_SESSION_LIST_VIEW) {
     const onChange = vi.fn()
@@ -21,7 +24,7 @@ function renderMenu(view: SessionListView = DEFAULT_SESSION_LIST_VIEW) {
 describe('SessionListViewMenu', () => {
     it('shows the current sort, status and active-first choices', () => {
         renderMenu()
-        expect(screen.getByRole('menuitemradio', { name: 'Last message' })).toHaveAttribute('aria-checked', 'true')
+        expect(screen.getByRole('menuitemradio', { name: 'Last user message' })).toHaveAttribute('aria-checked', 'true')
         expect(screen.getByRole('menuitemradio', { name: 'All sessions' })).toHaveAttribute('aria-checked', 'true')
         expect(screen.getByRole('menuitemcheckbox', { name: 'Active first' })).toHaveAttribute('aria-checked', 'true')
         expect(screen.queryByRole('menuitem', { name: 'Reset to default' })).toBeNull()
@@ -29,10 +32,10 @@ describe('SessionListViewMenu', () => {
 
     it('applies choices and stays open so they can be combined', () => {
         const { onChange } = renderMenu()
-        fireEvent.click(screen.getByRole('menuitemradio', { name: 'Date created' }))
+        fireEvent.click(screen.getByRole('menuitemradio', { name: 'Recent activity' }))
         fireEvent.click(screen.getByRole('menuitemradio', { name: 'Archived only' }))
         fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Active first' }))
-        expect(onChange.mock.calls).toEqual([[{ sort: 'created' }], [{ status: 'archived' }], [{ activeFirst: false }]])
+        expect(onChange.mock.calls).toEqual([[{ sort: 'last-activity' }], [{ status: 'archived' }], [{ activeFirst: false }]])
         expect(screen.getByRole('menu')).toBeTruthy()
     })
 
@@ -44,10 +47,6 @@ describe('SessionListViewMenu', () => {
 })
 
 describe('SessionListViewMenu FUE', () => {
-    afterEach(() => {
-        window.localStorage.removeItem('hapi.fue.v1.session-list-view-menu')
-    })
-
     it('shows a pulsing FUE dot on the trigger until acknowledged', () => {
         render(
             <I18nProvider>
@@ -58,16 +57,10 @@ describe('SessionListViewMenu FUE', () => {
         expect(within(trigger).getByRole('status', { name: 'New feature available' })).toBeInTheDocument()
     })
 
-    it('opens the menu and shows the explainer on first click', () => {
+    it('opens the menu and clears the new-feature indicator on first use', () => {
         renderMenu()
         expect(screen.getByRole('menu')).toBeInTheDocument()
-        expect(screen.getByRole('dialog', { name: 'New: sort & filter' })).toBeInTheDocument()
-    })
-
-    it('dismisses and persists acknowledgement on Got it', () => {
-        renderMenu()
-        fireEvent.click(screen.getByRole('button', { name: 'Got it' }))
         expect(window.localStorage.getItem('hapi.fue.v1.session-list-view-menu')).toBe('1')
-        expect(screen.queryByRole('dialog', { name: 'New: sort & filter' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('status', { name: 'New feature available' })).not.toBeInTheDocument()
     })
 })

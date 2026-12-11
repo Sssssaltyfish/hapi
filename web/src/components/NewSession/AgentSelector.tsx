@@ -1,9 +1,15 @@
 import { useState } from 'react'
-import { getFlavorLabel } from '@hapi/protocol'
+import { getAgentIdentityLabel } from '@/lib/agentIdentity'
 import type { AgentAvailabilityEntry } from '@hapi/protocol'
-import type { AgentType } from './types'
+import type { CreationChoice } from './creationChoices'
 import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
 import { useTranslation } from '@/lib/use-translation'
+
+export type AgentSelection = CreationChoice
+type ChoiceAvailability = Pick<AgentAvailabilityEntry, 'available' | 'reason'> & {
+    agent: AgentSelection
+    disabled?: boolean
+}
 
 function ChevronIcon(props: { expanded: boolean }) {
     return (
@@ -23,10 +29,10 @@ function ChevronIcon(props: { expanded: boolean }) {
 }
 
 export function AgentSelector(props: {
-    agent: AgentType
-    agents: readonly Pick<AgentAvailabilityEntry, 'agent' | 'available' | 'reason'>[]
+    agent: AgentSelection
+    agents: readonly ChoiceAvailability[]
     isDisabled: boolean
-    onAgentChange: (value: AgentType) => void
+    onAgentChange: (value: AgentSelection) => void
 }) {
     const { t } = useTranslation()
     const [showUnavailableAgents, setShowUnavailableAgents] = useState(false)
@@ -34,13 +40,13 @@ export function AgentSelector(props: {
     const unavailableAgents = props.agents.filter((entry) => !entry.available)
     const visibleUnavailableAgents = showUnavailableAgents ? unavailableAgents : []
 
-    const renderAgent = (entry: Pick<AgentAvailabilityEntry, 'agent' | 'available' | 'reason'>) => {
+    const renderAgent = (entry: ChoiceAvailability) => {
         const unavailableReason = entry.available
             ? null
             : entry.reason === 'invalid_configuration'
                 ? t('newSession.agentUnavailableReason.invalidConfiguration')
                 : t('newSession.agentUnavailableReason.notFound')
-        const label = getFlavorLabel(entry.agent)
+        const label = getAgentIdentityLabel(entry.agent)
 
         return (
             <label
@@ -53,8 +59,8 @@ export function AgentSelector(props: {
                     name="agent"
                     value={entry.agent}
                     checked={props.agent === entry.agent}
-                    onChange={() => props.onAgentChange(entry.agent as AgentType)}
-                    disabled={props.isDisabled || !entry.available}
+                    onChange={() => props.onAgentChange(entry.agent)}
+                    disabled={props.isDisabled || entry.disabled || !entry.available}
                     aria-label={unavailableReason ? `${label} (${unavailableReason})` : label}
                     className="accent-[var(--app-link)]"
                 />

@@ -3,6 +3,8 @@ import { useMemo, useRef, useSyncExternalStore } from 'react'
 import type { SessionSummary } from '@/types/api'
 import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
 import { InfoIcon, LoaderIcon, ScheduleIcon, StoppedBadgeIcon } from '@/components/icons'
+import { getAgentIdentityLabel, getSessionAgentFlavor } from '@/lib/agentIdentity'
+import { useSessionListAgentLabel } from '@/hooks/useSessionListAgentLabel'
 import { HoverTooltip, SESSION_ROW_TOOLTIP_FOCUS_CLASS, useSessionRowTooltipIds } from '@/components/HoverTooltip'
 import { getAttentionLabel, SessionAttentionIndicator, SessionRequestIcon } from '@/components/SessionAttentionIndicator'
 import {
@@ -14,7 +16,7 @@ import {
 } from '@/lib/sessionAttention'
 import { getSessionLastSeenAt, getSessionManualUnreadAt } from '@/lib/sessionLastSeen'
 import { formatRelativeTime } from '@/lib/relativeTime'
-import { getStoppedSessionTime } from '@/lib/sessionListOrder'
+import { getSessionSortKey, getStoppedSessionTime } from '@/lib/sessionListOrder'
 import { formatScheduledTooltipDetail } from '@/lib/scheduledTime'
 import { getCodexImportedAt, subscribeCodexImportedSessions } from '@/lib/codexImportedSessions'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
@@ -79,14 +81,15 @@ function getSessionTimeLabel(
     session: SessionSummary,
     importedAt: number | null,
     t: (key: string, params?: Record<string, string | number>) => string,
-    showStoppedTime: boolean
+    timeMode?: 'stopped' | 'activity'
 ): string | null {
+    if (timeMode === 'activity') return formatRelativeTime(getSessionSortKey(session, 'last-activity'), t)
     if (importedAt !== null) {
         return formatCodexImportedRelativeTime(importedAt, t)
     }
     // In a list ordering stopped sessions by stop time (Active first), a stopped
     // row shows that time: its stop time when later than its last update.
-    const time = showStoppedTime && !session.active ? getStoppedSessionTime(session) : session.updatedAt
+    const time = timeMode === 'stopped' && !session.active ? getStoppedSessionTime(session) : session.updatedAt
     return formatRelativeTime(time, t)
 }
 
@@ -109,6 +112,8 @@ export function SessionRowSummary(props: {
     session: SessionSummary
     showPath?: boolean
     showDetailedStatus?: boolean
+    /** Expanded titles are reserved for the home list; compact previews stay single-line. */
+    wrapTitle?: boolean
     selected?: boolean
     /**
      * When false, attention has no nested HoverTooltip.
@@ -143,8 +148,7 @@ export function SessionRowSummary(props: {
     contentSearchTruncated?: boolean
     /** Extra classes for the right-hand time/progress cluster (e.g. to yield to hover actions). */
     trailingClassName?: string
-    /** Show a stopped row's stop time, for lists that order stopped rows by it (Active first). */
-    showStoppedTime?: boolean
+    timeMode?: 'stopped' | 'activity'
 }) {
     const {
         session: s,
@@ -166,9 +170,10 @@ export function SessionRowSummary(props: {
         contentSnippet,
         contentSearchTruncated = false,
         trailingClassName,
-        showStoppedTime = false,
+        timeMode,
     } = props
     const { t } = useTranslation()
+    const { showSessionListAgentLabel } = useSessionListAgentLabel()
     const sessionName = getSessionTitle(s)
     const worktreeLabel = getWorktreeSessionLabel(s)
     const todoProgress = getTodoProgress(s)
@@ -211,7 +216,7 @@ export function SessionRowSummary(props: {
     const codexSessionId = s.metadata?.flavor === 'codex' ? s.metadata?.agentSessionId : null
     const legacyImportedAt = useSyncExternalStore(subscribeCodexImportedSessions, () => getCodexImportedAt(codexSessionId))
     const importedAt = s.metadata?.codexImportedAt !== undefined ? s.metadata.codexImportedAt : legacyImportedAt
-    const timeLabel = getSessionTimeLabel(s, importedAt, t, showStoppedTime)
+    const timeLabel = getSessionTimeLabel(s, importedAt, t, timeMode)
     const attachedJob = s.attachedJob?.status === 'running' ? s.attachedJob : null
     const jobStale = attachedJob ? isAttachedJobStale(attachedJob, nowMs) : false
     const jobFraction = attachedJob ? attachedJobFraction(attachedJob) : null
@@ -268,8 +273,8 @@ export function SessionRowSummary(props: {
     useLowRateAnimation(jobStripesRef, 'stripes', attachedJob !== null && !jobStale && jobFraction === null)
 
     const agentIcon = (
-        <span className="relative inline-flex h-6 w-6 shrink-0 items-center justify-center">
-            <AgentFlavorIcon flavor={s.metadata?.flavor} className="h-6 w-6" />
+        <span className={`relative inline-flex h-6 w-6 shrink-0 items-center justify-center ${props.wrapTitle ? '-mt-0.5' : ''}`}>
+            <AgentFlavorIcon flavor={getSessionAgentFlavor(s.metadata)} className="h-6 w-6" />
             <span
                 ref={presenceRef}
                 data-testid="session-presence"
@@ -282,7 +287,7 @@ export function SessionRowSummary(props: {
     )
 
     return (
-        <div className={`flex w-full min-w-0 items-center gap-2.5 ${className ?? ''}`}>
+        <div className={`flex w-full min-w-0 ${props.wrapTitle ? 'min-h-6 items-start' : 'items-center'} gap-2.5 ${className ?? ''}`}>
             {attention?.kind === 'background' && nestedTooltips && attentionId ? (
                 <SessionAttentionIndicator
                     attention={attention}
@@ -295,10 +300,11 @@ export function SessionRowSummary(props: {
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 {/* Fade the disconnected title, keeping activity/unread indicators
                     and outliving job progress at full contrast. */}
-                <div className="session-row-header grid grid-cols-[minmax(9rem,1fr)_minmax(0,max-content)] items-center gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
+                <div className={`session-row-header grid grid-cols-[minmax(9rem,1fr)_minmax(0,max-content)] ${props.wrapTitle ? 'items-start' : 'items-center'} gap-2`}>
+                    <div className={`flex min-w-0 ${props.wrapTitle ? 'items-start' : 'items-center'} gap-2`}>
+                        {showSessionListAgentLabel && s.metadata?.flavor ? <span className="shrink-0 rounded bg-[var(--app-secondary-bg)] px-1 py-0.5 text-[9px] leading-none text-[var(--app-hint)]">{getAgentIdentityLabel(getSessionAgentFlavor(s.metadata))}</span> : null}
                         <div
-                            className={`min-w-0 flex-1 truncate text-sm text-[var(--app-fg)] ${emphasizeUnread ? 'font-semibold' : 'font-normal'} ${!s.active ? 'opacity-50' : ''}`}
+                            className={`min-w-0 flex-1 ${props.wrapTitle ? 'line-clamp-2 break-words leading-[18px]' : 'truncate'} text-sm text-[var(--app-fg)] ${emphasizeUnread ? 'font-semibold' : 'font-normal'} ${!s.active ? 'opacity-50' : ''}`}
                             title={sessionName}
                         >
                             {sessionName}
@@ -386,7 +392,7 @@ export function SessionRowSummary(props: {
                             </span>
                         ) : null}
                     </div>
-                    <div className={`flex min-w-0 items-center justify-end gap-2 overflow-hidden text-xs ${trailingClassName ?? ''}`}>
+                    <div className={`flex min-w-0 items-center justify-end gap-2 overflow-hidden ${props.wrapTitle ? 'text-[11px] leading-[18px]' : 'text-xs'} ${trailingClassName ?? ''}`}>
                         {todoProgress ? (
                             <span className="flex shrink-0 items-center gap-1 text-[var(--app-hint)]">
                                 <BulbIcon className="h-3 w-3" />

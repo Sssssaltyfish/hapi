@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 import type { SessionSummary } from '@/types/api'
@@ -8,6 +8,7 @@ import { followSessionTail, markSessionSeen, markSessionUnread } from '@/lib/ses
 import { LOW_RATE_STRIPES_CLASS } from '@/hooks/useLowRateAnimation'
 import { LOW_RATE_TICK_MS } from '@/lib/lowRateTicker'
 import { SessionRowSummary } from './SessionRowSummary'
+import { useSessionListAgentLabel } from '@/hooks/useSessionListAgentLabel'
 
 afterEach(() => cleanup())
 
@@ -56,6 +57,26 @@ function renderSummary(showDetailedStatus: boolean) {
 describe('SessionRowSummary background status', () => {
     beforeEach(() => {
         localStorage.clear()
+    })
+
+    it('uses one optional display preference for native and ordinary agent labels', () => {
+        function Preference() {
+            const { showSessionListAgentLabel, setShowSessionListAgentLabel } = useSessionListAgentLabel()
+            return <button onClick={() => setShowSessionListAgentLabel(!showSessionListAgentLabel)}>Toggle agent labels</button>
+        }
+        render(<I18nProvider>
+            <Preference />
+            <SessionRowSummary session={makeSummary()} />
+            <SessionRowSummary session={makeSummary({ id: 'native', metadata: { flavor: 'codex', path: '/repo', name: 'Native conversation', nativeCodex: { endpointId: 'host', threadId: 'thread' } } })} />
+        </I18nProvider>)
+        expect(screen.queryByText('Codex Native')).not.toBeInTheDocument()
+        expect(screen.queryByText('Claude', { selector: 'span' })).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Toggle agent labels' }))
+        expect(screen.getByText('Codex Native')).toBeInTheDocument()
+        expect(screen.getByText('Claude', { selector: 'span' })).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Toggle agent labels' }))
+        expect(screen.queryByText('Codex Native')).not.toBeInTheDocument()
+        expect(screen.queryByText('Claude', { selector: 'span' })).not.toBeInTheDocument()
     })
 
     it('shows background-only work as working: a labelled spinner and working presence', () => {
@@ -731,7 +752,7 @@ describe('SessionRowSummary time label', () => {
         // Expired after a quiet spell: updatedAt is old, the stop time is recent.
         const quiet = { updatedAt: now - 12 * 60 * 60_000, activeAt: now - 5 * 60_000, backgroundTaskCount: 0 }
         const row = (active: boolean, showStoppedTime?: boolean) => (
-            <I18nProvider><SessionRowSummary session={makeSummary({ ...quiet, active })} showStoppedTime={showStoppedTime} /></I18nProvider>
+            <I18nProvider><SessionRowSummary session={makeSummary({ ...quiet, active })} timeMode={showStoppedTime ? 'stopped' : undefined} /></I18nProvider>
         )
         const view = render(row(false, true))
         expect(screen.getByText('5m ago')).toBeInTheDocument()

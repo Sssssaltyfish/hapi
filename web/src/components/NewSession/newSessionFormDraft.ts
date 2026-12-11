@@ -14,14 +14,17 @@ import { resolvePermissionModeForFlavor } from '@hapi/protocol/peerSpawnDefaults
 
 const DRAFT_STORAGE_KEY = 'hapi:new-session-form-draft'
 
+export type NativeWorkspaceCreationDraft = { signature: string; idempotencyKey: string; projectId?: string }
+
 export type NewSessionFormDraft = {
+    browseDraftId?: string
     agent: AgentType
     model: string
     cursorSelectedBase: string
     machineId: string | null
     effort: LaunchEffort
     modelReasoningEffort: CodexReasoningEffort
-    serviceTier: NewSessionServiceTier
+    serviceTier?: NewSessionServiceTier
     collaborationMode: CodexCollaborationMode
     copilotAgentMode: CopilotAgentMode
     yoloMode: boolean
@@ -29,6 +32,13 @@ export type NewSessionFormDraft = {
     grokPermissionMode: PermissionModeOf<typeof Flavors.grok>
     sessionType: SessionType
     worktreeName: string
+    native?: {
+        endpointId: string
+        workspaceMode: 'none' | 'existing' | 'new'
+        workspaceName: string
+        projectId: string
+        creation?: NativeWorkspaceCreationDraft
+    }
 }
 
 export function saveNewSessionFormDraft(draft: NewSessionFormDraft): void {
@@ -57,7 +67,25 @@ export function loadNewSessionFormDraft(): NewSessionFormDraft | null {
             ? (parsed.agent as AgentType)
             : 'claude'
         const agentPreserved = restoredAgent === parsed.agent
+        const native = agentPreserved && restoredAgent === 'codex' && parsed.native
+            && typeof parsed.native.endpointId === 'string' && parsed.native.endpointId
+            && ['none', 'existing', 'new'].includes(parsed.native.workspaceMode)
+            ? {
+                endpointId: parsed.native.endpointId,
+                workspaceMode: parsed.native.workspaceMode,
+                workspaceName: typeof parsed.native.workspaceName === 'string' ? parsed.native.workspaceName : '',
+                projectId: typeof parsed.native.projectId === 'string' ? parsed.native.projectId : '',
+                ...(parsed.native.creation
+                    && typeof parsed.native.creation.signature === 'string'
+                    && typeof parsed.native.creation.idempotencyKey === 'string'
+                    ? { creation: {
+                        signature: parsed.native.creation.signature,
+                        idempotencyKey: parsed.native.creation.idempotencyKey,
+                        ...(typeof parsed.native.creation.projectId === 'string' ? { projectId: parsed.native.creation.projectId } : {}),
+                    } } : {}),
+            } : undefined
         return {
+            ...(typeof parsed.browseDraftId === 'string' && parsed.browseDraftId ? { browseDraftId: parsed.browseDraftId } : {}),
             agent: restoredAgent,
             model: agentPreserved ? parsed.model : 'auto',
             cursorSelectedBase: agentPreserved && typeof parsed.cursorSelectedBase === 'string'
@@ -68,7 +96,8 @@ export function loadNewSessionFormDraft(): NewSessionFormDraft | null {
             modelReasoningEffort: agentPreserved
                 ? ((parsed.modelReasoningEffort as CodexReasoningEffort | undefined) ?? 'default')
                 : 'default',
-            serviceTier: agentPreserved && parsed.serviceTier === 'fast' ? 'fast' : 'standard',
+            serviceTier: native && parsed.serviceTier === undefined ? undefined
+                : agentPreserved && parsed.serviceTier === 'fast' ? 'fast' : 'standard',
             collaborationMode: agentPreserved && parsed.collaborationMode === 'plan' ? 'plan' : 'default',
             copilotAgentMode: agentPreserved
                 ? normalizeCopilotAgentMode(parsed.copilotAgentMode)
@@ -81,7 +110,8 @@ export function loadNewSessionFormDraft(): NewSessionFormDraft | null {
                     return parsedMode
                 }
                 const yoloMigrationMode = getYoloToggleMigrationMode(restoredAgent)
-                if (agentPreserved && parsedMode === undefined && parsed.yoloMode && yoloMigrationMode && modes.includes(yoloMigrationMode)) {
+                const legacyToggle = parsedMode === undefined || (restoredAgent === 'agy' && parsedMode === 'default')
+                if (agentPreserved && legacyToggle && parsed.yoloMode && yoloMigrationMode && modes.includes(yoloMigrationMode)) {
                     return yoloMigrationMode
                 }
                 return resolvePermissionModeForFlavor('default', restoredAgent)
@@ -92,7 +122,8 @@ export function loadNewSessionFormDraft(): NewSessionFormDraft | null {
                 ? parsed.grokPermissionMode
                 : 'default',
             sessionType: (parsed.sessionType as SessionType | undefined) ?? 'simple',
-            worktreeName: typeof parsed.worktreeName === 'string' ? parsed.worktreeName : ''
+            worktreeName: typeof parsed.worktreeName === 'string' ? parsed.worktreeName : '',
+            ...(native ? { native } : {}),
         }
     } catch {
         return null
@@ -111,14 +142,18 @@ export function clearNewSessionFormDraft(): void {
 export function shouldRestoreNewSessionFormDraft(args: {
     initialDirectory?: string
     initialMachineId?: string
+    browseDraftId?: string
 }): boolean {
-    return Boolean(args.initialDirectory?.trim())
+    return Boolean(args.browseDraftId || args.initialDirectory?.trim())
 }
 
 export function newSessionDraftMatchesMachine(
     draft: NewSessionFormDraft,
-    machineId: string | null | undefined
+    machineId: string | null | undefined,
+    nativeEndpointId?: string
 ): boolean {
+    if (draft.native) return draft.native.endpointId === nativeEndpointId
+    if (nativeEndpointId) return false
     if (!draft.machineId || !machineId) {
         return true
     }

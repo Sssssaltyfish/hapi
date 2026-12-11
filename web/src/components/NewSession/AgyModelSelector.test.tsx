@@ -22,6 +22,14 @@ function renderSelector(overrides: Partial<Parameters<typeof AgyModelSelector>[0
 }
 
 describe('AgyModelSelector', () => {
+    it('labels the machine default with its model family', () => {
+        renderSelector({
+            currentModelId: 'gemini-4-argon',
+            availableModels: [{ modelId: 'gemini-4-argon', name: 'Gemini 4 Argon' }],
+        })
+        expect(screen.getByRole('option', { name: 'Gemini 4 Argon (Default)' })).toHaveValue('')
+    })
+
     it('says it is fetching models, which is what the wait is actually spent on', () => {
         renderSelector({ isLoading: true })
 
@@ -47,7 +55,7 @@ describe('AgyModelSelector', () => {
         expect(screen.getByTestId('agy-model-stale-warning')).toBeInTheDocument()
         expect(screen.queryByTestId('agy-model-auth-error')).not.toBeInTheDocument()
 
-        fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
         expect(onRetry).toHaveBeenCalledTimes(1)
     })
 

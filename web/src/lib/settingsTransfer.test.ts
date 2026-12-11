@@ -29,6 +29,9 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi:newSession:agent',
     'hapi:newSession:yolo',
     'hapi:newSession:launchSettings:v1',
+    'hapi:newSession:execution',
+    'hapi:materialize-selection',
+    'hapi.visualization-state.v1',
     'hapi-share-transfers',
     'hapi:composer-drafts',
     'hapi:ask-user-question-drafts',
@@ -59,13 +62,17 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi-color-theme-change',
     'hapi-composer-toolbar-layout-change',
     'hapi-session-preview-limit-changed',
-    'hapi-tool-card-display-mode-change',
     'hapi-transcription-providers-refresh',
     'hapi-voice-backends-refresh',
     'hapi-voice-input-change',
     'hapi.push.subscriptionChanged',
     'hapi.sessionReadState.changed',
     'hapi:codex-imported-sessions-updated',
+    'hapi-long-paste-attachment-changed',
+    // Visualization channel names and reference protocol tags, not preferences.
+    'hapi-visualize',
+    'hapi-visualization',
+    'hapi-file',
 ])
 
 function sourceFiles(dir: string): string[] {
@@ -117,6 +124,21 @@ describe('settings export/import', () => {
         expect(localStorage.getItem('hapi-tool-grouping-mode')).toBeNull()
         expect(localStorage.getItem('hapi_hub_url')).toBeNull()
         expect(localStorage.getItem('hapi-lang')).toBeNull()
+    })
+
+    it('round-trips composer and display preferences', () => {
+        const preferences = {
+            'hapi-long-paste-attachment': JSON.stringify({ enabled: true, threshold: 512 }),
+            'hapi-disclosure-duration': '80',
+            'hapi-session-list-agent-label': 'true',
+            'hapi-session-list-title-lines': 'single',
+        }
+        for (const [key, value] of Object.entries(preferences)) localStorage.setItem(key, value)
+        const file = exportSettings()
+        expect(file.settings).toEqual(preferences)
+        localStorage.clear()
+        expect(importSettings(JSON.stringify(file))).toBe(Object.keys(preferences).length)
+        for (const [key, value] of Object.entries(preferences)) expect(localStorage.getItem(key)).toBe(value)
     })
 
     it('rejects files that are not settings exports without touching storage', () => {
