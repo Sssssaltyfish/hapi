@@ -3,8 +3,8 @@ import { parseAttachArgs } from './attach';
 
 describe('attach arguments', () => {
     it('requires an explicit endpoint and native thread, or read-only list', () => {
-        expect(parseAttachArgs(['thread', '--socket', '/tmp/a.sock'])).toEqual({ threadId: 'thread', endpoint: 'unix:///tmp/a.sock', list: false, newView: false });
-        expect(parseAttachArgs(['--socket', 'unix:///tmp/a.sock', '--new-view', 'thread']).newView).toBe(true);
+        expect(parseAttachArgs(['thread', '--socket', '/tmp/a.sock'])).toEqual({ threadId: 'thread', endpoint: 'unix:///tmp/a.sock', list: false });
+        expect(() => parseAttachArgs(['--socket', 'unix:///tmp/a.sock', '--new-view', 'thread'])).toThrow('single native session');
         expect(parseAttachArgs(['--list', '--socket', '/tmp/a.sock']).list).toBe(true);
     });
     it.each([[], ['thread'], ['--socket'], ['--socket', '/tmp/a'], ['thread', 'other', '--socket', '/tmp/a'],

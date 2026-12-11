@@ -77,7 +77,7 @@ export class SharedCodexQueue {
     private operations: Promise<unknown> = Promise.resolve();
     private writes = Promise.resolve();
     constructor(private readonly client: Pick<CodexAppServerClient, 'request'>, readonly threadId: string,
-        private readonly file: string, private readonly consumed: (ids: string[], steered?: boolean) => void,
+        private readonly file: string, private readonly consumed: (ids: string[], steered?: boolean, invokedAt?: number) => void,
         private readonly uncertain: (ids: string[]) => void,
         private readonly mirror?: (id: string, input: QueueInput | null) => void,
         private readonly requeued?: (ids: string[]) => Promise<unknown>) {}
@@ -203,13 +203,15 @@ export class SharedCodexQueue {
      * redelivery. For a batch synthetic client ID, only an exact accepted
      * content match may acknowledge that version's original members. */
     async committed(id: string): Promise<void>;
-    async committed(id: string, actualContent: unknown): Promise<Array<{ id: string; input: QueueInput }> | undefined>;
-    async committed(id: string, actualContent?: unknown): Promise<Array<{ id: string; input: QueueInput }> | undefined | void> {
+    async committed(id: string, actualContent: unknown, invokedAt?: number): Promise<Array<{ id: string; input: QueueInput }> | undefined>;
+    async committed(id: string, actualContent?: unknown, invokedAt?: number): Promise<Array<{ id: string; input: QueueInput }> | undefined | void> {
         const batch = this.batches[id];
         if (!batch) {
             const entry = this.entries[id] ??= { state: 'consumed', input: [] };
             entry.state = 'consumed';
-            await this.save(); this.consumed([id]);
+            await this.save();
+            if (invokedAt === undefined) this.consumed([id]);
+            else this.consumed([id], undefined, invokedAt);
             return undefined;
         }
         const version = this.matchAccepted(batch, normalizeContent(actualContent));
@@ -238,7 +240,10 @@ export class SharedCodexQueue {
         if (batch.versions[batch.current] === version && batch.state !== 'canceled') batch.state = 'consumed';
         await this.save();
         const ids = version.members.map(member => member.id);
-        if (ids.length) this.consumed(ids);
+        if (ids.length) {
+            if (invokedAt === undefined) this.consumed(ids);
+            else this.consumed(ids, undefined, invokedAt);
+        }
         return version.members.map(member => ({ id: member.id, input: member.input }));
     }
 

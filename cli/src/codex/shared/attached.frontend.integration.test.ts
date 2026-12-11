@@ -99,31 +99,17 @@ trust_level = "trusted"
             const threadId = await newThread();
             const launch = () => cli(mode === 'automatic' ? ['codex-desktop', '_sync'] : ['attach', threadId, '--socket', endpoint]);
             const worker = launch();
-            const readRuntime = (thread: string) => eventually(async () => {
-                for (const name of await readdir(join(hh, 'codex-runtimes')).catch(() => [] as string[])) {
-                    if (!name.endsWith('.json')) continue;
-                    const value = record(JSON.parse(await readFile(join(hh, 'codex-runtimes', name), 'utf8')));
-                    if (Object.values(record(value.sessions)).some(binding => record(binding).active && record(binding).threadId === thread)) return value;
-                }
-                return {};
-            }, value => Boolean(value.id));
-            const runtime = await readRuntime(threadId);
-            expect(runtime.kind).toBe('attached'); expect(runtime.serverPid).toBeUndefined();
-            const sessionId = Object.keys(record(runtime.sessions))[0]; const detail = () => api(`/sessions/${sessionId}`);
-            await eventually(detail, value => record(value.session).active === true);
-            expect(record(record((await detail()).session).metadata).codexRuntime).toMatchObject({ kind: 'attached' });
-            let sibling: typeof detail | undefined;
-            if (mode === 'automatic') {
-                const siblingRuntime = await readRuntime(await newThread());
-                const siblingId = Object.keys(record(siblingRuntime.sessions))[0];
-                expect(siblingId).not.toBe(sessionId);
-                sibling = () => api(`/sessions/${siblingId}`);
-                await eventually(sibling, value => record(value.session).active === true);
-                await eventually(() => api('/sessions?active=true'), value => {
-                    const ids = Array.isArray(value.sessions) ? value.sessions.map(item => record(item).id) : [];
-                    return ids.includes(sessionId) && ids.includes(siblingId);
-                });
-            }
+            const visibleIds = async () => {
+                const result = await api('/sessions');
+                return Array.isArray(result.sessions) ? result.sessions.map(item => String(record(item).id)) : [];
+            };
+            const canonicalId = async (thread: string) => {
+                const ids = await eventually(visibleIds, rows => rows.some(id => id.startsWith('codex-native:') && id.endsWith(`:${thread}`)));
+                return ids.find(id => id.startsWith('codex-native:') && id.endsWith(`:${thread}`))!;
+            };
+            const sessionId = await canonicalId(threadId);
+            const siblingId = mode === 'automatic' ? await canonicalId(await newThread()) : undefined;
+            if (siblingId) expect(siblingId).not.toBe(sessionId);
             await api(`/sessions/${sessionId}/messages`, { text: 'FROM_MOBILE', localId: randomUUID() });
             await eventually(() => api(`/sessions/${sessionId}/messages`), value => JSON.stringify(value).includes('MOCK_RESPONSE_1'));
             expect(JSON.stringify(requests[0])).toContain('FROM_MOBILE');
@@ -133,24 +119,17 @@ trust_level = "trusted"
             await eventually(() => api(`/sessions/${sessionId}/messages`), value => JSON.stringify(value).includes('MOCK_RESPONSE_2'));
             const detach = cli(['detach', sessionId]);
             await eventually(async () => detach.exitCode, code => code !== null); expect(detach.exitCode).toBe(0);
-            await eventually(detail, value => record(value.session).active === false);
-            if (sibling) {
-                expect(worker.exitCode).toBeNull();
-                expect(record((await sibling()).session).active).toBe(true);
-                worker.kill('SIGTERM');
-                await eventually(sibling, value => record(value.session).active === false);
-            }
-            await eventually(async () => worker.exitCode, code => code !== null); expect(worker.exitCode).toBe(0);
+            await eventually(visibleIds, ids => !ids.includes(sessionId));
+            if (siblingId) expect(await visibleIds()).toContain(siblingId);
             expect(engine.exitCode).toBeNull();
             expect(record(await client.request('thread/loaded/list', {})).data).toContain(threadId);
-            const refused = await api(`/sessions/${sessionId}/resume`, {});
-            expect(refused.status).toBeGreaterThanOrEqual(400);
-            const second = launch();
-            await eventually(detail, value => record(value.session).active === true);
-            if (sibling) await eventually(sibling, value => record(value.session).active === true);
-            else await eventually(async () => logs, value => value.split('Attached HAPI session:').length === 3);
-            second.kill('SIGTERM');
-            await eventually(async () => second.exitCode, code => code !== null); expect(second.exitCode).toBe(0);
+            const second = cli(['attach', threadId, '--socket', endpoint]);
+            expect(await canonicalId(threadId)).toBe(sessionId);
+            await eventually(async () => second.exitCode, code => code !== null);
+            expect(second.exitCode).toBe(0);
+            worker.kill('SIGTERM');
+            await eventually(async () => worker.exitCode, code => code !== null);
+            expect(worker.exitCode).toBe(0);
             expect(engine.exitCode).toBeNull();
             expect(requests).toHaveLength(2);
         } finally {

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { serializeResponseAnnotations } from '@hapi/protocol/codexInputContext';
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { AgentState, Metadata } from '@/api/types';
 import type { SessionBootstrapResult } from '@/agent/sessionFactory';
@@ -11,6 +12,7 @@ import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { asyncQuestionsForItem } from './asyncQuestions';
 import { CodexAppServerClient } from '../codexAppServerClient';
 import { buildHapiMcpBridge } from '../utils/buildHapiMcpBridge';
+import { sharedCodexRecap } from './recap';
 
 type NativeTurn = { id: string; status: string; items: unknown[] };
 type NativeRequest = { id: string | number; method: string; params: unknown };
@@ -20,7 +22,10 @@ vi.mock('../codexAppServerClient', () => ({
         initialized = false;
         thread = { id: 'thread', turns: [] as NativeTurn[] };
         settings: Record<string, unknown> = { model: 'mock', collaborationMode: { mode: 'default' } };
+        goal: Record<string, unknown> | null = null;
         queue: Array<{ id: string; clientUserMessageId: unknown; input: unknown }> = [];
+        steers: Record<string, unknown>[] = [];
+        calls: Array<{ method: string; params: Record<string, unknown> }> = [];
         notify?: (method: string, params: unknown) => void;
         abandoned?: () => void;
         serverRequest?: (request: NativeRequest) => void;
@@ -32,10 +37,27 @@ vi.mock('../codexAppServerClient', () => ({
         async connect() {}
         async initialize() { this.initialized = true; }
         isInitialized() { return this.initialized; }
+        async listSkills() { return { data: [] }; }
         async disconnect() { this.initialized = false; }
         async request(method: string, params: Record<string, unknown> = {}) {
+            this.calls.push({ method, params });
             if (method === 'thread/read' || method === 'thread/resume') return { ...this.settings, thread: structuredClone(this.thread) };
             if (method === 'thread/list') return { data: [] };
+            if (method === 'thread/turns/list') return { data: [...this.thread.turns].reverse() };
+            if (method === 'thread/compact/start' || method === 'thread/approveGuardianDeniedAction') return {};
+            if (method === 'account/usage/read') return { summary: { lifetimeTokens: 123 } };
+            if (method === 'account/rateLimits/read') return { rateLimits: {} };
+            if (method === 'thread/goal/get') return { goal: this.goal };
+            if (method === 'thread/goal/set') {
+                this.goal = { threadId: 'thread', objective: 'Finish the work', status: 'active', ...this.goal, ...params };
+                this.notify?.('thread/goal/updated', { threadId: 'thread', goal: this.goal });
+                return { goal: this.goal };
+            }
+            if (method === 'thread/goal/clear') {
+                this.goal = null;
+                this.notify?.('thread/goal/cleared', { threadId: 'thread' });
+                return { cleared: true };
+            }
             if (method === 'thread/queue/list') return { data: this.queue };
             if (method === 'thread/settings/update') {
                 this.settings = { ...this.settings, ...params };
@@ -53,11 +75,17 @@ vi.mock('../codexAppServerClient', () => ({
                 this.queue.push(entry);
                 return { queuedSubmission: entry };
             }
+            if (method === 'thread/queue/delete') {
+                this.queue = this.queue.filter(entry => entry.id !== params.queuedSubmissionId);
+                return { deleted: true };
+            }
+            if (method === 'turn/steer') { this.steers.push(params); return {}; }
             throw new Error(`Unexpected request: ${method}`);
         }
     },
     isIndeterminateError: () => false
 }));
+vi.mock('./recap', () => ({ sharedCodexRecap: vi.fn(async () => 'A separate recap.') }));
 vi.mock('../utils/buildHapiMcpBridge', () => ({ buildHapiMcpBridge: vi.fn(async () => ({
     mcpServers: {}, server: { stop() {} }
 })) }));
@@ -69,12 +97,11 @@ afterEach(async () => {
 });
 
 async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; create?: RootHost['create'];
-    attached?: boolean; beforeSubscribe?: RootHost['beforeSubscribe']; validateHistory?: RootHost['validateHistory']; initialState?: AgentState;
-    resumeSettings?: Record<string, unknown>; metadata?: Partial<Metadata>; turns?: NativeTurn[]; metadataFlushed?: boolean }) {
+    initialState?: AgentState;
+    nativeName?: string; resumeSettings?: Record<string, unknown>; metadata?: Partial<Metadata>; turns?: NativeTurn[]; metadataFlushed?: boolean }) {
     const directory = await mkdtemp(join(tmpdir(), 'hapi-shared-root-'));
     let state: AgentState = opts?.initialState ?? { steeringActive: true };
     let metadata: Metadata = { path: directory, host: 'test', flavor: 'codex', ...opts?.metadata };
-    if (opts?.attached) metadata.codexRuntime = { kind: 'attached', bindingId: '11111111-1111-4111-8111-111111111111', state: 'attached' };
     let reconnect: (() => void) | null = null;
     let userMessage: Parameters<ApiSessionClient['onUserMessage']>[0] | undefined;
     let retryMessage: Parameters<ApiSessionClient['onRetryQueuedMessage']>[0] | undefined;
@@ -107,59 +134,39 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; cr
     const root = new SharedCodexRoot({ session, sessionInfo: { agentState: state }, workingDirectory: directory } as SessionBootstrapResult, {
         directory, generation: 'test', endpoint: 'mock', settingsFor: () => undefined,
         create: opts?.create ?? (async () => { throw new Error('Unexpected root creation'); }),
-        attached: opts?.attached, beforeSubscribe: opts?.beforeSubscribe, validateHistory: opts?.validateHistory,
         end
     } satisfies RootHost);
     cleanups.push(async () => { await root.close(false); await rm(directory, { recursive: true, force: true }); });
     await root.prepare();
     if (opts?.turns) (root.client as unknown as { thread: { turns: NativeTurn[] } }).thread.turns = opts.turns;
-    await root.bind('thread', { model: 'mock', thread: { turns: [] }, ...opts?.resumeSettings }, opts?.attached ?? false);
+    await root.bind('thread', { model: 'mock', thread: { name: opts?.nativeName, turns: [] }, ...opts?.resumeSettings }, false);
     const native = root.client as unknown as {
         initialized: boolean;
-        thread: { id: string; turns: NativeTurn[] };
+        settings: Record<string, unknown>;
+        thread: { id: string; name?: string; preview?: string; turns: NativeTurn[] };
         queue: Array<{ id: string; clientUserMessageId: string; input: unknown }>;
+        steers: Record<string, unknown>[];
+        calls: Array<{ method: string; params: Record<string, unknown> }>;
         notify(method: string, params: unknown): void;
         abandoned(): void;
         serverRequest(request: NativeRequest): void;
         responses: Array<{ id: string | number; result: unknown }>;
     };
     return {
-session, root, native, rpc, send, events, consumed, uncertain, sessionReady,
+        session, root, native, rpc, send, events, consumed, uncertain, sessionReady,
         ledger: async () => JSON.parse(await readFile(join(directory, 'sid.queue.json'), 'utf8')),
         retry: (id: string) => retryMessage?.(id),
         submit: (text: string, id: string) => userMessage?.({ role: 'user', content: { type: 'text', text } }, id), metadata: () => metadata, state: () => state, updateState,
         drain: () => (root as unknown as { notifications: Promise<void> }).notifications,
         reconnect: () => reconnect?.(),
+        dropHubGoal: () => { state = { ...state, codexGoal: undefined, codexGoalUnavailable: undefined }; },
         emitHubArchived: () => { for (const listener of hubArchivedListeners) listener(); },
         hubArchivedListenerCount: () => hubArchivedListeners.length,
         end,
+        userMessage: (text: string, localId: string, mode: 'steer' | 'queue', attachments?: Array<{ path: string }>) => userMessage?.({ role: 'user', content: { type: 'text', text, ...(attachments ? { attachments: attachments.map(a => ({ ...a, id: a.path, filename: a.path, mimeType: 'text/plain', size: 0 })) } : {}) }, meta: { deliveryMode: mode } }, localId),
     };
 }
 
-it.each([['completed'], ['completed', 'failed'], ['failed', 'completed']])(
-    'keeps queued child lifecycle ordered when history already contains terminal turns: %j', async (...statuses) => {
-    const f = await fixture({ attached: true });
-    const request = f.root.client.request.bind(f.root.client);
-    const turns = statuses.map((status, index) => ({ id: `child-turn-${index}`, status,
-        items: [{ id: `answer-${index}`, type: 'agentMessage', text: 'Already done.' }] }));
-    vi.spyOn(f.root.client, 'request').mockImplementation(async (method, params) => {
-        if (method === 'thread/read' && (params as Record<string, unknown>)?.threadId === 'child') {
-            return { thread: { id: 'child', parentThreadId: 'thread', turns } };
-        }
-        return request(method, params);
-    });
-    for (const turn of turns) {
-        f.native.notify('turn/started', { threadId: 'child', turn: { id: turn.id, status: 'inProgress' } });
-        f.native.notify('turn/completed', { threadId: 'child', turn });
-    }
-    await f.drain();
-    const updates = f.send.mock.calls.map(([body]) => body).filter(body => body.type === 'agent-run-update');
-    expect(updates.map(body => body.status)).toEqual(statuses.flatMap(status => ['running', status]));
-    // A later turn in the same child can still legitimately run.
-    f.native.notify('turn/started', { threadId: 'child', turn: { id: 'next-turn', status: 'inProgress' } });
-    await f.drain();
-    expect(f.send.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'agent-run-update', status: 'running' });
-});
 
 describe('shared root startup collaboration mode', () => {
     it.each(['default', 'plan'] as const)('keeps the reported %s mode without sending another update', async mode => {
@@ -178,66 +185,6 @@ describe('shared root startup collaboration mode', () => {
             collaborationMode: expect.objectContaining({ mode: 'default' })
         }));
         expect(f.sessionReady).toHaveBeenCalledOnce();
-    });
-});
-
-describe('externally attached root', () => {
-    it('skips MCP, instructions and initial settings injection, and disables lifecycle actions', async () => {
-        const builds = vi.mocked(buildHapiMcpBridge).mock.calls.length;
-        const calls = vi.spyOn(CodexAppServerClient.prototype, 'request');
-        const beforeSubscribe = vi.fn(async () => {});
-        const end = vi.fn(async () => {});
-        try {
-            const f = await fixture({ attached: true, end, beforeSubscribe });
-            await f.root.activate({ permissionMode: 'yolo', model: 'must-not-inject' });
-            expect(vi.mocked(buildHapiMcpBridge).mock.calls).toHaveLength(builds);
-            expect(beforeSubscribe).toHaveBeenCalledWith('thread');
-            expect(calls).toHaveBeenCalledWith('thread/resume', { threadId: 'thread' });
-            expect(calls.mock.calls.some(([method]) => ['thread/start', 'thread/settings/update', 'thread/metadata/update'].includes(method))).toBe(false);
-            expect(() => f.root.config({})).toThrow('cannot inject');
-            expect(f.metadata().capabilities).toMatchObject({ terminal: false, conversationHistory: {
-                forkCurrent: false, forkAtMessage: false, forkLatestCompleted: false, rewindToMessage: false } });
-            await expect(f.rpc.get(RPC_METHODS.ClearConversation)!({})).rejects.toThrow('owning desktop');
-            await expect(f.rpc.get(RPC_METHODS.ForkConversation)!({})).rejects.toThrow('owning desktop');
-            await f.root.close(false);
-            expect(calls.mock.calls.some(([method]) => ['thread/archive', 'thread/queue/delete', 'turn/interrupt'].includes(method))).toBe(false);
-        } finally { calls.mockRestore(); }
-    });
-    it.each(['thread/reverted', 'thread/rolledBack'])('freezes immediately on native %s', async method => {
-        const end = vi.fn(async () => {}); const f = await fixture({ attached: true, end });
-        await f.root.activate();
-        f.native.notify(method, { threadId: 'thread' });
-        expect(f.metadata().conversationHistoryDiverged).toBe(true);
-        expect(f.metadata().codexRuntime?.state).toBe('history-changed');
-        expect(end).toHaveBeenCalledWith(f.root, false, 'history-changed');
-        await expect(f.rpc.get(RPC_METHODS.SetSessionConfig)!({ model: 'changed' })).rejects.toThrow('stopping');
-    });
-    it.each(['thread/deleted', 'thread/closed'])('detaches on native %s without archiving the engine', async method => {
-        const end = vi.fn(async () => {}); const f = await fixture({ attached: true, end });
-        await f.root.activate(); f.native.notify(method, { threadId: 'thread' }); await f.drain();
-        expect(end).toHaveBeenCalledWith(f.root, false, 'unavailable');
-    });
-    it('fails closed on unverifiable native history and never reconnects a lost engine', async () => {
-        const end = vi.fn(async () => {}); const f = await fixture({ attached: true, end });
-        await f.root.activate();
-        const request = vi.spyOn(f.root.client, 'request').mockRejectedValue(new Error('read unavailable'));
-        await expect(f.root.refresh()).rejects.toThrow('read unavailable');
-        expect(end).toHaveBeenCalledWith(f.root, false, 'unavailable');
-        request.mockRestore();
-        const other = await fixture({ attached: true, end }); await other.root.activate();
-        other.native.initialized = false; other.native.abandoned();
-        expect(end).toHaveBeenCalledWith(other.root, false, 'unavailable');
-        expect(other.native.initialized).toBe(false);
-    });
-    it('revalidates history before an explicit native control instead of relying only on rewrite notifications', async () => {
-        let changed = false;
-        const validateHistory = vi.fn(async () => { if (changed) throw new Error('changed history'); });
-        const end = vi.fn(async () => {}); const f = await fixture({ attached: true, end, validateHistory });
-        await f.root.activate(); changed = true;
-        const request = vi.spyOn(f.root.client, 'request');
-        await expect(f.rpc.get(RPC_METHODS.SetSessionConfig)!({ model: 'must-not-apply' })).rejects.toThrow('changed history');
-        expect(request.mock.calls.some(([method]) => method === 'thread/settings/update')).toBe(false);
-        expect(end).toHaveBeenCalledWith(f.root, false, 'unavailable');
     });
 });
 
@@ -324,6 +271,61 @@ describe('async question delivery', () => {
         await f.root.refresh();
         expect(f.state().requests![q.id]).toBeDefined();
         expect(f.state().completedRequests?.[q.id]).toBeUndefined();
+    });
+});
+
+describe('native management command delivery', () => {
+    it('keeps input flowing during a recap, avoids duplicate helpers, and requires an exact denial confirmation', async () => {
+        const f = await fixture();
+        let finishRecap!: (text: string) => void;
+        const recapCalls = vi.mocked(sharedCodexRecap).mock.calls.length;
+        vi.mocked(sharedCodexRecap).mockImplementationOnce(options => new Promise((resolve, reject) => {
+            finishRecap = resolve;
+            options.signal.addEventListener('abort', () => reject(new Error('Recap was canceled.')), { once: true });
+        }));
+        f.native.thread.turns = [{ id: 'completed', status: 'completed', items: [] }];
+        await f.root.activate();
+        f.native.notify('thread/settings/updated', { threadId: 'thread', threadSettings: { model: 'mock', approvalsReviewer: 'auto_review' } });
+        for (const name of ['compact', 'recap', 'usage']) {
+            f.userMessage(`/${name}`, name, 'steer');
+            await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith([name], expect.anything()));
+        }
+        expect(f.events.mock.calls.some(([event]) => event.message === 'A separate recap.')).toBe(false);
+        f.userMessage('/recap', 'duplicate-recap', 'queue');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['duplicate-recap'], expect.anything()));
+        expect(vi.mocked(sharedCodexRecap).mock.calls.length - recapCalls).toBe(1);
+        f.userMessage('Continue the ordinary work', 'ordinary-input', 'queue');
+        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+        expect(f.native.queue[0].input).toEqual([{ type: 'text', text: 'Continue the ordinary work' }]);
+        finishRecap('A separate recap.');
+        await vi.waitFor(() => expect(f.events.mock.calls.filter(([event]) => event.message === 'A separate recap.')).toHaveLength(1));
+        vi.mocked(sharedCodexRecap).mockImplementationOnce(options => new Promise((_, reject) => {
+            options.signal.addEventListener('abort', () => reject(new Error('Recap was canceled.')), { once: true });
+        }));
+        f.userMessage('/recap', 'cancelable-recap', 'queue');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['cancelable-recap'], expect.anything()));
+        f.userMessage('/recap cancel', 'cancel-recap', 'queue');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['cancel-recap'], expect.anything()));
+        await vi.waitFor(() => expect(f.events.mock.calls.filter(([event]) => event.message === 'Recap was canceled.')).toHaveLength(1));
+        const usageEvent = f.events.mock.calls.map(([event]) => event).find(event => event.codexUsage);
+        expect(usageEvent.codexUsage.summary.lifetimeTokens).toBe('123');
+        expect(usageEvent.message).not.toContain('{');
+        f.native.notify('item/autoApprovalReview/completed', { threadId: 'thread', turnId: 'completed', reviewId: 'review',
+            decisionSource: 'agent', review: { status: 'denied', rationale: 'Check this command' },
+            action: { type: 'command', source: 'shell', command: 'echo exact', cwd: '/project' } });
+        f.userMessage('/approve', 'show-review', 'queue');
+        await vi.waitFor(() => expect(f.events.mock.calls.some(([event]) => String(event.message).includes('/approve review'))).toBe(true));
+        expect(f.native.calls.some(call => call.method === 'thread/approveGuardianDeniedAction')).toBe(false);
+        f.userMessage('/approve review', 'approve-review', 'queue');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['approve-review'], expect.anything()));
+        f.userMessage('/approve review', 'duplicate-review', 'queue');
+        await vi.waitFor(() => expect(f.events.mock.calls.some(([event]) => String(event.message).includes('no longer available'))).toBe(true));
+        expect(f.native.calls.filter(call => call.method === 'thread/approveGuardianDeniedAction')).toHaveLength(1);
+        expect(f.native.calls.filter(call => call.method === 'thread/queue/add')).toHaveLength(1);
+        expect(f.native.calls.some(call => ['turn/start', 'turn/steer'].includes(call.method))).toBe(false);
+        expect(sharedCodexRecap).toHaveBeenCalledWith(expect.objectContaining({ endpoint: 'mock', threadId: 'thread',
+            settings: expect.objectContaining({ model: 'mock' }), signal: expect.any(AbortSignal) }));
+        expect(f.events.mock.calls.filter(([event]) => event.message === 'A separate recap.')).toHaveLength(1);
     });
 });
 
@@ -539,6 +541,204 @@ describe('historical fork during generation', () => {
         expect(create).toHaveBeenCalledTimes(1)
     })
 })
+
+describe('typed native goal controls', () => {
+    it('preserves the native explicit effort across managed Plan and Default changes', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        f.native.settings.effort = 'xhigh';
+        f.root.acceptSettings(f.native.settings);
+        for (const mode of ['plan', 'default'] as const) {
+            await f.root.applySettings({ collaborationMode: mode });
+            expect(f.native.calls.filter(call => call.method === 'thread/settings/update').at(-1)?.params)
+                .toMatchObject({ collaborationMode: { mode, settings: { reasoning_effort: 'xhigh' } } });
+        }
+    });
+    it('round trips goal state through the native APIs without enqueueing a prompt', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const control = f.rpc.get(RPC_METHODS.CodexGoalControl)!;
+        expect(await control({ action: 'set', objective: 'pause' })).toMatchObject({ goal: { objective: 'pause', status: 'active' } });
+        expect(f.state().codexGoal).toMatchObject({ objective: 'pause', status: 'active' });
+        expect(await control({ action: 'pause' })).toMatchObject({ goal: { objective: 'pause', status: 'paused' } });
+        expect(await control({ action: 'edit', objective: 'Revised pause', expectedObjective: 'pause' })).toMatchObject({ goal: { objective: 'Revised pause', status: 'paused' } });
+        const edit = f.native.calls.filter(call => call.method === 'thread/goal/set').at(-1)!;
+        expect(edit.params).toEqual({ threadId: 'thread', origin: 'user', objective: 'Revised pause' });
+        await expect(control({ action: 'edit', objective: 'Stale', expectedObjective: 'pause' })).rejects.toThrow('changed elsewhere');
+        expect(await control({ action: 'resume' })).toMatchObject({ goal: { objective: 'Revised pause', status: 'active' } });
+        expect(await control({ action: 'clear' })).toEqual({ goal: null, cleared: true });
+        expect(f.state().codexGoal).toBeNull();
+        expect(f.native.queue).toEqual([]);
+        expect(f.events).not.toHaveBeenCalled();
+    });
+    it('replaces a completed native goal before recording a new objective', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const control = f.rpc.get(RPC_METHODS.CodexGoalControl)!;
+        await control({ action: 'set', objective: 'First goal' });
+        await f.root.client.request('thread/goal/set', { threadId: 'thread', status: 'complete' });
+        const start = f.native.calls.length;
+        await expect(control({ action: 'set', objective: 'Next goal' })).resolves.toMatchObject({
+            goal: { objective: 'Next goal', status: 'active' }
+        });
+        expect(f.native.calls.slice(start).map(call => call.method)).toEqual(['thread/goal/get', 'thread/goal/clear', 'thread/goal/set']);
+    });
+
+    it('keeps a newer native notification when an earlier snapshot resolves late', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        let release!: (value: unknown) => void;
+        const request = f.root.client.request.bind(f.root.client);
+        vi.spyOn(f.root.client, 'request').mockImplementation((method, params) => method === 'thread/goal/get'
+            ? new Promise(resolve => { release = resolve; }) : request(method, params));
+        const reading = f.rpc.get(RPC_METHODS.CodexGoalControl)!({ action: 'show' });
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        f.native.notify('thread/goal/updated', { threadId: 'thread', goal: { threadId: 'thread', objective: 'New goal', status: 'paused' } });
+        release({ goal: null });
+        expect(await reading).toMatchObject({ goal: { objective: 'New goal', status: 'paused' } });
+        expect(f.state().codexGoal).toMatchObject({ objective: 'New goal', status: 'paused' });
+    });
+    it('does not let a background read discard an acknowledged control before its notification arrives', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const control = f.rpc.get(RPC_METHODS.CodexGoalControl)!;
+        await control({ action: 'set', objective: 'Preserve the acknowledgement' });
+        let release!: (value: unknown) => void;
+        const request = f.root.client.request.bind(f.root.client);
+        vi.spyOn(f.root.client, 'request').mockImplementation((method, params) => method === 'thread/goal/set'
+            ? new Promise(resolve => { release = resolve; }) : request(method, params));
+        const pausing = control({ action: 'pause' });
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        await f.root.refresh();
+        release({ goal: { ...f.state().codexGoal!, status: 'paused' } });
+        expect(await pausing).toMatchObject({ goal: { status: 'paused' } });
+        expect(f.state().codexGoal?.status).toBe('paused');
+    });
+    it('rejects invalid typed actions before calling the native runtime', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const request = vi.spyOn(f.root.client, 'request');
+        await expect(f.rpc.get(RPC_METHODS.CodexGoalControl)!({ action: 'set', objective: '' })).rejects.toThrow();
+        expect(request).not.toHaveBeenCalled();
+    });
+    it('reports an unavailable native goal feature without changing runtime flags', async () => {
+        const f = await fixture();
+        const request = f.root.client.request.bind(f.root.client);
+        const calls = vi.spyOn(f.root.client, 'request').mockImplementation((method, params) => method === 'thread/goal/get'
+            ? Promise.reject(new Error('goals feature is disabled')) : request(method, params));
+        await f.root.refresh();
+        expect(f.state().codexGoalUnavailable).toBe('goals feature is disabled');
+        const updates = f.updateState.mock.calls.length;
+        await f.root.refresh();
+        expect(f.updateState).toHaveBeenCalledTimes(updates);
+        expect(calls.mock.calls.some(([method]) => method.startsWith('experimentalFeature/'))).toBe(false);
+    });
+    it('deduplicates identical reads and native notifications, but replays a lost Hub goal on reconnect', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        await f.rpc.get(RPC_METHODS.CodexGoalControl)!({ action: 'set', objective: 'Survive reconnect' });
+        await f.drain();
+        const updates = f.updateState.mock.calls.length;
+        await f.root.refresh(); await f.root.refresh();
+        f.native.notify('thread/goal/updated', { threadId: 'thread', goal: { ...f.state().codexGoal! } });
+        await f.drain();
+        expect(f.updateState).toHaveBeenCalledTimes(updates);
+        f.dropHubGoal();
+        expect(f.state().codexGoal).toBeUndefined();
+        f.reconnect();
+        await vi.waitFor(() => expect(f.state().codexGoal?.objective).toBe('Survive reconnect'));
+        const afterReconnect = f.updateState.mock.calls.length;
+        await f.root.refresh();
+        expect(f.updateState).toHaveBeenCalledTimes(afterReconnect);
+    });
+});
+
+describe('native queue delivery', () => {
+    it('keeps annotations first when attachments are added before native enqueue', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const message = serializeResponseAnnotations('inspect @"README.md"', [{ text: 'quoted @"ignored.md"' }]);
+        f.userMessage(message, 'annotated-attachment', 'queue', [{ path: '/tmp/upload.txt' }]);
+        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+        expect(f.native.queue[0]).toMatchObject({ input: [
+            { type: 'text', text: message.replace('## My request:\n', '## My request:\n@/tmp/upload.txt\n\n') },
+            { type: 'mention', name: 'README.md', path: 'README.md' }
+        ] });
+    });
+    it('uses the daemon skill inventory for the actual request without invoking skills quoted in annotations', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const skill = { name: 'review', description: 'Review', path: '/skills/review/SKILL.md', scope: 'user', enabled: true };
+        const list = vi.spyOn(f.root.client, 'listSkills').mockResolvedValue({ data: [{ cwd: f.root.bootstrap.workingDirectory, skills: [skill] }] });
+        const message = serializeResponseAnnotations('$review code', [{ text: '$unrelated' }]);
+        f.userMessage(message, 'skill', 'queue');
+        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+        expect(list).toHaveBeenCalledWith({ cwds: [f.root.bootstrap.workingDirectory] });
+        expect(f.native.queue[0].input).toEqual([
+            { type: 'text', text: message }, { type: 'skill', name: skill.name, path: skill.path }
+        ]);
+    });
+
+    it('steers a live send into the captured turn through the existing native queue', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        f.native.thread.turns = [{ id: 'active-at-receipt', status: 'inProgress', items: [] }];
+        await f.root.refresh();
+        f.userMessage('adjust this turn', 'direct-steer', 'steer');
+        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+        expect(f.native.steers).toEqual([]);
+        await f.rpc.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'direct-steer' });
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['direct-steer'], { steered: true }));
+        expect(f.native.steers).toEqual([expect.objectContaining({ expectedTurnId: 'active-at-receipt', clientUserMessageId: 'direct-steer' })]);
+        expect(f.native.queue).toEqual([]);
+    });
+});
+
+describe('native title inheritance', () => {
+    it('does not mistake stale historical turns for a currently running native thread', async () => {
+        const f = await fixture();
+        f.native.thread.turns = [{ id: 'stale', status: 'inProgress', items: [] }, { id: 'latest', status: 'completed', items: [] }];
+        await f.root.refresh();
+        expect(f.state().steeringActive).toBe(false);
+        Object.assign(f.native.thread, { status: { type: 'idle' } });
+        f.native.thread.turns = [{ id: 'stale', status: 'inProgress', items: [] }];
+        await f.root.refresh();
+        expect(f.state().steeringActive).toBe(false);
+        Object.assign(f.native.thread, { status: { type: 'active' } });
+        await f.root.refresh();
+        expect(f.state().steeringActive).toBe(true);
+    });
+    it('uses the desktop first-message preview when the native thread has no explicit title', async () => {
+        const f = await fixture();
+        f.native.thread.preview = '把现在的改动同步到远端。';
+        await f.root.refresh();
+        expect(f.metadata().name).toBe('把现在的改动同步到远端。');
+        f.native.thread.name = 'Explicit title';
+        await f.root.refresh();
+        expect(f.metadata().name).toBe('Explicit title');
+    });
+    it('inherits an existing native title during import and repairs it on refresh', async () => {
+        const f = await fixture({ nativeName: 'Codex 侧标题' });
+        expect(f.metadata().name).toBe('Codex 侧标题');
+        f.native.thread.name = '离线时更新的标题';
+        await f.root.refresh();
+        expect(f.metadata().name).toBe('离线时更新的标题');
+        delete f.native.thread.name;
+        await f.root.refresh();
+        expect(f.metadata().name).toBe('离线时更新的标题');
+    });
+    it('does not let an older snapshot overwrite a live rename', async () => {
+        const f = await fixture({ nativeName: 'Original' });
+        let release!: (thread: Record<string, unknown>) => void;
+        vi.spyOn(f.root, 'readThread').mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+        const refresh = f.root.refresh();
+        f.native.notify('thread/name/updated', { threadId: 'thread', threadName: 'Latest' });
+        await f.drain();
+        release({ id: 'thread', name: 'Stale', turns: [] });
+        await refresh;
+        expect(f.metadata().name).toBe('Latest');
+    });
+});
 
 describe('compaction delivery confirmation', () => {
     async function compactBatch() {

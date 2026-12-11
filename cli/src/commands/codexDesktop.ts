@@ -230,7 +230,6 @@ async function requireSavedProfile() {
 
 async function runDesktopSync(home: string): Promise<void> {
     const { initializeToken } = await import('@/ui/tokenInit')
-    const { authAndSetupMachineIfNeeded } = await import('@/ui/auth')
     const { syncCodexDesktop } = await import('@/codex/shared/desktopSync')
     const { logger } = await import('@/ui/logger')
     const abort = new AbortController()
@@ -240,7 +239,6 @@ async function runDesktopSync(home: string): Promise<void> {
     try {
         const initial = await requireSavedProfile()
         await initializeToken()
-        await authAndSetupMachineIfNeeded()
         await syncCodexDesktop(process.env.CODEX_HOME || join(home, '.codex'), abort.signal, async () => {
             const current = settingsIdentity(await readSettings())
             if (current.token !== initial.token || current.hub !== initial.hub || current.headers !== initial.headers) {

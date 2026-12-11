@@ -1,5 +1,6 @@
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { connect as connectSocket } from 'node:net';
 import WebSocket from 'ws';
 import { logger } from '@/ui/logger';
 import { JsonLineParser } from '@/utils/jsonLineParser';
@@ -231,8 +232,9 @@ export class CodexAppServerClient extends JsonLineParser {
 
         if (this.options.endpoint) {
             const endpoint = this.options.endpoint;
-            const url = endpoint.startsWith('unix://') ? `ws+unix://${endpoint.slice(7)}:/` : endpoint;
-            const socket = new WebSocket(url, {
+            const unixPath = endpoint.startsWith('unix://') ? endpoint.slice(7) : undefined;
+            const socket = new WebSocket(unixPath ? 'ws+unix:///:/' : endpoint, {
+                ...(unixPath ? { createConnection: () => connectSocket({ path: unixPath }) } : {}),
                 headers: { Host: 'localhost', ...(this.options.token ? { Authorization: `Bearer ${this.options.token}` } : {}) },
                 maxPayload: CODEX_WEBSOCKET_MAX_PAYLOAD,
                 perMessageDeflate: false,
@@ -343,6 +345,9 @@ export class CodexAppServerClient extends JsonLineParser {
 
     respond(id: string | number, result: unknown): void {
         this.writePayload({ id, result });
+    }
+    respondError(id: string | number, error: { code: number; message: string }): void {
+        this.writePayload({ id, error });
     }
 
     async request<T = unknown>(method: string, params?: unknown): Promise<T> {
