@@ -281,6 +281,7 @@ vi.mock('@/hooks/queries/useFeatures', () => ({
 vi.mock('@/components/settings/CompanionPairing', () => ({
     CompanionPairing: () => <div>Companion pairing</div>,
 }))
+vi.mock('@/components/settings/AppIconSettings', () => ({ AppIconSettings: () => null }))
 
 vi.mock('@/components/settings/VoiceAdvancedControls', () => ({
     VoiceRespondsControls: () => <div>Response length controls</div>,
