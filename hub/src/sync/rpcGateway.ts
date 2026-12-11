@@ -1,4 +1,4 @@
-import type { AgyReportCommand } from '@hapi/protocol/slashCommands'
+import { CommandReportEntriesSchema, type AgyReportCommand, type ClaudeLiveReport } from '@hapi/protocol/slashCommands'
 import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol/types'
 import { DEFAULT_RPC_TIMEOUT_MS, getSessionStopPreparationMethod, PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS, type SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import {
@@ -445,6 +445,10 @@ export class RpcGateway {
             throw new Error('Unexpected Antigravity report response')
         }
         return result.text
+    }
+
+    async readClaudeCommandReport(sessionId: string, command: ClaudeLiveReport) {
+        return CommandReportEntriesSchema.parse(await this.sessionRpc(sessionId, RPC_METHODS.ClaudeCommandReport, command))
     }
 
     async getAgentAvailability(machineId: string): Promise<AgentAvailabilityResponse> {

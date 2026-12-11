@@ -25,7 +25,7 @@ export function resolveQuoteInputCapability(metadata?: QuoteInputMetadata | null
         case 'dsh':
             return { format: 'plain-text', inputSurface: 'acp-prompt' }
         case 'claude':
-            return { format: 'plain-text', inputSurface: 'claude-sdk' }
+            return { format: metadata.capabilities?.responseAnnotations ? 'hapi-response-annotations' : 'plain-text', inputSurface: 'claude-sdk' }
         case 'pi':
             return { format: 'plain-text', inputSurface: 'pi-rpc' }
         case 'agy':

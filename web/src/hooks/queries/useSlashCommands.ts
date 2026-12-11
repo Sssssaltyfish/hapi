@@ -4,8 +4,7 @@ import type { ApiClient } from '@/api/client'
 import type { SlashCommand } from '@/types/api'
 import type { Suggestion } from '@/hooks/useActiveSuggestions'
 import { queryKeys } from '@/lib/query-keys'
-import { getBuiltinSlashCommands, mergeSlashCommands } from '@/lib/codexSlashCommands'
-import { isAgyReportCommand } from '@hapi/protocol/slashCommands'
+import { getBuiltinSlashCommands, getSessionCommandAction, mergeSlashCommands } from '@/lib/codexSlashCommands'
 
 function levenshteinDistance(a: string, b: string): number {
     if (a.length === 0) return b.length
@@ -97,7 +96,7 @@ export function useSlashCommands(
             invokeOnSelect: cmd.source === 'builtin' && (
                 (agentType === 'codex' && (cmd.name === 'plan' || cmd.name === 'goal'))
                 || (agentType !== 'codex' && cmd.name === 'approve')
-                || (agentType === 'agy' && (cmd.name === 'artifact' || cmd.name === 'diff' || isAgyReportCommand(cmd.name)))
+                || Boolean(getSessionCommandAction(agentType, cmd.name))
             )
         })
         if (!searchTerm) return commands.map(suggestion)

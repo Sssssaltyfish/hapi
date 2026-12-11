@@ -1,7 +1,7 @@
 import { useSessionFilesPanel } from '@/components/SessionFilesPanel'
 import { BranchConversationDialog } from '@/components/BranchConversationDialog'
-import { AgyCommandReportDialog } from '@/components/AgyCommandReportDialog'
-import { isAgyReportCommand, type AgyReportCommand } from '@hapi/protocol/slashCommands'
+import { SessionCommandReportDialog } from '@/components/SessionCommandReportDialog'
+import { getSessionCommandAction, type CommandReport } from '@/lib/codexSlashCommands'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { Link, useNavigate } from '@tanstack/react-router'
@@ -853,7 +853,7 @@ function SessionChatInner(props: SessionChatProps) {
     const { conciseChatMode, setConciseChatMode } = useConciseChatMode()
     const [historyActionPending, setHistoryActionPending] = useState(false)
     const [branchPoint, setBranchPoint] = useState<{ messageLocalId?: string; messageId?: string } | null>(null)
-    const [agyReport, setAgyReport] = useState<AgyReportCommand | null>(null)
+    const [commandReport, setCommandReport] = useState<CommandReport | null>(null)
     const [rewindRevision, setRewindRevision] = useState(0)
     const [rewindForkFallback, setRewindForkFallback] = useState<string | null>(null)
     const forkFlow = useForkFlow({
@@ -3053,16 +3053,17 @@ function SessionChatInner(props: SessionChatProps) {
                             || agentFlavor === 'agy' || agentFlavor === 'dsh'
                         )}
                         onSubmitCommand={text => {
-                            const name = agentFlavor === 'agy' ? /^\s*\/(\w+)\s*$/.exec(text)?.[1].toLowerCase() : undefined
+                            const name = /^\s*\/(\w+)\s*$/.exec(text)?.[1].toLowerCase()
                             if (name && !props.availableSlashCommands?.some(command =>
                                 command.name.toLowerCase() === name && command.source !== 'builtin')) {
-                                if (isAgyReportCommand(name)) {
-                                    setAgyReport(name)
+                                const action = getSessionCommandAction(agentFlavor, name)
+                                if (action?.report) {
+                                    setCommandReport(action.report)
                                     return 'handled'
                                 }
-                                if (name === 'artifact' || name === 'diff') {
+                                if (action?.tab) {
                                     void navigate({ to: '/sessions/$sessionId/files', params: { sessionId: props.session.id },
-                                        search: { tab: name === 'artifact' ? 'artifacts' : 'changes' },
+                                        search: { tab: action.tab },
                                         ...PRESERVE_SESSION_SIDEBAR_SCROLL })
                                     return 'handled'
                                 }
@@ -3116,7 +3117,8 @@ function SessionChatInner(props: SessionChatProps) {
                 </ResponseAnnotationSessionProvider>
             </AssistantRuntimeProvider>
             </div>
-            {agyReport && <AgyCommandReportDialog api={props.api} sessionId={props.session.id} command={agyReport} onClose={() => setAgyReport(null)} />}
+            {commandReport && <SessionCommandReportDialog api={props.api} sessionId={props.session.id} report={commandReport}
+                agents={props.session.metadata?.claudeAgents} onClose={() => setCommandReport(null)} />}
             {!native ? <PendingApprovalDialog api={props.api} sessionId={props.session.id} metadata={props.session.metadata}
                 state={props.session.agentState} requestId={approvalRequestId} disabled={sessionInactive}
                 onClose={() => setApprovalRequestId(null)} onRefresh={props.onRefresh} /> : null}

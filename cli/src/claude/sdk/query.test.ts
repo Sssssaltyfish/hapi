@@ -50,6 +50,26 @@ afterEach(() => {
 })
 
 describe('Query', () => {
+    it('projects live reports without forwarding MCP credentials or hook commands', async () => {
+        const { Query } = await import('./query')
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        const query = new Query(stdin, stdout, Promise.resolve())
+        const check = async (command: 'hooks' | 'mcp', data: unknown) => {
+            const report = query.readCommandReport(command)
+            const request = JSON.parse(stdin.read().toString())
+            stdout.write(JSON.stringify({ type: 'control_response', response: {
+                request_id: request.request_id, subtype: 'success', response: data,
+            } }) + '\n')
+            return report
+        }
+        expect(await check('mcp', { mcpServers: [{ name: 'Files', status: 'connected', config: { headers: { Authorization: 'secret' } } }] }))
+            .toEqual([{ name: 'Files', description: 'connected' }])
+        expect(await check('hooks', { effective: { hooks: { PreToolUse: [{ matcher: 'Read', hooks: [{ type: 'command', command: 'private' }] }] } } }))
+            .toEqual([{ name: 'PreToolUse · Read', description: 'command' }])
+        stdout.end()
+    })
+
     it('routes context usage and permission mode responses independently', async () => {
         const { Query } = await import('./query')
         const stdin = new PassThrough()
@@ -61,7 +81,7 @@ describe('Query', () => {
         const permissionMode = query.setPermissionMode('auto')
         const permissionRequest = JSON.parse(stdin.read().toString())
 
-        expect(contextRequest.request).toEqual({ subtype: 'get_context_usage' })
+        expect(contextRequest.request).toEqual({ subtype: 'get_context_usage', detail: 'summary' })
         expect(permissionRequest.request).toEqual({ subtype: 'set_permission_mode', mode: 'auto' })
 
         const usage = { model: 'claude-fable-5-1', maxTokens: 200_000 }
@@ -134,7 +154,7 @@ describe('Query', () => {
         const { extractSDKMetadata } = await import('./metadataExtractor')
         await expect(extractSDKMetadata({
             cwd: '/workspace', claudeArgs: ['--plugin-dir', '/plugins/example', '--settings=preferences.json', '--resume', 'ignored']
-        })).resolves.toMatchObject({ slashCommands: ['hapi-visualize'] })
+        })).resolves.toMatchObject({ slashCommands: [{ name: 'hapi-visualize', description: 'Make a visualization' }] })
 
         const [command, args, options] = spawnMock.mock.calls[0]!
         expect(command).toBe('claude')

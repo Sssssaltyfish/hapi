@@ -8,10 +8,17 @@ import { z } from 'zod'
 import { logger } from '@/ui/logger'
 import type { SkillSummary } from '@/modules/common/skills'
 
+const CommandSummarySchema = z.object({
+    name: z.string().trim().min(1),
+    description: z.string().trim().optional().catch(undefined)
+})
+type CommandSummary = z.infer<typeof CommandSummarySchema>
+
 export interface SDKMetadata {
     tools?: string[]
     skills?: string[]
-    slashCommands?: string[]
+    slashCommands?: CommandSummary[]
+    agents?: { name: string; description?: string }[]
 }
 
 const CATALOG_FLAGS = new Set([
@@ -27,7 +34,8 @@ const CATALOG_VALUE_FLAGS = new Set([
     '--setting-sources'
 ])
 const InitializeCatalogSchema = z.object({
-    commands: z.array(z.object({ name: z.string().trim().min(1) })),
+    commands: z.array(CommandSummarySchema),
+    agents: z.array(z.object({ name: z.string(), description: z.string().optional() })).optional().catch(undefined),
     tools: z.array(z.string()).optional(),
     skills: z.array(z.string()).optional()
 })
@@ -53,24 +61,23 @@ export function filterCatalogAffectingClaudeArgs(args: readonly string[] | undef
 }
 
 export function classifyClaudeSlashCatalog(
-    names: readonly string[] | undefined,
+    entries: readonly CommandSummary[] | undefined,
     discoveredSkills: readonly SkillSummary[],
     loadedSkillNames?: readonly string[]
-): { commands: string[]; skills: SkillSummary[] } {
+): { commands: CommandSummary[]; skills: SkillSummary[] } {
     const skillsByName = new Map(discoveredSkills.map((skill) => [skill.name, skill]))
     const loadedSkills = loadedSkillNames ? new Set(loadedSkillNames) : null
-    const commands: string[] = []
+    const commands: CommandSummary[] = []
     const skills: SkillSummary[] = []
 
-    for (const rawName of names ?? []) {
-        const name = rawName.trim()
-        if (!name) continue
+    for (const entry of entries ?? []) {
+        const { name, description } = entry
         const localName = name.slice(name.lastIndexOf(':') + 1)
         const discoveredSkill = skillsByName.get(name) ?? skillsByName.get(localName)
         if (loadedSkills?.has(name) || (!loadedSkills && discoveredSkill)) {
-            skills.push({ name, description: discoveredSkill?.description })
+            skills.push({ name, description: description || discoveredSkill?.description })
         } else {
-            commands.push(name)
+            commands.push(entry)
         }
     }
 
@@ -95,7 +102,7 @@ export async function extractSDKMetadata(options: {
             }
         })
         const catalog = InitializeCatalogSchema.parse(await sdkQuery.initialize(abortController.signal))
-        return { tools: catalog.tools, skills: catalog.skills, slashCommands: catalog.commands.map(command => command.name) }
+        return { tools: catalog.tools, skills: catalog.skills, agents: catalog.agents, slashCommands: catalog.commands }
     } catch (error) {
         logger.debug('[metadataExtractor] Error extracting SDK metadata:', error)
         return {}

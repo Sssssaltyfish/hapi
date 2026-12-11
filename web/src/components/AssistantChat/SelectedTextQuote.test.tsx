@@ -77,8 +77,8 @@ it('keeps source navigation and side questions for a code block in an ordinary r
     })
 })
 
-it.each(['codex', 'agy'])('keeps source-free selection cards for runner %s without inventing item IDs', (flavor) => {
-    context.metadata = { flavor, capabilities: { responseAnnotations: flavor === 'agy' } }
+it.each(['codex', 'agy', 'claude'])('keeps source-free selection cards for runner %s without inventing item IDs', (flavor) => {
+    context.metadata = { flavor, capabilities: { responseAnnotations: true } }
     const scope = createRef<HTMLDivElement>()
     render(<><div ref={scope}><div data-hapi-message-role="assistant" data-hapi-quote-body>Runner response</div></div><SelectedTextQuote scope={scope} /></>)
     const range = document.createRange()

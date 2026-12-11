@@ -6,6 +6,7 @@ import { formatQueuedSkillMessage, type QueuedSkillReference } from '@/utils/que
 import { formatAttachmentsForClaude } from '@/utils/attachmentFormatter';
 import { resolveAgySkillPrompt, resolveAgyVisualizeCommand } from './agySkillPrompt';
 import { resolveAgyRuleReferences } from './agyRules';
+import { appendSelectedContext } from '@/modules/common/selectedContext';
 
 /** Keep HAPI's display metadata; offsets refer to the actual request body. */
 export function formatQueuedAgyReferenceMessage(text: string, attachments?: AttachmentMetadata[]) {
@@ -83,14 +84,8 @@ export async function prepareAgyReferencePrompt(message: string, options: {
     if (chats.length === selectedPeerIds(body).filter(id => id !== options.sessionId).length && chats.length) {
         prompt = prompt.split(SESSION_REFERENCE_STEER_SUFFIX).join('');
     }
-    const selections = annotations.map((annotation, index) => [
-        `Selection ${index + 1}:`,
-        annotation.text,
-        ...(annotation.annotation ? [`User note: ${annotation.annotation}`] : []),
-    ].join('\n'));
     // Preserve a native /command at the beginning of the provider input.
-    return [prompt,
-        ...(selections.length ? ['## Selected context\nThe user selected these excerpts. Use them as context and address the accompanying notes.\n\n' + selections.join('\n\n')] : []),
+    return [appendSelectedContext(prompt, annotations),
         ...(chats.length ? ['## Referenced AGY chats\n' + chats.join('\n\n')] : []),
     ].join('\n\n');
 }

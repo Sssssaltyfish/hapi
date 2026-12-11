@@ -2,10 +2,18 @@ import { describe, expect, it } from 'vitest'
 import { getPermissionModesForFlavor } from '@hapi/protocol/modes'
 import {
     getBuiltinSlashCommands,
+    getSessionCommandAction,
     mergeSlashCommands
 } from './codexSlashCommands'
 
 describe('getBuiltinSlashCommands', () => {
+    it('opens Claude inspection commands locally and leaves other providers’ commands to their own handlers', () => {
+        expect(getSessionCommandAction('claude', 'agents')).toEqual({ report: { provider: 'claude', command: 'agents' } })
+        expect(getSessionCommandAction('claude', 'skills')).toEqual({ report: { provider: 'claude', command: 'skills' } })
+        expect(getSessionCommandAction('claude', 'diff')).toEqual({ tab: 'changes' })
+        expect(getSessionCommandAction('codex', 'agents')).toBeUndefined()
+    })
+
     it('exposes HAPI-supported codex built-ins in remote web mode', () => {
         expect(getBuiltinSlashCommands('codex').map((command) => command.name)).toEqual(expect.arrayContaining([
             'clear',

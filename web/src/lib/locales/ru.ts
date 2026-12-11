@@ -157,6 +157,7 @@ export default {
   'suggestions.title': 'Упоминания и подсказки',
   'suggestions.group.files': 'Файлы',
   'suggestions.group.rules': 'Правила',
+  'suggestions.group.agents': 'Субагенты',
   'suggestions.group.folders': 'Папки',
   'suggestions.group.skills': 'Навыки',
   'suggestions.group.apps': 'Приложения',

@@ -10,7 +10,7 @@
 import { BLOCKED_NOTIFY_STALE_MS, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
 import { agyArtifacts } from './agyArtifacts'
 import { posix, win32 } from 'node:path'
-import type { AgyReportCommand } from '@hapi/protocol/slashCommands'
+import type { AgyReportCommand, ClaudeLiveReport } from '@hapi/protocol/slashCommands'
 import { isCodexDesktopOwned } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
@@ -8037,6 +8037,10 @@ export class SyncEngine {
 
     readAgyCommandReport(machineId: string, cwd: string, command: AgyReportCommand) {
         return this.rpcGateway.readAgyCommandReport(machineId, cwd, command)
+    }
+
+    readClaudeCommandReport(sessionId: string, command: ClaudeLiveReport) {
+        return this.rpcGateway.readClaudeCommandReport(sessionId, command)
     }
 
     getAgyArtifacts(machineId: string, home: string, conversationId: string) {

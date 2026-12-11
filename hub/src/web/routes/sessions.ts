@@ -1,4 +1,5 @@
 import { compareSessionSummaries } from '@hapi/protocol'
+import { ClaudeLiveReportSchema, getBuiltinSlashCommands } from '@hapi/protocol/slashCommands'
 import { CodexGoalControlRequestSchema } from '@hapi/protocol/codexGoalControl'
 import { SideQuestionClientIdSchema, SideQuestionConflict, SideQuestionRequestSchema } from '@hapi/protocol/sideQuestion'
 import {
@@ -193,15 +194,17 @@ async function readBoundedChunkBytes(
     return { ok: true, bytes: combined }
 }
 
-function commandsFromMetadataSlashCommands(names: readonly string[] | undefined): SlashCommand[] {
+function commandsFromMetadataSlashCommands(agent: string, names: readonly string[] | undefined, descriptions?: Record<string, string>): SlashCommand[] {
     if (!names?.length) {
         return []
     }
 
+    const builtins = new Map(getBuiltinSlashCommands(agent).map(command => [command.name, command.description]))
     return names
         .filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
         .map((name) => ({
             name,
+            description: builtins.get(name) ?? (descriptions && Object.hasOwn(descriptions, name) ? descriptions[name] : undefined),
             source: 'builtin'
         }))
 }
@@ -211,8 +214,12 @@ function mergeSlashCommands(
     fallback: readonly SlashCommand[]
 ): SlashCommand[] {
     const commandMap = new Map<string, SlashCommand>()
-    for (const command of [...fallback, ...primary]) {
-        commandMap.set(command.name, command)
+    for (const command of fallback) commandMap.set(command.name, command)
+    for (const command of primary) {
+        const inherited = commandMap.get(command.name)
+        commandMap.set(command.name, !command.description && inherited?.source === command.source && inherited.description
+            ? { ...command, description: inherited.description }
+            : command)
     }
     return Array.from(commandMap.values())
 }
@@ -2556,7 +2563,9 @@ export function createSessionsRoutes(
         const agent = sessionResult.session.metadata?.flavor ?? 'claude'
 
         const metadataCommands = commandsFromMetadataSlashCommands(
-            sessionResult.session.metadata?.slashCommands
+            agent,
+            sessionResult.session.metadata?.slashCommands,
+            sessionResult.session.metadata?.slashCommandDescriptions
         )
 
         try {
@@ -2582,6 +2591,20 @@ export function createSessionsRoutes(
                 success: false,
                 error: error instanceof Error ? error.message : 'Failed to list slash commands'
             })
+        }
+    })
+
+    app.get('/sessions/:id/claude-reports/:command', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const target = requireSessionFromParam(c, engine, { requireActive: true })
+        if (target instanceof Response) return target
+        const command = ClaudeLiveReportSchema.safeParse(c.req.param('command'))
+        if (target.session.metadata?.flavor !== 'claude' || !command.success) return c.json({ error: 'Unknown Claude report' }, 404)
+        try {
+            return c.json({ entries: await engine.readClaudeCommandReport(target.sessionId, command.data) })
+        } catch (error) {
+            return c.json({ error: error instanceof Error ? error.message : 'Claude report unavailable' }, 502)
         }
     })
 

@@ -1,4 +1,4 @@
-import type { AgyReportCommand } from '@hapi/protocol/slashCommands'
+import type { AgyReportCommand, ClaudeLiveReport, CommandReportEntry } from '@hapi/protocol/slashCommands'
 import { HubClock } from '@/lib/hubClock'
 import type { AttachedJob } from '@hapi/protocol'
 import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
@@ -1155,6 +1155,13 @@ export class ApiClient {
             '/api/sessions/' + encodeURIComponent(sessionId) + '/agy-reports/' + command, { signal },
         )
         return result.text
+    }
+
+    async readClaudeCommandReport(sessionId: string, command: ClaudeLiveReport, signal?: AbortSignal) {
+        const result = await this.request<{ entries: CommandReportEntry[] }>(
+            '/api/sessions/' + encodeURIComponent(sessionId) + '/claude-reports/' + command, { signal },
+        )
+        return result.entries
     }
 
     async listAgyArtifacts(sessionId: string) {

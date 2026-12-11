@@ -1969,7 +1969,8 @@ describe('sessions routes', () => {
                 path: '/tmp/project',
                 host: 'localhost',
                 flavor: 'claude',
-                slashCommands: ['help', 'memory', 'status']
+                slashCommands: ['help', 'memory', 'hooks'],
+                slashCommandDescriptions: { memory: 'Edit memory files', hooks: 'Open terminal hook settings' }
             }
         })
         const { app } = createApp(session, {
@@ -1985,8 +1986,8 @@ describe('sessions routes', () => {
             success: true,
             commands: [
                 { name: 'help', source: 'builtin' },
-                { name: 'memory', source: 'builtin' },
-                { name: 'status', source: 'builtin' }
+                { name: 'memory', source: 'builtin', description: 'Edit memory files' },
+                { name: 'hooks', source: 'builtin', description: 'Show hook matchers from the running session’s settings' }
             ]
         })
     })
@@ -2123,13 +2124,15 @@ describe('sessions routes', () => {
                 path: '/tmp/project',
                 host: 'localhost',
                 flavor: 'claude',
-                slashCommands: ['help', 'memory']
+                slashCommands: ['help', 'memory'],
+                slashCommandDescriptions: { memory: 'Edit memory files' }
             }
         })
         const { app } = createApp(session, {
             listSlashCommands: async () => ({
                 success: true,
                 commands: [
+                    { name: 'memory', source: 'builtin' },
                     { name: 'clear', source: 'builtin' },
                     { name: 'project-only', source: 'project', content: 'Project prompt' }
                 ]
@@ -2143,7 +2146,7 @@ describe('sessions routes', () => {
             success: true,
             commands: [
                 { name: 'help', source: 'builtin' },
-                { name: 'memory', source: 'builtin' },
+                { name: 'memory', source: 'builtin', description: 'Edit memory files' },
                 { name: 'clear', source: 'builtin' },
                 { name: 'project-only', source: 'project', content: 'Project prompt' }
             ]
