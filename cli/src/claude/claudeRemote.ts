@@ -112,6 +112,8 @@ export async function claudeRemote(opts: {
     /** Session modes used to spawn Claude before the first fork child prompt. */
     bootstrapMode?: EnhancedMode,
 
+    onSideQuestionHandler?: (handler: import('./session').ClaudeSideQuestionHandler | null) => void,
+
     // Dynamic parameters
     nextMessage: (correlatesResults?: boolean, signal?: AbortSignal) => Promise<{ message: string, mode: EnhancedMode } | null>,
     onReady: (completionEvent?: string, compactSummary?: CompactSummaryPayload, compactContextTokens?: number) => void | Promise<void>,
@@ -452,7 +454,7 @@ export async function claudeRemote(opts: {
     // first child prompt so the native fork materializes at the clicked source state.
     const hapiSystemPrompt = getSystemPrompt();
     const sdkOptions: Options = {
-        additionalArgs: filterCatalogAffectingClaudeArgs(opts.claudeArgs),
+        additionalArgs: [...filterCatalogAffectingClaudeArgs(opts.claudeArgs), '--include-partial-messages'],
         cwd: opts.path,
         resume: startFrom ?? undefined,
         forkSession,
@@ -520,6 +522,8 @@ export async function claudeRemote(opts: {
         closeSteering();
         throw e;
     }
+
+    opts.onSideQuestionHandler?.((question, signal) => response.askSideQuestion(question, signal));
 
     // plan/auto are enforced by Claude itself, so a mid-turn switch into or out
     // of them must reach the running process; otherwise it waits for a restart.
@@ -1205,6 +1209,7 @@ export async function claudeRemote(opts: {
         }
     } finally {
         closeSteering();
+        opts.onSideQuestionHandler?.(null);
         nextMessageAbort.abort();
         if (nextMessageFetch) await nextMessageFetch;
         messages.end();

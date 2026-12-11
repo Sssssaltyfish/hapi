@@ -5,6 +5,9 @@ import { claudeBatchModeHash, EnhancedMode, PermissionMode } from './loop';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { classifyClaudeSlashCatalog, extractSDKMetadata } from '@/claude/sdk/metadataExtractor';
 import { parseSpecialCommand } from '@/parsers/specialCommands';
+import { isCustomSlashMessage, parseRemoteBuiltinCommand } from '@/modules/common/remoteBuiltinCommands';
+import { createClaudeSideQuestion, createClaudeSideRecap } from './claudeSideRecap';
+import { ClaudeSideQuestionUnavailableError } from './sdk/types';
 import { getEnvironmentInfo } from '@/ui/doctor';
 import { startHappyServer, toClaudeAllowedHapiMcpTools } from '@/claude/utils/startHappyServer';
 import { startHookServer } from '@/claude/utils/startHookServer';
@@ -17,6 +20,7 @@ import { registerLocalHandoffHandler } from '@/agent/localHandoff';
 import { createModeChangeHandler, createRunnerLifecycle, setControlledByUser } from '@/agent/runnerLifecycle';
 import { isPermissionModeAllowedForFlavor } from '@hapi/protocol';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
+import { SideQuestionCancelRequestSchema, SideQuestionRequestSchema, SideQuestions } from '@hapi/protocol/sideQuestion';
 import { PermissionModeSchema } from '@hapi/protocol/schemas';
 import { formatAttachmentsForClaude, formatMessageWithAttachments } from '@/utils/attachmentFormatter';
 import { normalizeClaudeSessionModel } from './model';
@@ -84,6 +88,10 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
             reservedSessionId: options.reservedSessionId
         });
     const { api, session, sessionInfo } = bootstrap;
+    const sideQueryAbort = new AbortController();
+    const sideQuestions = new SideQuestions();
+    let recapInFlight = false;
+    session.setNativeSlashCommandChecker?.(name => name === 'recap');
     logger.debug(`Session created: ${sessionInfo.id}`);
 
     const currentSessionRef: { current: Session | null } = { current: null };
@@ -127,7 +135,7 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
                 currentSessionRef.current?.setNativeSkillNames(catalog.skills.map((skill) => skill.name));
                 session.updateMetadata((currentMetadata) => ({
                     ...currentMetadata,
-                    tools: sdkMetadata.tools,
+                    ...(sdkMetadata.tools !== undefined ? { tools: sdkMetadata.tools } : {}),
                     slashCommands: catalog.commands
                 }));
                 logger.debug('[start] Session metadata updated with SDK capabilities');
@@ -296,6 +304,8 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
             settleRetryAbort.abort();
             stopBackgroundSettleRetry();
             deferredMessages.length = 0;
+            sideQueryAbort.abort();
+            sideQuestions.dispose();
         },
         onAfterClose: () => {
             settleRetryAbort.abort();
@@ -336,6 +346,8 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
         capabilities: {
             ...metadata?.capabilities,
             automaticSteer: true,
+            steering: false,
+            sideQuestion: true,
             ...(conversationHistory ? { conversationHistory } : {})
         }
     }))
@@ -806,6 +818,29 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
     let currentAllowedTools: string[] | undefined = undefined; // Track current allowed tools
     let currentDisallowedTools: string[] | undefined = undefined; // Track current disallowed tools
 
+    session.rpcHandlerManager.registerHandler(RPC_METHODS.SideQuestion, async (raw: unknown) => {
+        const request = SideQuestionRequestSchema.parse(raw);
+        return sideQuestions.ask(sessionInfo.id, request, async signal => {
+            const current = currentSessionRef.current;
+            if (current?.sideQuestionHandler) {
+                try {
+                    return { text: await current.sideQuestionHandler(request.question, signal) };
+                } catch (error) {
+                    if (!(error instanceof ClaudeSideQuestionUnavailableError)) throw error;
+                }
+            }
+            const nativeSessionId = current ? current.sessionId : session.getMetadata()?.claudeSessionId;
+            if (!nativeSessionId) throw new Error('Start a conversation before asking a side question.');
+            return { text: await createClaudeSideQuestion({
+                sessionId: nativeSessionId, cwd: workingDirectory, model: current?.getModel() ?? currentModel ?? undefined, signal,
+            }, request.question) };
+        });
+    });
+    session.rpcHandlerManager.registerHandler(RPC_METHODS.CancelSideQuestion, async (raw: unknown) => {
+        const { clientId } = SideQuestionCancelRequestSchema.parse(raw);
+        return sideQuestions.cancel(sessionInfo.id, clientId);
+    });
+
     const syncSessionModes = () => {
         const sessionInstance = currentSessionRef.current;
         if (!sessionInstance) {
@@ -821,6 +856,23 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
     const deferredMessages: UserMessageArgs[] = [];
     let messagePipelineReady = false;
     const handleUserMessage: UserMessageHandler = (message, localId) => {
+        const sideCommand = parseRemoteBuiltinCommand(message.content.text);
+        if (sideCommand?.name === 'recap' && !isCustomSlashMessage(message)) {
+            const nativeSessionId = currentSessionRef.current?.sessionId ?? session.getMetadata()?.claudeSessionId;
+            const report = (text: string) => session.sendSessionEvent({ type: 'message', message: text });
+            if (localId) session.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true });
+            if (sideCommand.args || message.content.attachments?.length) { report('Usage: /recap (no arguments or attachments)'); return; }
+            if (!nativeSessionId) { report('Claude recap is unavailable until a native conversation exists.'); return; }
+            if (recapInFlight) { report('A Claude recap is already being generated.'); return; }
+            recapInFlight = true;
+            report('Generating a recap in an isolated, temporary Claude session…');
+            void createClaudeSideRecap({ sessionId: nativeSessionId, cwd: workingDirectory,
+                model: currentSessionRef.current?.getModel() ?? currentModel ?? undefined, signal: sideQueryAbort.signal })
+                .then(text => report(text))
+                .catch(error => report(`Claude recap failed: ${error instanceof Error ? error.message : String(error)}`))
+                .finally(() => { recapInFlight = false; });
+            return;
+        }
         const sessionPermissionMode = currentSessionRef.current?.getPermissionMode();
         if (sessionPermissionMode && isPermissionModeAllowedForFlavor(sessionPermissionMode, 'claude')) {
             currentPermissionMode = sessionPermissionMode as PermissionMode;
@@ -1146,12 +1198,13 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
             return true;
         }
         const removed = messageQueue.cancelByLocalId(localId);
-        if (removed) {
+        if (removed === true) {
             session.discardPendingHubPromptEcho(localId);
         }
-        logger.debug(`[claude] cancelByLocalId(${localId}): ${removed ? 'removed' : 'not found (best-effort)'}`);
+        logger.debug(`[claude] cancelByLocalId(${localId}): ${String(removed)}`);
         return removed;
     });
+    session.onRetryQueuedMessage(localId => messageQueue.releaseIndeterminateReservation(localId));
 
     const resolvePermissionMode = (value: unknown): PermissionMode => {
         const parsed = PermissionModeSchema.safeParse(value);

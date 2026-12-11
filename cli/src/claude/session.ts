@@ -13,6 +13,7 @@ type LocalLaunchFailure = {
     message: string;
     exitReason: LocalLaunchExitReason;
 };
+export type ClaudeSideQuestionHandler = (question: string, signal: AbortSignal) => Promise<string>;
 
 export class Session extends AgentSessionBase<EnhancedMode> {
     readonly claudeEnvVars?: Record<string, string>;
@@ -45,6 +46,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
     readonly beforeLocalLaunch?: () => Promise<boolean>;
     private nativeSkillNames = new Set<string>();
     private permissionModeListener: ((mode: PermissionMode) => void) | null = null;
+    sideQuestionHandler: ClaudeSideQuestionHandler | null = null;
 
     constructor(opts: {
         api: ApiClient;

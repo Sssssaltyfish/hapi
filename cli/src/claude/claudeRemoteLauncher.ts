@@ -17,6 +17,7 @@ import { getClaudeNativeSlashCommand, parseSpecialCommand } from "@/parsers/spec
 import { deriveSpawnArgs, isSessionMaterialized } from './conversationHistory';
 import { ClaudeToolResultImages } from './utils/toolResultImages';
 import { applySessionTitleFallback, readNativeSessionTitle, stripAttachmentReferences } from './utils/sessionTitleFallback';
+import { ClaudeContentStream } from "./utils/claudeContentStream";
 import {
     RemoteLauncherBase,
     type RemoteLauncherDisplayContext,
@@ -150,6 +151,9 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
 
         const session = this.session;
         const messageBuffer = this.messageBuffer;
+        session.client.updateMetadata(metadata => ({
+            ...metadata, capabilities: { ...metadata?.capabilities, steering: true }
+        }));
 
         session.requestRemoteRestart = () => this.requestRestart();
 
@@ -165,8 +169,16 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         // SDK-converted rows (sdkToLogConverter) — do NOT pass nativeChainIds;
         // those uuids are generated and must not look native for cold resume (#2853).
         const messageQueue = new OutgoingMessageQueue(
-            (logMessage) => toolResultImages.send(session.client, logMessage)
+            (message) => {
+                if (message.type === 'reasoning' || message.type === 'text') {
+                    const converted = convertAgentMessage(message);
+                    if (converted) session.client.sendAgentMessage(converted);
+                } else {
+                    toolResultImages.send(session.client, message);
+                }
+            }
         );
+        const contentStream = new ClaudeContentStream(message => messageQueue.enqueue(message));
 
         permissionHandler.setOnPermissionRequest((toolCallId: string) => {
             messageQueue.releaseToolCall(toolCallId);
@@ -317,6 +329,14 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         let ongoingToolCalls = new Map<string, { parentToolCallId: string | null }>();
 
         function onMessage(message: SDKMessage) {
+            const streamedBlocks = contentStream.observe(message);
+            if (message.type === 'stream_event') return;
+
+            if (message.type === 'rate_limit_event') session.client.noteProviderRateLimit?.(message.rate_limit_info);
+            if (message.type === 'system' && message.subtype === 'init' && Array.isArray(message.tools)) {
+                const tools = message.tools.filter((tool): tool is string => typeof tool === 'string');
+                session.client.updateMetadata(metadata => ({ ...metadata, tools }));
+            }
             formatClaudeMessageForInk(message, messageBuffer);
             permissionHandler.onMessage(message);
 
@@ -388,6 +408,16 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
 
             const logMessage = sdkToLogConverter.convert(msg);
             if (logMessage) {
+                const outgoingMessage = streamedBlocks && logMessage.type === 'assistant'
+                    && Array.isArray(logMessage.message?.content)
+                    ? {
+                        ...logMessage,
+                        message: {
+                            ...logMessage.message,
+                            content: logMessage.message.content.filter((_, index) => !streamedBlocks.has(index))
+                        }
+                    }
+                    : logMessage;
                 if (logMessage.type === 'user' && logMessage.message?.content) {
                     const content = Array.isArray(logMessage.message.content)
                         ? logMessage.message.content
@@ -438,7 +468,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         const isSidechain = assistantMsg.parent_tool_use_id !== undefined;
 
                         if (!isSidechain) {
-                            messageQueue.enqueue(logMessage, {
+                            messageQueue.enqueue(outgoingMessage, {
                                 delay: 250,
                                 toolCallIds
                             });
@@ -447,7 +477,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     }
                 }
 
-                messageQueue.enqueue(logMessage);
+                messageQueue.enqueue(outgoingMessage);
             }
 
             if (message.type === 'assistant') {
@@ -787,6 +817,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         onThinkingChange: session.onThinkingChange,
                         claudeEnvVars: session.claudeEnvVars,
                         onMessage,
+                        onSideQuestionHandler: handler => { session.sideQuestionHandler = handler; },
                         onDroppedResult: (message) => sdkToLogConverter.consumeResultForAccounting(message),
                         onSpawn: (fresh) => {
                             if (fresh) sdkToLogConverter.startFreshProcessBaseline();
@@ -1007,6 +1038,8 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 } finally {
                     session.handleRemoteClearHook = null;
                     logger.debug('[remote]: launch finally');
+                    session.sideQuestionHandler = null;
+                    contentStream.finish();
 
                     for (let [toolCallId, { parentToolCallId }] of ongoingToolCalls) {
                         const converted = sdkToLogConverter.generateInterruptedToolResult(toolCallId, parentToolCallId);
@@ -1043,6 +1076,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 pending = null;
             }
         } finally {
+            session.sideQuestionHandler = null;
             if (this.permissionHandler) {
                 this.permissionHandler.reset();
             }
@@ -1050,6 +1084,10 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
     }
 
     protected async cleanup(): Promise<void> {
+        this.session.sideQuestionHandler = null;
+        this.session.client.updateMetadata(metadata => ({
+            ...metadata, capabilities: { ...metadata?.capabilities, steering: false }
+        }));
         this.clearAbortHandlers(this.session.client.rpcHandlerManager);
         this.session.requestRemoteRestart = null;
         this.steerTarget = null;

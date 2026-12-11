@@ -171,6 +171,7 @@ function createClientStub() {
         updateMetadata: (mutator: (metadata: any) => any) => {
             harness.metadataWrites.push(mutator({}))
         },
+        updateAgentState: () => {},
         emitMessagesConsumed: () => {},
         sendClaudeSessionMessage: () => {},
         sendSessionEvent: (_event: unknown) => {},
