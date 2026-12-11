@@ -1,4 +1,5 @@
 import { normalizeNativeSessionTitle } from '@/agent/nativeSessionTitle'
+import { isAgyPlaceholderTitle } from '@hapi/protocol/sessionTitle'
 import type { ApiSessionClient } from '@/api/apiSession'
 import type { Metadata } from '@/api/types'
 
@@ -9,6 +10,10 @@ const CODE_BLOCK_REGEX = /```[\s\S]*?```/g
 const INLINE_CODE_REGEX = /`([^`]+)`/g
 
 type AgyTitleClient = Pick<ApiSessionClient, 'updateMetadata'>
+
+export function normalizeAgySessionTitle(title: unknown): string | null {
+    return isAgyPlaceholderTitle(title) ? null : normalizeNativeSessionTitle(title)
+}
 
 /**
  * Strips raw URLs, code blocks, and markdown noise from prompts or previews,
@@ -70,7 +75,7 @@ export function cleanPromptForTitle(raw: unknown): string | null {
         ? characters.slice(0, MAX_TITLE_LENGTH - 1).join('').trimEnd() + '…'
         : text
 
-    return normalizeNativeSessionTitle(normalized)
+    return normalizeAgySessionTitle(normalized)
 }
 
 /**
@@ -80,14 +85,11 @@ export function cleanPromptForTitle(raw: unknown): string | null {
 export function isBrokenOrMissingSummaryTitle(value: unknown): boolean {
     if (typeof value !== 'string') return true
     const trimmed = value.trim()
-    if (!trimmed) return true
+    if (!normalizeAgySessionTitle(trimmed)) return true
     return /^https?:\/\/\S+$/i.test(trimmed)
 }
 
-/**
- * Immediately sets an initial clean title fallback so new sessions display
- * a meaningful title during turn 1 with 0ms delay.
- */
+/** Store the accepted prompt separately so a generated title can replace it. */
 export function applyAgySessionTitleFallback(
     client: AgyTitleClient,
     prompt: string,
@@ -96,16 +98,12 @@ export function applyAgySessionTitleFallback(
     if (!title) return false
 
     client.updateMetadata((metadata: Metadata) => {
-        if (metadata.name?.trim() || metadata.acpManualTitle || !isBrokenOrMissingSummaryTitle(metadata.summary?.text)) {
+        if (metadata.name?.trim() || metadata.acpManualTitle || metadata.titleLocked
+            || metadata.promptTitle?.trim() || !isBrokenOrMissingSummaryTitle(metadata.summary?.text)) {
             return metadata
         }
-        return {
-            ...metadata,
-            summary: {
-                text: title,
-                updatedAt: Date.now(),
-            },
-        }
+        const { summary: _fallback, ...rest } = metadata
+        return { ...rest, promptTitle: title }
     })
     return true
 }

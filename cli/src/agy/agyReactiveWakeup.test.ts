@@ -107,6 +107,7 @@ class WakeupTestBackend {
         return this.agentVersion;
     }
     async flushPendingMessageBuffers(): Promise<void> {}
+    supportsSideQuestions(): boolean { return false; }
     supportsSessionResume(): boolean {
         return true;
     }
@@ -161,6 +162,7 @@ class WakeupTestBackend {
     abortSoftSteers(): void {}
     async refreshSessionInfo(): Promise<void> {}
     setSessionInfoUpdateListener(): void {}
+    setUsageUpdateListener(): void {}
     setUserMessageChunkListener(): void {}
     onStderrError(): void {}
     onFormElicitation(): void {}

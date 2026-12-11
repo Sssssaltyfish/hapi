@@ -10,11 +10,7 @@ type LocalLaunchFailure = {
     exitReason: LocalLaunchExitReason;
 };
 
-/**
- * The remote launchers acknowledge a queued message once delivery is confirmed
- * (or once `session/prompt` is dispatched over ACP), so the queue does not
- * acknowledge on dequeue.
- */
+/** A queued message is acknowledged when ACP dispatches session/prompt. */
 export class AgySession extends AgentSessionBase<AgyMode> {
     readonly startedBy: 'runner' | 'terminal';
     localLaunchFailure: LocalLaunchFailure | null = null;

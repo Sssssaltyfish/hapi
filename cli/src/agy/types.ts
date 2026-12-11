@@ -1,5 +1,6 @@
 import type { PermissionModeOf, Flavors } from '@hapi/protocol/types';
 import type { SessionEffort, SessionModel } from '@/api/types';
+import type { QueuedSkillReference } from '@/utils/queuedSkillReference';
 
 export type PermissionMode = PermissionModeOf<typeof Flavors.agy>;
 
@@ -22,4 +23,6 @@ export interface AgyMode {
     model?: SessionModel;
     effort?: SessionEffort;
     imageAttachments?: AgyImageAttachment[];
+    /** Explicit skill reference in one isolated, attachment-formatted prompt. */
+    skillReference?: QueuedSkillReference;
 }

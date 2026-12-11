@@ -8,7 +8,7 @@ import type {
     AgentQuotaBucket,
     AgentQuotasResponse
 } from '@hapi/protocol/apiTypes'
-import { buildAgyAcpEnv } from '@/agy/utils/agyAcpBackend'
+import { AGY_PROBE_TIMEOUT_MS, runAgyCommand, runAgyHeadlessCommand, type AgyCommandOutput } from '@/agy/headlessCommand'
 import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
 import { CodexAppServerClient } from '@/codex/codexAppServerClient'
 import type {
@@ -26,9 +26,6 @@ import { getAgentLaunchCommand } from './agentLaunchCommand'
 
 const CACHE_TTL_MS = 60_000
 const DEFAULT_PROVIDER_PROBE_TIMEOUT_MS = 5_000
-// agy 1.5.x needs about 4s for `models` and 6s for a headless `/usage`, so the
-// shared 5s provider timeout failed every Antigravity quota read.
-const AGY_PROBE_TIMEOUT_MS = 10_000
 // One deadline bounds the models check plus the parallel usage and credits
 // pair: each command gets only the time left in the hub's 20s quota window,
 // minus 3s to write the response. A slow agy then cannot time out the whole
@@ -724,78 +721,8 @@ export function parseAgyCreditsCommandJson(stdout: string): number | null {
     return null
 }
 
-type AgyCommandOutput = {
-    stdout: string
-    stderr: string
-    exitCode: number | null
-}
-
 function agyCommandTimeoutMs(deadlineAt: number): number {
     return Math.min(AGY_PROBE_TIMEOUT_MS, Math.max(0, deadlineAt - Date.now()))
-}
-
-async function runAgyCommand(
-    command: string,
-    args: string[],
-    label: string,
-    env: NodeJS.ProcessEnv,
-    timeoutMs: number = AGY_PROBE_TIMEOUT_MS
-): Promise<AgyCommandOutput> {
-    return new Promise((resolve, reject) => {
-        const useProcessGroup = process.platform !== 'win32'
-        const child = spawn(command, args, {
-            cwd: homedir(),
-            env: buildAgyAcpEnv(env),
-            stdio: ['ignore', 'pipe', 'pipe'],
-            shell: false,
-            windowsHide: process.platform === 'win32',
-            ...(useProcessGroup ? { detached: true } : {})
-        })
-
-        let stdout = ''
-        let stderr = ''
-        let settled = false
-
-        const finish = (cb: () => void) => {
-            if (settled) return
-            settled = true
-            clearTimeout(timer)
-            cb()
-        }
-
-        const timer = setTimeout(() => {
-            if (useProcessGroup && child.pid) {
-                try {
-                    process.kill(-child.pid, 'SIGKILL')
-                } catch {}
-            } else {
-                void killProcessByChildProcess(child, true).catch(() => undefined)
-            }
-            finish(() => reject(new Error(`Antigravity ${label} timed out`)))
-        }, timeoutMs)
-
-        child.stdout?.on('data', (chunk) => {
-            stdout += chunk.toString()
-        })
-        child.stderr?.on('data', (chunk) => {
-            stderr += chunk.toString()
-        })
-        child.on('error', (error) => {
-            finish(() => reject(error))
-        })
-        child.on('close', (exitCode) => {
-            finish(() => resolve({ stdout, stderr, exitCode }))
-        })
-    })
-}
-
-function runAgyHeadlessCommand(
-    command: string,
-    promptCommand: string,
-    env: NodeJS.ProcessEnv,
-    timeoutMs?: number
-): Promise<AgyCommandOutput> {
-    return runAgyCommand(command, ['-p', promptCommand, '--output-format', 'json'], promptCommand, env, timeoutMs)
 }
 
 function clearAgyErrorCache(): void {
