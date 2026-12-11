@@ -13,6 +13,8 @@ import { TodoWriteView } from '@/components/ToolCard/views/TodoWriteView'
 import { UpdatePlanView } from '@/components/ToolCard/views/UpdatePlanView'
 import { WriteView } from '@/components/ToolCard/views/WriteView'
 import { GoalView } from '@/components/ToolCard/views/GoalView'
+import { AgyPtcView } from '@/components/ToolCard/views/AgyPtcView'
+import { isAgyPtcToolName } from '@/chat/agyPtc'
 import { canShowGoalPreview, isGoalToolName } from '@/components/ToolCard/goalTools'
 import { getInputStringAny } from '@/lib/toolInputUtils'
 import {
@@ -64,7 +66,7 @@ const CodexAgentView: ToolViewComponent = ({ block, surface }: ToolViewProps) =>
                             className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-2 py-0.5 text-xs text-[var(--app-hint)]"
                         >
                             <span className="font-medium text-[var(--app-fg)]">{row.label}:</span>
-                            <span className="truncate font-mono">{row.value}</span>
+                            <span className="font-mono [overflow-wrap:anywhere]">{row.value}</span>
                         </span>
                     ))}
                 </div>
@@ -130,10 +132,12 @@ export const toolFullViewRegistry: Record<string, ToolViewComponent> = {
 }
 
 export function getToolViewComponent(toolName: string, tool?: Pick<ChatToolCall, 'input' | 'result' | 'state'>): ToolViewComponent | null {
+    if (isAgyPtcToolName(toolName)) return AgyPtcView
     if (isGoalToolName(toolName)) return tool && canShowGoalPreview(tool) ? GoalView : null
     return toolViewRegistry[toolName] ?? null
 }
 
 export function getToolFullViewComponent(toolName: string): ToolViewComponent | null {
+    if (isAgyPtcToolName(toolName)) return AgyPtcView
     return toolFullViewRegistry[toolName] ?? null
 }

@@ -3,9 +3,10 @@ import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/Spinner'
 import { useTranslation } from '@/lib/use-translation'
+import { cn } from '@/lib/utils'
 
 /** Codex's plan menu is a client action, independent of native tool approvals. */
-export function CodexPlanFooter(props: { planId: string }) {
+export function CodexPlanFooter(props: { planId: string; className?: string }) {
     const ctx = useOptionalHappyChatContext()
     const { t } = useTranslation()
     const inFlight = useRef(false)
@@ -32,7 +33,7 @@ export function CodexPlanFooter(props: { planId: string }) {
     }
 
     return (
-        <div className="mt-3 space-y-2">
+        <div className={cn('mt-3 space-y-2', props.className)}>
             {error ? <div role="alert" className="text-sm text-[var(--app-badge-error-text)]">{error}</div> : null}
             {available || pending ? (
                 <div className="flex flex-wrap gap-2">
