@@ -8,7 +8,7 @@ import { extractNotifySummary } from '@hapi/protocol/messages';
 import { canonicalizeDiffToolInput, deriveToolNameWithSource, isPlaceholderToolName } from '@/agent/utils';
 import { parseRateLimitText } from '@/agent/rateLimitParser';
 import { isInternalEventJson } from '@/agent/internalEventFilter';
-import { ACP_SESSION_UPDATE_TYPES } from './constants';
+import { ACP_SESSION_UPDATE_TYPES, DSH_REASONING_SNAPSHOT_META } from './constants';
 
 function normalizeStatus(status: unknown): 'pending' | 'in_progress' | 'completed' | 'failed' {
     if (status === 'in_progress' || status === 'completed' || status === 'failed') {
@@ -577,8 +577,8 @@ export class AcpMessageHandler {
     /**
      * Emits buffered assistant text. A true segment boundary clears the buffer
      * and is invoked internally before tool_call / plan events and externally
-     * at turn boundaries by AcpSdkBackend; `mode: 'idle'` is the idle timer's
-     * opportunistic flush (see refreshTextIdleFlushTimer).
+     * at turn boundaries by AcpSdkBackend; `mode: 'idle'` publishes a snapshot
+     * of the still-open segment (see scheduleTextSnapshot).
      *
      * The internal-event check in `handleUpdate` only sees one chunk at a
      * time, so it cannot recognise an envelope that arrived in pieces - in
@@ -720,16 +720,10 @@ export class AcpMessageHandler {
         }
     }
 
-    /**
-     * (Re)arms the idle text flush. Called on every incoming update and after
-     * each appended text chunk so the timer only fires once the stream has been
-     * silent for a full interval. A non-positive `textIdleFlushMs` disables the
-     * timer entirely.
-     */
-    private refreshTextIdleFlushTimer(): void {
-        this.clearTextIdleFlushTimer();
+    /** Bound the wait from the first unpublished chunk even during continuous output. */
+    private scheduleTextSnapshot(): void {
         const idleFlushMs = this.options.textIdleFlushMs ?? TEXT_IDLE_FLUSH_INTERVAL_MS;
-        if (idleFlushMs <= 0 || !this.bufferedText) {
+        if (this.textIdleTimer !== null || idleFlushMs <= 0 || !this.bufferedText) {
             return;
         }
         const timer = setTimeout(() => {
@@ -742,7 +736,7 @@ export class AcpMessageHandler {
 
     private appendTextChunk(text: string): void {
         this.appendTextChunkContent(text);
-        this.refreshTextIdleFlushTimer();
+        this.scheduleTextSnapshot();
     }
 
     private appendTextChunkContent(text: string): void {
@@ -842,10 +836,6 @@ export class AcpMessageHandler {
         const updateType = asString(update.sessionUpdate);
         if (!updateType) return;
 
-        // Any activity postpones the idle text flush so a segment is not split
-        // while the agent is still working.
-        this.refreshTextIdleFlushTimer();
-
         if (updateType === ACP_SESSION_UPDATE_TYPES.agentThoughtChunk) {
             // Thought chunks do not participate in intra-turn ordering and
             // must not flush the text buffer (that would split a live text
@@ -860,6 +850,14 @@ export class AcpMessageHandler {
             // should not cause the reasoning to be silently dropped.
             const content = update.content;
             if (isObject(content) && content.type === 'text' && typeof content.text === 'string' && content.text.length > 0) {
+                const snapshot = this.options.flavor === 'dsh' && isObject(update._meta)
+                    ? update._meta[DSH_REASONING_SNAPSHOT_META]
+                    : undefined;
+                if (isObject(snapshot) && typeof snapshot.id === 'string' && snapshot.id && typeof snapshot.live === 'boolean') {
+                    if (!snapshot.live) this.flushReasoning();
+                    this.onMessage({ type: 'reasoning', text: content.text, id: snapshot.id, ...(snapshot.live ? { live: true } : {}) });
+                    return;
+                }
                 this.appendReasoningChunk(content.text);
             }
             return;

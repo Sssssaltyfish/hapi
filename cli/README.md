@@ -29,16 +29,16 @@ Choose a supported coding agent from your terminal and control its sessions remo
 - `hapi claude` - Start a Claude Code session (passes through Claude CLI flags).
 - `hapi codex` - Start Codex mode. See `src/codex/runCodex.ts`.
 - `hapi codex resume <native-thread-id>` - Resume a Codex conversation by its native thread ID. For a HAPI session ID, use `hapi resume <id>`.
-- `hapi codex-desktop setup [--restart]` - Opt in once on macOS to sync loaded ChatGPT Codex conversations with HAPI automatically. `hapi codex-desktop remove [--restart]` stops that sync without stopping the daemon.
-- `hapi attach <native-thread-id> --socket /absolute/private/engine.sock` - Experimental macOS foreground bridge to an already-loaded external Codex thread. Independent of owned `hapi codex`; no server launch, native config injection or automatic Runner discovery. `--list` lists eligible loaded threads; `--new-view` explicitly replaces a history-rewrite-frozen projection.
-- `hapi detach <hapi-session-id>` - Disconnect an attached worker only; leave the external server, turn and native queue intact. See [external bridge limits and acceptance status](../docs/guide/codex-shared-sessions.md#experimental-external-desktop-bridge-macos).
+- `hapi codex-desktop setup [--restart]` - Opt in on macOS to prepare ChatGPT's local daemon and Desktop integration. `hapi codex-desktop remove [--restart]` removes that integration. Desktop sync uses the native endpoint registry and conversation identity.
+- `hapi attach <native-thread-id> --socket /absolute/local.sock` - Select a loaded persistent Desktop root through the native Hub API. `--list` lists eligible loaded roots without selecting one. If this command owns the connector, it stays in the foreground until Ctrl-C; an existing live connector can be reused.
+- `hapi detach <codex-native:endpointId:threadId>` - Hide the canonical native view. Automatic Desktop sync respects that choice. Desktop owns its daemon, turn and native queue. See [Desktop connections](../docs/guide/codex-shared-sessions.md#desktop-connections) for the ownership contract. The old `--new-view` projection option is unsupported.
 - `hapi cursor` - Start Cursor Agent mode. See `src/cursor/runCursor.ts`.
   Supports `hapi cursor resume <chatId>`, `hapi cursor --continue`, `--mode plan|ask`, `--yolo`, `--model`.
   Local and remote modes supported; new remote sessions use `agent acp`. Pre-ACP sessions retain the legacy `agent -p` stream-json resume path.
 - `hapi grok` - Start Grok Build mode. See `src/grok/runGrok.ts`.
 - `hapi copilot` - Start GitHub Copilot mode.
 - `hapi kimi` - Start Kimi mode.
-- `hapi agy` - Start Antigravity mode (remote-only).
+- `hapi agy` - Start Antigravity through `agy acp` (remote-only; agy 1.5.0+). An unavailable or incompatible ACP server produces an explicit error.
 - `hapi pi` - Start Pi mode (remote-only).
 - `hapi opencode` - Start OpenCode mode via ACP. See `src/opencode/runOpencode.ts`.
   Note: OpenCode supports local and remote modes; local mode streams via OpenCode plugins.
@@ -176,8 +176,8 @@ Both `start` and `start-sync` accept repeatable `--workspace-root <path>` (or `-
 
 Omitting the flag keeps manual session spawning unrestricted and leaves the
 web `/browse` feature disabled. Machine directory lookups used by session
-autocomplete and native pickers are still available, but are limited to the
-runner's home directory.
+autocomplete and native pickers are still available and can access any path
+available to the runner's OS account.
 
 See `src/runner/run.ts`.
 
@@ -272,7 +272,11 @@ The DSH ACP profile can restore native context through `session/resume` when
 advertised; Hub history remains the transcript source. A legacy server may
 fall back to a fresh session with a visible notice. Model catalogs are exposed
 through `ListDshModels` and selected per turn via `session/set_config_option`.
-DSH owns MCP injection, live tool/reasoning telemetry and permission policy.
+HAPI mounts its MCP bridge on servers that support client MCP mounts. The default
+official launcher receives a temporary plugin for live permission presets,
+native commands/steering and reasoning previews. Custom command/argument launchers
+keep their own advertised capabilities. DSH retains native permission decisions;
+selected model, effort and permission settings are captured for queued input.
 
 ### Required
 

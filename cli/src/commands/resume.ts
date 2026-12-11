@@ -160,9 +160,8 @@ const RESUME_FLAVORS = {
             await runDsh({
                 ...baseFields(target),
                 startingMode: 'remote',
-                // Spawn-time sandbox preset only (dsh has no runtime mode RPC):
-                // read-only/yolo pin DSH_PERMISSION_MODE on the respawned child.
-                permissionMode: storedMode(Flavors.dsh, mode)
+                permissionMode: storedMode(Flavors.dsh, mode),
+                model: target.model ?? undefined
             })
         }
     },
@@ -205,7 +204,7 @@ const RESUME_FLAVORS = {
         }
     },
     agy: {
-        // AGY is remote-only with per-turn spawns: an in-flight turn cannot be
+        // AGY runs through a remote ACP session. An in-flight turn cannot be
         // handed off (the whole-session abort would discard the prompt without
         // the interrupt handler's consume+restore recovery). Reject while ACTIVE,
         // not just thinking: keepalive-delivered thinking is a volatile

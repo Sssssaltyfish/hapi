@@ -15,6 +15,7 @@ import { getInvokedCwd } from '@/utils/invokedCwd'
 import { getProcessStartMarker } from '@/utils/process'
 import { readWorktreeEnv } from '@/utils/worktreeEnv'
 import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
+import { isCodexDesktopOwned } from '@hapi/protocol'
 import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv'
 import packageJson from '../../package.json'
 
@@ -177,6 +178,9 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
     if (metadata.opencodeSessionId !== undefined) preserved.opencodeSessionId = metadata.opencodeSessionId
     if (metadata.grokSessionId !== undefined) preserved.grokSessionId = metadata.grokSessionId
     if (metadata.agySessionId !== undefined) preserved.agySessionId = metadata.agySessionId
+    if (metadata.flavor === 'dsh' && metadata.sessionConfigOptions !== undefined) {
+        preserved.sessionConfigOptions = metadata.sessionConfigOptions
+    }
     if (metadata.cursorSessionId !== undefined) preserved.cursorSessionId = metadata.cursorSessionId
     if (metadata.cursorSessionProtocol !== undefined) preserved.cursorSessionProtocol = metadata.cursorSessionProtocol
     if (metadata.kimiSessionId !== undefined) preserved.kimiSessionId = metadata.kimiSessionId
@@ -431,6 +435,7 @@ export async function bootstrapExistingSession(options: {
     workingDirectory: string
     metadataOverrides?: Partial<Metadata>
     requireMetadataFlush?: (metadata: Metadata | null | undefined) => boolean
+    validateSessionInfo?: (session: Session) => void
 }): Promise<SessionBootstrapResult> {
     const startedBy = options.startedBy ?? 'terminal'
     const api = await ApiClient.create()
@@ -442,19 +447,15 @@ export async function bootstrapExistingSession(options: {
     })
 
     const sessionInfo = await api.getSession(options.sessionId)
-    if (sessionInfo.metadata?.codexRuntime?.kind === 'attached') {
-        if (options.metadataOverrides?.codexRuntime?.kind !== 'attached') {
-            throw new Error('Externally attached Codex sessions require hapi attach, not an owned cold resume')
-        }
-        if (sessionInfo.metadata.conversationHistoryDiverged) {
-            throw new Error('Native history changed; use hapi attach --new-view to create a fresh projection')
-        }
+    if (isCodexDesktopOwned(sessionInfo.metadata)) {
+        throw new Error('Desktop Codex sessions are managed by the native Hub connection. Use hapi attach to select the thread.')
     }
     // Shared Codex cold-resume calls bootstrap while holding native ownership.
     // The source reservation outlives the native fork through child startup.
     if (options.flavor === 'codex' && sessionInfo.metadata?.codexArchivedFork) {
         throw new Error(`HAPI session ${options.sessionId} has a pending archived fork; retry that fork before resuming the source`)
     }
+    options.validateSessionInfo?.(sessionInfo)
     // #1911 M1 belt: match hub merge-preserve scope — only hub-authored archive.
     // CLI self-archive (archivedBy=cli) must still reopen; hub clears before spawn
     // for intentional revive. CAS closed hub-side (success+preserve + ack EXIT).

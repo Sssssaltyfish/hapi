@@ -130,6 +130,9 @@ vi.mock('axios', () => ({
 }))
 
 import { ApiSessionClient, isExternalUserMessage, IncomingMessageFilter } from './apiSession'
+import * as commandCatalog from '@/modules/common/slashCommands'
+import * as skillCatalog from '@/modules/common/skills'
+import { isCustomSlashMessage } from '@/modules/common/remoteBuiltinCommands'
 
 function createSession(overrides: Partial<Session> = {}): Session {
     return {
@@ -260,9 +263,81 @@ describe('ApiSessionClient input buffered during initialization', () => {
         })
         client.close()
     })
+    it('cancels commands and ordinary input blocked on reading the command catalog', async () => {
+        socketHarness.sockets.length = 0
+        const catalog = deferred<Awaited<ReturnType<typeof commandCatalog.listSlashCommands>>>()
+        const commands = vi.spyOn(commandCatalog, 'listSlashCommands').mockReturnValue(catalog.promise)
+        const skills = vi.spyOn(skillCatalog, 'listSkills').mockResolvedValue([])
+        const client = new ApiSessionClient('token', createSession({ namespace: 'default',
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy' } }))
+        const delivered = vi.fn()
+        client.onUserMessage(delivered)
+        const update = socketHarness.sockets[0]!.listeners.get('update')![0]!
+        try {
+            await update({ body: { t: 'new-message', message: message('/recap', 'command', 1) } })
+            await update({ body: { t: 'new-message', message: message('remove me', 'ordinary', 2) } })
+            await update({ body: { t: 'new-message', message: message('keep me', 'keep', 3) } })
+            for (const id of ['command', 'ordinary']) {
+                const ack = vi.fn()
+                await update({ body: { t: 'cancel-queued-message', localId: id } }, ack)
+                expect(ack).toHaveBeenCalledWith({ removed: true, inFlight: false, indeterminate: false, consumed: false })
+            }
+            catalog.resolve([])
+            await vi.waitFor(() => expect(delivered).toHaveBeenCalledTimes(1))
+            expect(delivered).toHaveBeenCalledWith(expect.objectContaining({ content: { type: 'text', text: 'keep me' } }), 'keep')
+        } finally {
+            commands.mockRestore()
+            skills.mockRestore()
+            client.close()
+        }
+    })
 })
 
 describe('ApiSessionClient lazy materialization', () => {
+    it('handles remote builtins locally while preserving same-name custom commands and input order', async () => {
+        socketHarness.sockets.length = 0
+        const catalog = deferred<Awaited<ReturnType<typeof commandCatalog.listSlashCommands>>>()
+        const commands = vi.spyOn(commandCatalog, 'listSlashCommands').mockReturnValue(catalog.promise)
+        const skills = vi.spyOn(skillCatalog, 'listSkills').mockResolvedValue([])
+        const client = new ApiSessionClient('token', createSession({ namespace: 'default',
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy' } }))
+        const received: string[] = []
+        const customOwnership: boolean[] = []
+        client.onUserMessage(message => { received.push(message.content.text); customOwnership.push(isCustomSlashMessage(message)) })
+        const socket = socketHarness.sockets[0]!
+        try {
+            triggerIncomingUserMessage(socket, { seq: 1, text: '/recap', sentFrom: 'webapp' })
+            triggerIncomingUserMessage(socket, { seq: 2, text: 'next message', sentFrom: 'webapp' })
+            expect(received).toEqual([])
+            catalog.resolve([{ name: 'recap', description: 'Project recap skill', source: 'project' }])
+            await vi.waitFor(() => expect(received).toEqual(['/recap', 'next message']))
+            expect(customOwnership).toEqual([true, false])
+            client.noteProviderUsage({ input_tokens: 12, output_tokens: 3 })
+            triggerIncomingUserMessage(socket, { seq: 3, text: '/usage', sentFrom: 'webapp' })
+            triggerIncomingUserMessage(socket, { seq: 4, text: '/approve', sentFrom: 'webapp' })
+            await vi.waitFor(() => expect(JSON.stringify(socket.emitted)).toContain('Review pending requests in chat.'))
+            expect(JSON.stringify(socket.emitted)).toContain('Input tokens: 12')
+            expect(received).toEqual(['/recap', 'next message'])
+            client.setNativeSlashCommandChecker(async name => name === 'usage')
+            triggerIncomingUserMessage(socket, { seq: 5, text: '/usage', sentFrom: 'webapp' })
+            await vi.waitFor(() => expect(received).toEqual(['/recap', 'next message', '/usage']))
+            client.setNativeSlashCommandChecker(() => false)
+            let finishUsage!: (text: string) => void
+            const nativeUsage = vi.fn(() => new Promise<string>(resolve => { finishUsage = resolve }))
+            client.setUsageProvider(nativeUsage)
+            triggerIncomingUserMessage(socket, { seq: 6, text: '/usage', sentFrom: 'webapp' })
+            triggerIncomingUserMessage(socket, { seq: 7, text: 'while reading usage', sentFrom: 'webapp' })
+            await vi.waitFor(() => expect(received.at(-1)).toBe('while reading usage'))
+            finishUsage('Session usage · Native session totals\nInput tokens: 99')
+            await vi.waitFor(() => expect(JSON.stringify(socket.emitted)).toContain('Native session totals'))
+            expect(nativeUsage).toHaveBeenCalledOnce()
+            expect(received).toEqual(['/recap', 'next message', '/usage', 'while reading usage'])
+        } finally {
+            commands.mockRestore()
+            skills.mockRestore()
+            client.close()
+        }
+    })
     it('does not connect or materialize without a real user message', async () => {
         socketHarness.sockets.length = 0
         const materialize = vi.fn(async () => createSession())

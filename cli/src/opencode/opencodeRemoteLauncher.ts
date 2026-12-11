@@ -1,3 +1,4 @@
+import { registerAcpSlashCommandCatalog } from '@/modules/common/slashCommands';
 import { randomUUID } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { once } from 'node:events';
@@ -575,6 +576,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         } else {
             session.sessionId = acpSessionId;
         }
+        registerAcpSlashCommandCatalog(session.client, backend, 'opencode', session.path, acpSessionId);
         this.activeAcpSessionId = acpSessionId;
 
         // Keep the existing REST bridge on platforms with discovery support.

@@ -41,6 +41,9 @@ import { TerminalManager } from '@/terminal/TerminalManager'
 import { applyVersionedAck } from './versionedUpdate'
 import { buildHubRequestHeaders, buildSocketIoExtraHeaderOptions } from './hubExtraHeaders'
 import { extractRawUserTextContent, isExternalUserMessage } from '@/claude/utils/transcriptEntry'
+import { markCustomSlashMessage, parseRemoteBuiltinCommand, RemoteUsageSnapshot, resolveRemoteBuiltinCommand } from '@/modules/common/remoteBuiltinCommands'
+import { listSlashCommands } from '@/modules/common/slashCommands'
+import { listSkills } from '@/modules/common/skills'
 
 // Transcript entry classification moved to @/claude/utils/transcriptEntry;
 // re-exported here so existing importers of the old name keep working.
@@ -709,7 +712,7 @@ if (isReconnect) {
         this.pendingMessageCallback = callback
         while (this.pendingMessages.length > 0) {
             const pending = this.pendingMessages.shift()!
-            callback(pending.message, pending.localId)
+            this.enqueueUserMessage(pending.message, pending.localId)
         }
     }
 
@@ -727,15 +730,105 @@ if (isReconnect) {
             this.pendingMessages = remaining
             return true
         }
+        const dispatch = this.pendingCommandDispatch.get(localId)
+        if (dispatch) {
+            dispatch.canceled = true
+            this.pendingCommandDispatch.delete(localId)
+            return true
+        }
         return this.cancelQueuedMessageCallback?.(localId) ?? false
+    }
+
+    private readonly remoteUsage = new RemoteUsageSnapshot()
+    private commandDispatch: Promise<void> | null = null
+    private readonly pendingCommandDispatch = new Map<string, { canceled: boolean }>()
+    private nativeSlashCommandChecker: ((name: string) => boolean | Promise<boolean>) | null = null
+    private usageProvider: (() => Promise<string>) | null = null
+
+    setNativeSlashCommandChecker(checker: (name: string) => boolean | Promise<boolean>): void {
+        this.nativeSlashCommandChecker = checker
+    }
+
+    setUsageProvider(reader: () => Promise<string>): void {
+        this.usageProvider = reader
+    }
+
+    noteProviderUsage(usage: unknown): void {
+        this.remoteUsage.observe(usage, this.metadata?.flavor ?? undefined)
+    }
+
+    noteProviderRateLimit(info: unknown): void {
+        this.remoteUsage.observeRateLimit(info)
     }
 
     private enqueueUserMessage(message: UserMessage, localId?: string): void {
         if (this.pendingMessageCallback) {
-            this.pendingMessageCallback(message, localId)
+            const command = parseRemoteBuiltinCommand(message.content.text)
+            const flavor = this.metadata?.flavor ?? 'claude'
+            if (flavor === 'codex' || (!command && !this.commandDispatch)) {
+                this.pendingMessageCallback(message, localId)
+                return
+            }
+            // Preserve input order while resolving a command's custom/native
+            // ownership. Ordinary messages keep the existing synchronous path.
+            const reservation = { canceled: false }
+            if (localId) this.pendingCommandDispatch.set(localId, reservation)
+            const release = () => {
+                if (localId && this.pendingCommandDispatch.get(localId) === reservation) this.pendingCommandDispatch.delete(localId)
+            }
+            const dispatch = (this.commandDispatch ?? Promise.resolve()).then(async () => {
+                if (reservation.canceled) return
+                if (command) {
+                    const path = this.metadata?.path
+                    const [catalog, skills] = await Promise.all([
+                        listSlashCommands(flavor, path ?? undefined),
+                        path ? listSkills(path, { flavor }) : Promise.resolve([])
+                    ])
+                    const custom = new Set([...catalog.filter(entry => entry.source !== 'builtin').map(entry => entry.name),
+                        ...skills.map(entry => entry.name)])
+                    const result = resolveRemoteBuiltinCommand({ text: message.content.text, flavor,
+                        customCommands: custom, nativeCommands: this.metadata?.slashCommands,
+                        nativeCommandSupported: await this.nativeSlashCommandChecker?.(command.name), usage: this.remoteUsage })
+                    if (reservation.canceled) return
+                    if (result !== null) {
+                        release()
+                        if (localId) this.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true })
+                        if (command.name === 'usage' && !command.args && this.usageProvider) {
+                            // Ownership is resolved. A read-only usage query can complete
+                            // independently while the next message reaches the agent.
+                            void this.publishLiveUsage(this.usageProvider)
+                            return
+                        }
+                        this.sendSessionEvent({ type: 'message', message: result })
+                        return
+                    }
+                    if (custom.has(command.name)) markCustomSlashMessage(message)
+                }
+                release()
+                this.pendingMessageCallback?.(message, localId)
+            }).catch(error => {
+                if (reservation.canceled) return
+                release()
+                logger.debug('[API] Remote slash command failed', error)
+                if (localId) this.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true })
+                this.sendSessionEvent({ type: 'message', message: 'The command could not be resolved and was not sent to the model.' })
+            })
+            this.commandDispatch = dispatch
+            void dispatch.finally(() => { if (this.commandDispatch === dispatch) this.commandDispatch = null })
         } else {
             this.pendingMessages.push({ message, localId })
         }
+    }
+
+    private async publishLiveUsage(read: () => Promise<string>): Promise<void> {
+        let message: string
+        try {
+            message = await read()
+        } catch (error) {
+            logger.debug('[API] Native usage query unavailable', error)
+            message = this.remoteUsage.describe()
+        }
+        this.sendSessionEvent({ type: 'message', message })
     }
 
     /**
@@ -1127,6 +1220,8 @@ if (isReconnect) {
      *   stored as native chain identity.
      */
     sendClaudeSessionMessage(body: RawJSONLines, opts?: { nativeChainIds?: boolean }): void {
+        if (body.type === 'assistant' && !body.isSidechain && !body.isApiErrorMessage) this.noteProviderUsage(body.message?.usage)
+        if (body.type === 'system' && !body.isSidechain && 'resultSummary' in body) this.remoteUsage.observe(body.resultSummary, 'claude-result')
         let content: MessageContent
         // Preserve transcript time for agent output and genuine local input.
         // Replaying a historical user row must not promote the session as if
@@ -1200,7 +1295,7 @@ if (isReconnect) {
         }
     }
 
-    sendUserMessage(text: string, meta?: MessageMeta, localId?: string): void {
+    sendUserMessage(text: string, meta?: MessageMeta, localId?: string, createdAt?: number): void {
         if (!text) {
             return
         }
@@ -1221,9 +1316,10 @@ if (isReconnect) {
             this.socket.emit('message', {
                 sid: this.sessionId,
                 message: content,
-                localId
+                localId,
+                ...(createdAt !== undefined ? { createdAt } : {})
             })
-            if (localId) this.socket.emit('messages-consumed', { sid: this.sessionId, localIds: [localId] })
+            if (localId) this.socket.emit('messages-consumed', { sid: this.sessionId, localIds: [localId], ...(createdAt !== undefined ? { invokedAt: createdAt } : {}) })
         })
         this.notifyUserActivity()
     }
@@ -1236,7 +1332,17 @@ if (isReconnect) {
         void this.materialize()
     }
 
-    sendAgentMessage(body: unknown, localId?: string): void {
+    sendAgentMessage(body: unknown, localId?: string, createdAt?: number): void {
+        if (body && typeof body === 'object' && (body as { type?: unknown }).type === 'token_count') {
+            const info = (body as { info?: { total?: unknown; contextTokens?: unknown; modelContextWindow?: unknown } }).info
+            const total = info?.total && typeof info.total === 'object' ? info.total : {}
+            // ACP context-only updates carry zero placeholders for unavailable
+            // token totals. Keep their context facts without inventing a zero bill.
+            const hasTokenTotals = Object.values(total).some(value => typeof value === 'number' && value > 0)
+            this.noteProviderUsage({ ...(hasTokenTotals ? total : {}),
+                inputTokenSemantics: (body as { inputTokenSemantics?: unknown }).inputTokenSemantics,
+                contextTokens: info?.contextTokens, modelContextWindow: info?.modelContextWindow })
+        }
         const content = {
             role: 'agent',
             content: {
@@ -1251,9 +1357,10 @@ if (isReconnect) {
             this.socket.emit('message', {
                 sid: this.sessionId,
                 message: content,
-                localId
+                localId,
+                ...(createdAt !== undefined ? { createdAt } : {})
             })
-            if (localId) this.socket.emit('messages-consumed', { sid: this.sessionId, localIds: [localId] })
+            if (localId) this.socket.emit('messages-consumed', { sid: this.sessionId, localIds: [localId], ...(createdAt !== undefined ? { invokedAt: createdAt } : {}) })
         })
     }
 
@@ -1263,6 +1370,7 @@ if (isReconnect) {
     } | {
         type: 'message'
         message: string
+        codexUsage?: import('@hapi/protocol/codexUsage').CodexUsageSnapshot
     } | {
         type: 'error'
         message: string
@@ -1422,7 +1530,7 @@ if (isReconnect) {
 
     emitMessagesConsumed(
         localIds: string[],
-        options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean; maintenance?: boolean }
+        options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean; maintenance?: boolean; invokedAt?: number }
     ): void {
         if (localIds.length === 0) return
         // `clearQueuedThinkingGrace` is an opt-in signal for the hub to drop
@@ -1440,6 +1548,7 @@ if (isReconnect) {
             clearQueuedThinkingGrace?: boolean
             steered?: boolean
             maintenance?: boolean
+            invokedAt?: number
         } = {
             sid: this.sessionId,
             localIds
@@ -1453,6 +1562,7 @@ if (isReconnect) {
         if (options?.maintenance) {
             payload.maintenance = true
         }
+        if (options?.invokedAt !== undefined) payload.invokedAt = options.invokedAt
         this.emitOrQueue(() => this.socket.emit('messages-consumed', payload))
     }
 
@@ -1812,6 +1922,8 @@ if (isReconnect) {
         this.awaitingMaterializedConnection = false
         this.pendingOutboundEvents.length = 0
         this.pendingMessages.length = 0
+        for (const reservation of this.pendingCommandDispatch.values()) reservation.canceled = true
+        this.pendingCommandDispatch.clear()
         this.pendingHubPromptEchoes.length = 0
         this.agentTerminalLocalBuffer = ''
         this.agentTerminalActive = false
