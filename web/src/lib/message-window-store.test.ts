@@ -13,9 +13,13 @@ import {
     VISIBLE_WINDOW_SIZE,
     activateMessageWindow,
     appendOptimisticMessage,
+    cancelOlderMessageLoad,
     clearMessageWindow,
     fetchOlderMessages,
     OLDER_LOAD_WINDOW_SIZE,
+    fetchNewerHistoryPage,
+    prefetchMessageHistory,
+    hasNewerMessagesOutsideWindow,
     getMessageWindowState,
     getQueuedReconcileCandidateLocalIds,
     ingestIncomingMessages,
@@ -23,16 +27,22 @@ import {
     fetchNewerMessages,
     loadMessageContext,
     markMessagesConsumed,
+    markMessagesDispatching,
+    markMessagesIndeterminate,
+    markMessagesRequeued,
     reconcileQueuedLocalIds,
     removeOptimisticMessage,
     rewindMessageWindow,
     setMessageWindowTargetLock,
+    seekMessageWindow,
+    hydrateMessageWindow,
     setMessageViewMode,
     subscribeMessageWindow,
     syncTailMessages,
     recoverWindowAfterGapResume,
     updateMessageStatus,
 } from '@/lib/message-window-store'
+import { saveConversationReadingPosition } from '@/lib/conversation-reading-position'
 
 const touchedSessions = new Set<string>()
 
@@ -513,7 +523,7 @@ it('fetches one older context page before first paint when the cold page is tool
             beforeAt: 1_000,
             beforeSeq: 1,
             limit: 200
-        })
+        }, expect.any(AbortSignal))
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual([
             'older',
             ...latestMessages.map((message) => message.id)
@@ -1478,6 +1488,223 @@ it('fetches one older context page before first paint when the cold page is tool
 })
 
 describe('history view and older pagination', () => {
+    it('keeps live context independent of old pages, session switches and resets', async () => {
+        const id = sessionId('reported-context')
+        const usage = (seq: number, used: number, max: number): DecryptedMessage => ({
+            ...makeAgentMessage({ id: `usage-${seq}`, seq, at: seq * 1000 }),
+            content: { role: 'agent', content: { type: 'codex', data: { type: 'token_count', info: { last: { inputTokens: used, outputTokens: 0, totalTokens: used }, modelContextWindow: max } } } },
+        })
+        ingestIncomingMessages(id, [usage(20, 500, 1000)])
+        const older = makeUserMessage({ id: 'older', seq: 10, createdAt: 10000, invokedAt: 10000 })
+        const api = createApi(vi.fn()
+            .mockResolvedValueOnce(beforeResponse([usage(9, 90, 2000), older], { epoch: 1, hasMore: true, nextBeforeAt: 9000, nextBeforeSeq: 9 }))
+            .mockResolvedValueOnce(beforeResponse([usage(8, 80, 2000)], { epoch: 1, nextBeforeAt: null, nextBeforeSeq: null })))
+        expect(await seekMessageWindow(api, id, { kind: 'runner', beforeAt: 11000, beforeSeq: 11, epoch: 1 }, 'user-text:older')).toBe(true)
+        expect(getMessageWindowState(id).contextUsage).toMatchObject({ used: 500, max: 1000 })
+        ingestIncomingMessages(id, [usage(30, 600, 1000)])
+        expect(getMessageWindowState(id).messages.some(message => message.id === 'usage-30')).toBe(false)
+        expect(getMessageWindowState(id).contextUsage).toMatchObject({ used: 600, max: 1000 })
+        await fetchOlderMessages(api, id)
+        expect(getMessageWindowState(id).contextUsage).toMatchObject({ used: 600, max: 1000 })
+        expect(getMessageWindowState(sessionId('different-context-session')).contextUsage).toBeNull()
+        invalidateMessageWindow(id)
+        expect(getMessageWindowState(id).contextUsage).toBeNull()
+    })
+    it('rehydrates a known row with context on both sides and rejects stale epochs', async () => {
+        const id = sessionId('virtual-row-hydration')
+        const current = makeUserMessage({ id: 'current', seq: 20, createdAt: 20000, invokedAt: 20000 })
+        const target = makeUserMessage({ id: 'target', seq: 10, createdAt: 10000, invokedAt: 10000 })
+        const later = makeAgentMessage({ id: 'response', seq: 11, at: 11000 })
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(beforeResponse([current], { epoch: 1, hasMore: true, nextBeforeAt: 20000, nextBeforeSeq: 20 }))
+            .mockResolvedValueOnce(beforeResponse([target], { epoch: 1, hasMore: true, nextBeforeAt: 10000, nextBeforeSeq: 10 }))
+            .mockResolvedValueOnce(afterResponse([later], { epoch: 1, nextAfterAt: 11000, nextAfterSeq: 11, snapshotHeadAt: 20000, snapshotHeadSeq: 20 }))
+        const api = createApi(getMessages)
+        await seekMessageWindow(api, id, { kind: 'runner', beforeAt: 21000, beforeSeq: 21, epoch: 1 }, 'user-text:current')
+        const locator = { kind: 'runner' as const, beforeAt: 10000, beforeSeq: 11, epoch: 1, targetMessageId: 'target' }
+        expect(await hydrateMessageWindow(api, id, locator)).toBe(true)
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual(['target', 'response'])
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+        expect(await hydrateMessageWindow(api, id, { ...locator, epoch: 2 })).toBe(false)
+        expect(getMessages).toHaveBeenCalledTimes(3)
+    })
+
+    it('rejects repeated cursors in both directions without changing the reader window', async () => {
+        const id = sessionId('history-cursor-stalled')
+        const current = makeUserMessage({ id: 'current', seq: 10, createdAt: 10000, invokedAt: 10000 })
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(beforeResponse([current], { epoch: 1, hasMore: true, nextBeforeAt: 10000, nextBeforeSeq: 10 }))
+            .mockResolvedValueOnce(beforeResponse([], { epoch: 1, hasMore: true, nextBeforeAt: 10000, nextBeforeSeq: 10 }))
+            .mockResolvedValueOnce(afterResponse([], { epoch: 1, hasMore: true, nextAfterAt: 10000, nextAfterSeq: 10, snapshotHeadAt: 10000, snapshotHeadSeq: 10 }))
+        const api = createApi(getMessages)
+        await seekMessageWindow(api, id, { kind: 'runner', beforeAt: 11000, beforeSeq: 11, epoch: 1 }, 'user-text:current')
+        expect(await fetchOlderMessages(api, id)).toMatchObject({ kind: 'failed' })
+        expect(await fetchNewerHistoryPage(api, id)).toMatchObject({ kind: 'failed' })
+        expect(getMessageWindowState(id).messages).toEqual([current])
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+        expect(getMessages).toHaveBeenCalledTimes(3)
+    })
+
+    it('does not exhaust a newer observed tail when joining an older speculative end response', async () => {
+        const id = sessionId('prefetch-moving-end')
+        const current = makeUserMessage({ id: 'current', seq: 10, createdAt: 10000, invokedAt: 10000 })
+        const arrived = makeUserMessage({ id: 'arrived', seq: 11, createdAt: 11000, invokedAt: 11000 })
+        const response = deferred<MessagesResponse>()
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(beforeResponse([current], { epoch: 1, hasMore: true, nextBeforeAt: 10000, nextBeforeSeq: 10 }))
+            .mockReturnValueOnce(response.promise)
+            .mockResolvedValue(afterResponse([arrived], { epoch: 1, nextAfterAt: 11000, nextAfterSeq: 11, snapshotHeadAt: 11000, snapshotHeadSeq: 11 }))
+        const api = createApi(getMessages)
+        await seekMessageWindow(api, id, { kind: 'runner', beforeAt: 12000, beforeSeq: 12, epoch: 1 }, 'user-text:current')
+        const warm = prefetchMessageHistory(api, id, 'newer')
+        const demand = fetchNewerHistoryPage(api, id)
+        ingestIncomingMessages(id, [arrived])
+        response.resolve(afterResponse([], { epoch: 1, nextAfterAt: 10000, nextAfterSeq: 10, snapshotHeadAt: 10000, snapshotHeadSeq: 10 }))
+        await warm
+        expect(await demand).toMatchObject({ kind: 'applied', hasMore: true })
+        expect(hasNewerMessagesOutsideWindow(id)).toBe(true)
+        expect(await fetchNewerHistoryPage(api, id)).toMatchObject({ kind: 'applied', hasMore: false })
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual(['current', 'arrived'])
+    })
+
+    it('warms adjacent pages without changing the viewport and adopts an in-flight read at the edge', async () => {
+        const id = sessionId('prefetch-adoption')
+        const current = makeUserMessage({ id: 'current', seq: 20, createdAt: 20000, invokedAt: 20000 })
+        const neighbor = makeUserMessage({ id: 'neighbor', seq: 19, createdAt: 19000, invokedAt: 19000 })
+        const nextNeighbor = makeUserMessage({ id: 'next-neighbor', seq: 18, createdAt: 18000, invokedAt: 18000 })
+        ingestIncomingMessages(id, [current])
+        setMessageViewMode(id, 'history')
+        const response = deferred<MessagesResponse>()
+        const nextResponse = deferred<MessagesResponse>()
+        const getMessages = vi.fn().mockResolvedValueOnce(beforeResponse([current], { epoch: 1, hasMore: true, nextBeforeAt: 20000, nextBeforeSeq: 20 }))
+            .mockReturnValueOnce(response.promise).mockReturnValue(nextResponse.promise)
+        const api = createApi(getMessages)
+        await seekMessageWindow(api, id, { kind: 'runner', beforeAt: 21000, beforeSeq: 21, epoch: 1 }, 'user-text:current')
+        const baseline = getMessageWindowState(id)
+        const warm = prefetchMessageHistory(api, id, 'older')
+        expect(getMessageWindowState(id)).toBe(baseline)
+        const demand = fetchOlderMessages(api, id)
+        response.resolve(beforeResponse([neighbor], { epoch: 1, hasMore: true, nextBeforeAt: 19000, nextBeforeSeq: 19 }))
+        await warm
+        expect((await demand).kind).toBe('applied')
+        expect(getMessages).toHaveBeenCalledTimes(3)
+        expect(getMessages).toHaveBeenLastCalledWith(id, { beforeAt: 19000, beforeSeq: 19, limit: 200 }, expect.any(AbortSignal))
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual(['neighbor', 'current'])
+        const nextDemand = fetchOlderMessages(api, id)
+        nextResponse.resolve(beforeResponse([nextNeighbor], { epoch: 1, hasMore: false, nextBeforeAt: null, nextBeforeSeq: null }))
+        expect((await nextDemand).kind).toBe('applied')
+        expect(getMessages).toHaveBeenCalledTimes(3)
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual(['next-neighbor', 'neighbor', 'current'])
+    })
+
+    it('keeps the continuous forward cursor separate from retained queue and isolated SSE tail rows', async () => {
+        const id = sessionId('forward-boundary-isolation')
+        ingestIncomingMessages(id, [makeUserMessage({ id: 'queued-tail', seq: 100, createdAt: 100000, invokedAt: null, status: 'queued' })])
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(beforeResponse([makeUserMessage({ id: 'middle', seq: 10, createdAt: 10000, invokedAt: 10000 })], { epoch: 1, hasMore: true, nextBeforeAt: 10000, nextBeforeSeq: 10 }))
+            .mockResolvedValueOnce(afterResponse([makeUserMessage({ id: 'next', seq: 11, createdAt: 11000, invokedAt: 11000 })], { epoch: 1, hasMore: true, nextAfterAt: 11000, nextAfterSeq: 11, snapshotHeadAt: 101000, snapshotHeadSeq: 101 }))
+            .mockResolvedValueOnce(afterResponse([makeUserMessage({ id: 'next-again', seq: 12, createdAt: 12000, invokedAt: 12000 })], { epoch: 1, hasMore: true, nextAfterAt: 12000, nextAfterSeq: 12, snapshotHeadAt: 101000, snapshotHeadSeq: 101 }))
+            .mockResolvedValueOnce(afterResponse([], { epoch: 1, nextAfterAt: 12000, nextAfterSeq: 12, snapshotHeadAt: 101000, snapshotHeadSeq: 101 }))
+        const api = createApi(getMessages)
+        expect(await seekMessageWindow(api, id, { kind: 'runner', beforeAt: 20000, beforeSeq: 20, epoch: 1 }, 'user-text:middle')).toBe(true)
+        ingestIncomingMessages(id, [makeAgentMessage({ id: 'isolated-live-tail', seq: 101, at: 101000 })])
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual(['middle', 'queued-tail'])
+        expect((await fetchNewerHistoryPage(api, id)).kind).toBe('applied')
+        expect(getMessages).toHaveBeenNthCalledWith(2, id, { afterAt: 10000, afterSeq: 10, epoch: 1, limit: 200 }, expect.any(AbortSignal))
+        expect(getMessages).toHaveBeenNthCalledWith(3, id, { afterAt: 11000, afterSeq: 11, epoch: 1, limit: 200 }, expect.any(AbortSignal))
+        ingestIncomingMessages(id, [makeUserMessage({ id: 'queued-tail', seq: 100, createdAt: 100000, invokedAt: 100000 })])
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual(['middle', 'next'])
+        expect((await fetchNewerHistoryPage(api, id)).kind).toBe('applied')
+        expect(getMessages).toHaveBeenLastCalledWith(id, { afterAt: 12000, afterSeq: 12, epoch: 1, limit: 200 }, expect.any(AbortSignal))
+    })
+
+    it('reads newer records back after older pagination evicts the tail, preserving a bounded continuous window', async () => {
+        const id = sessionId('bidirectional-window')
+        const range = (start: number, end: number) => Array.from({ length: end - start + 1 }, (_, i) => {
+            const seq = start + i
+            return makeUserMessage({ id: `m-${seq}`, seq, createdAt: seq * 1000, invokedAt: seq * 1000 })
+        })
+        ingestIncomingMessages(id, range(1, 1200))
+        setMessageViewMode(id, 'history')
+        const getMessages = vi.fn(async (_sessionId: string, options?: Parameters<ApiClient['getMessages']>[1]) => {
+            if (options?.afterSeq === 1000)
+                return afterResponse(range(1001, 1200), { epoch: 1, nextAfterAt: 1200000, nextAfterSeq: 1200, snapshotHeadAt: 1200000, snapshotHeadSeq: 1200 })
+            const end = (options?.beforeSeq ?? 0) - 1
+            if (![800, 600, 400, 200].includes(end)) throw new Error('Unexpected history boundary')
+            const start = end - 199
+            return beforeResponse(range(start, end), { epoch: 1, hasMore: start > 1, nextBeforeAt: start * 1000, nextBeforeSeq: start })
+        })
+        const api = createApi(getMessages)
+        for (let i = 0; i < 3; i++) expect((await fetchOlderMessages(api, id)).kind).toBe('applied')
+        expect(getMessageWindowState(id).messages.at(-1)?.id).toBe('m-1000')
+        expect(hasNewerMessagesOutsideWindow(id)).toBe(true)
+        const warmedCalls = getMessages.mock.calls.length
+        expect((await fetchNewerHistoryPage(api, id)).kind).toBe('applied')
+        expect(getMessages).toHaveBeenCalledTimes(warmedCalls)
+        expect(getMessages).toHaveBeenLastCalledWith(id, { afterAt: 1000000, afterSeq: 1000, epoch: 1, limit: 200 }, expect.any(AbortSignal))
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual(range(401, 1200).map(message => message.id))
+        expect(hasNewerMessagesOutsideWindow(id)).toBe(false)
+        expect(getMessageWindowState(id).hasMore).toBe(true)
+    })
+
+    it('retains a history window on preview re-entry when its reading position is saved', () => {
+        const id = sessionId('preview-reading-window')
+        ingestIncomingMessages(id, [makeUserMessage({ id: 'reading', seq: 1, invokedAt: 1000 })])
+        setMessageViewMode(id, 'history')
+        saveConversationReadingPosition(id, { anchor: { id: 'hapi-message-user-text:reading', topOffset: 10 }, scrollTop: 200, atBottom: false })
+        const messages = getMessageWindowState(id).messages
+        activateMessageWindow(id)
+        expect(getMessageWindowState(id).viewMode).toBe('history')
+        expect(getMessageWindowState(id).messages).toBe(messages)
+    })
+
+    it('seeks a known prompt page directly and rejects stale epoch locators', async () => {
+        const id = sessionId('outline-direct-seek')
+        const getMessages = vi.fn().mockResolvedValue(beforeResponse([makeUserMessage({ id: 'indexed', seq: 10, invokedAt: 1000 })], { epoch: 4, hasMore: true, nextBeforeAt: 1000, nextBeforeSeq: 10 }))
+        const api = createApi(getMessages)
+        const locator = { kind: 'runner' as const, beforeAt: 2000, beforeSeq: 20, epoch: 4 }
+        expect(await seekMessageWindow(api, id, locator, 'user-text:indexed')).toBe(true)
+        expect(getMessages).toHaveBeenCalledTimes(1)
+        expect(getMessages).toHaveBeenCalledWith(id, { beforeAt: 2000, beforeSeq: 20, limit: 200 })
+        expect(getMessageWindowState(id).viewMode).toBe('history')
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual(['indexed'])
+        expect(await seekMessageWindow(api, id, { ...locator, epoch: 3 }, 'user-text:indexed')).toBe(false)
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual(['indexed'])
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+    })
+
+    it('does not publish an outline seek after navigation cancels its request', async () => {
+        const id = sessionId('outline-cancelled-seek')
+        ingestIncomingMessages(id, [makeUserMessage({ id: 'current', seq: 30, invokedAt: 1000 })])
+        const response = deferred<MessagesResponse>()
+        const api = createApi(vi.fn(() => response.promise))
+        const seek = seekMessageWindow(api, id, { kind: 'runner', beforeAt: 2000, beforeSeq: 20, epoch: 4 }, 'user-text:indexed')
+        cancelOlderMessageLoad(id)
+        response.resolve(beforeResponse([makeUserMessage({ id: 'indexed', seq: 10, invokedAt: 1000 })], { epoch: 4, nextBeforeAt: null, nextBeforeSeq: null }))
+        expect(await seek).toBe(false)
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual(['current'])
+    })
+
+    it.each(['locate', 'hydrate'] as const)('keeps the current window when a quote intent is cancelled before its %s response arrives', async kind => {
+        const id = sessionId(`quote-cancelled-${kind}-intent`)
+        const currentMessage = makeUserMessage({ id: 'current', seq: 30, invokedAt: 1000 })
+        const response = deferred<MessagesResponse>()
+        const getMessages = vi.fn().mockResolvedValueOnce(beforeResponse([currentMessage], { epoch: 4, hasMore: true, nextBeforeAt: 1000, nextBeforeSeq: 30 }))
+        const api = createApi(getMessages)
+        await seekMessageWindow(api, id, { kind: 'runner', beforeAt: 4000, beforeSeq: 40, epoch: 4 }, 'user-text:current')
+        getMessages.mockImplementation(() => response.promise)
+        let current = true
+        const seek = kind === 'locate'
+            ? seekMessageWindow(api, id, { kind: 'runner', beforeAt: 2000, beforeSeq: 20, epoch: 4 }, 'user-text:indexed', () => current)
+            : hydrateMessageWindow(api, id, { kind: 'runner', beforeAt: 2000, beforeSeq: 20, epoch: 4, targetMessageId: 'indexed' }, () => current)
+        await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(kind === 'locate' ? 2 : 3))
+        current = false
+        response.resolve(beforeResponse([makeUserMessage({ id: 'indexed', seq: 10, invokedAt: 1000 })], { epoch: 4, nextBeforeAt: null, nextBeforeSeq: null }))
+        expect(await seek).toBe(false)
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual(['current'])
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+    })
+
     it('appends while reading history, then compacts at the tail', () => {
         const id = sessionId('history-unseen')
         const initial = Array.from({ length: VISIBLE_WINDOW_SIZE }, (_, index) =>
@@ -1531,7 +1758,7 @@ describe('history view and older pagination', () => {
             beforeAt: 3,
             beforeSeq: 3,
             limit: 200
-        })
+        }, expect.any(AbortSignal))
         expect(getMessageWindowState(id).messages).toHaveLength(VISIBLE_WINDOW_SIZE + 2)
     })
 
@@ -1873,6 +2100,20 @@ describe('history view and older pagination', () => {
         expect(getMessageWindowState(id).messages.some((message) => message.id === 'root')).toBe(true)
     })
 
+    it('retains a tool invocation only while its result needs it at the window edge', () => {
+        const id = sessionId('tool-result-at-edge')
+        const rows = ['tool-call', 'tool-call-result'].map((type, i) => ({
+            ...makeAgentMessage({ id: type, seq: i + 1, at: i + 1 }),
+            content: { role: 'agent', content: { type: 'codex', data: { type, callId: 'ptc', name: 'AgyPTC', output: 'ok' } } }
+        }))
+        const later = Array.from({ length: VISIBLE_WINDOW_SIZE }, (_, i) =>
+            makeAgentMessage({ id: 'after-' + i, seq: i + 3, at: i + 3 }))
+        ingestIncomingMessages(id, [...rows, ...later.slice(0, -1)])
+        expect(getMessageWindowState(id).messages.slice(0, 2).map(row => row.id)).toEqual(rows.map(row => row.id))
+        ingestIncomingMessages(id, [later[later.length - 1]])
+        expect(getMessageWindowState(id).messages.map(row => row.id)).toEqual(later.map(row => row.id))
+    })
+
     it('keeps the Agent tool call whose sidechain rows survive the trim', async () => {
         const id = sessionId('subagent-parent')
         const claudeOutput = (msgId: string, seq: number, data: Record<string, unknown>) => ({
@@ -1985,6 +2226,11 @@ describe('reading forward from a context window', () => {
         }))
         await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
 
+        // Search owns this cursor. Virtual history prefetch must not start beyond the head.
+        await prefetchMessageHistory(api, id, 'newer')
+        expect(await fetchNewerHistoryPage(api, id)).toEqual({ kind: 'stopped', reason: 'exhausted' })
+        expect(getMessages).not.toHaveBeenCalled()
+
         // First forward page stops mid-gap: still short of seq 100.
         getMessages.mockResolvedValueOnce(afterResponse([
             makeAgentMessage({ id: 'mid', seq: 60, at: 60_000 })
@@ -2020,6 +2266,10 @@ describe('reading forward from a context window', () => {
         expect(second.kind).toBe('caught-up')
         expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
         expect(getMessageWindowState(id).messages.map((m) => m.id)).toEqual(['target', 'mid', 'head'])
+
+        ingestIncomingMessages(id, [makeAgentMessage({ id: 'live-head', seq: 101, at: 101_000 })])
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+        expect(getMessageWindowState(id).messages.at(-1)?.id).toBe('head')
     })
 
     it('ignores a concurrently streamed head row when advancing the cursor', async () => {
@@ -2686,6 +2936,28 @@ describe('optimistic and queued-message operations', () => {
         })
     })
 
+    it('keeps pending delivery outside history position and ignores stale pending after uncertainty or consumption', () => {
+        const id = sessionId('steer-pending')
+        ingestIncomingMessages(id, [makeUserMessage({ id: 'pending', localId: 'pending-local', seq: 1, invokedAt: null })])
+        const before = getMessageWindowState(id)
+        markMessagesRequeued(id, ['pending-local'])
+        expect(getMessageWindowState(id).messages[0]).not.toBe(before.messages[0])
+        markMessagesDispatching(id, ['pending-local'])
+        expect(getMessageWindowState(id).messages[0]).toMatchObject({ invokedAt: null, deliveryState: 'indeterminate', deliveryPending: true })
+        expect(getMessageWindowState(id).tailRevision).toBe(before.tailRevision)
+        expect(getMessageWindowState(id).newestSeq).toBe(before.newestSeq)
+        markMessagesIndeterminate(id, ['pending-local'])
+        markMessagesDispatching(id, ['pending-local'])
+        expect(getMessageWindowState(id).messages[0].deliveryState).toBe('indeterminate')
+        markMessagesRequeued(id, ['pending-local'])
+        markMessagesDispatching(id, ['pending-local'])
+        expect(getMessageWindowState(id).messages[0].deliveryPending).toBe(true)
+        markMessagesConsumed(id, ['pending-local'], 3_000)
+        markMessagesDispatching(id, ['pending-local'])
+        expect(getMessageWindowState(id).messages[0]).toMatchObject({ invokedAt: 3_000 })
+        expect(getMessageWindowState(id).messages[0].deliveryState).toBeUndefined()
+    })
+
     it('marks queued rows consumed and reorders them by invoked position', () => {
         const id = sessionId('consumed')
         ingestIncomingMessages(id, [
@@ -2890,6 +3162,27 @@ describe('gap recovery', () => {
     function mergedContentOf(state: ReturnType<typeof getMessageWindowState>): unknown {
         return state.messages.find(message => message.id === 'call-row')?.content
     }
+
+    it('keeps work emitted between the opening snapshot and the live subscription', async () => {
+        const id = sessionId('open-during-tool-call')
+        const prompt = makeUserMessage({ id: 'prompt', seq: 1, invokedAt: 1000, createdAt: 1000 })
+        const call = toolCallRow('call-row', 2, 2000, 'in_progress')
+        const openingPage = deferred<MessagesResponse>()
+        const subscribedPage = deferred<MessagesResponse>()
+        const getMessages = vi.fn()
+            .mockReturnValueOnce(openingPage.promise)
+            .mockReturnValueOnce(subscribedPage.promise)
+        const api = createApi(getMessages)
+
+        const opening = syncTailMessages(api, id)
+        const connected = recoverWindowAfterGapResume(api, id)
+        ingestIncomingMessages(id, [makeAgentMessage({ id: 'result', seq: 3, at: 3000 })])
+        subscribedPage.resolve(latestResponse([prompt, call], { epoch: 1 }))
+        openingPage.resolve(latestResponse([prompt], { epoch: 1 }))
+        await Promise.all([opening, connected])
+
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual(['prompt', 'call-row', 'result'])
+    })
 
     it('replaces a merged row with its current content after a gap resume', async () => {
         const id = sessionId('gap-recovery')

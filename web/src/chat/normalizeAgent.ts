@@ -1105,6 +1105,7 @@ export function normalizeAgentRecord(
             data.type === 'agent-run-start'
             || data.type === 'agent-run-update'
             || data.type === 'agent-run-trace'
+            || data.type === 'agent-activity'
         ) {
             return {
                 id: messageId,
@@ -1147,6 +1148,8 @@ export function normalizeAgentRecord(
                 content: [{
                     type: 'generated-image',
                     imageId,
+                    ...(isObject(meta) && meta.nativeCodexRecord === true && typeof data.nativeFilePath === 'string'
+                        ? { nativeFilePath: data.nativeFilePath } : {}),
                     fileName: asString(data.fileName ?? data.file_name) ?? 'generated-image',
                     mimeType: asString(data.mimeType ?? data.mime_type),
                     uuid,

@@ -71,12 +71,10 @@ describe('filterConciseChatBlocks', () => {
         expect(ids(filterConciseChatBlocks(blocks))).toEqual(['u1'])
     })
 
-    it('shows the latest narration of a running round until the next tool call', () => {
-        const streaming = [user('u1'), tool('t1', 'Read'), text('working')]
-        expect(ids(filterConciseChatBlocks(streaming))).toEqual(['u1', 'working'])
-
-        const movedOn = [...streaming, tool('t2', 'Bash', { state: 'running' })]
-        expect(ids(filterConciseChatBlocks(movedOn))).toEqual(['u1'])
+    it('keeps work visible in the current round until it finishes', () => {
+        const blocks = [user('u1'), tool('old', 'Read'), text('reply'), user('u2'), text('working'), tool('t2', 'Bash')]
+        expect(ids(filterConciseChatBlocks(blocks, true))).toEqual(['u1', 'reply', 'u2', 'working', 't2'])
+        expect(ids(filterConciseChatBlocks([...blocks, text('done')]))).toEqual(['u1', 'reply', 'u2', 'done'])
     })
 
     it('keeps blocks that need the user and drops ordinary work', () => {

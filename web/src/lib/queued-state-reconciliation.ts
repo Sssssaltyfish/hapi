@@ -1,10 +1,10 @@
 import type { ApiClient } from '@/api/client'
 import {
     getQueuedReconcileCandidateLocalIds,
-    markMessagesConsumed,
-    markMessagesIndeterminate,
-    markMessagesDispatching,
     getMessageWindowState,
+    markMessagesConsumed,
+    markMessagesDispatching,
+    markMessagesIndeterminate,
     markMessagesRequeued,
     reconcileQueuedLocalIds,
     syncTailMessages,
@@ -14,9 +14,10 @@ const QUEUED_STATE_BATCH_SIZE = 1000
 
 export async function reconcileQueuedStateAfterConnect(
     api: ApiClient,
-    sessionId: string
+    sessionId: string,
+    options?: { syncTail?: boolean }
 ): Promise<void> {
-    await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
+    if (options?.syncTail !== false) await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
     const candidateLocalIds = getQueuedReconcileCandidateLocalIds(sessionId)
     if (candidateLocalIds.length === 0) {
         return
@@ -45,10 +46,11 @@ export async function reconcileQueuedStateAfterConnect(
     }
     // Nonterminal snapshots must not overwrite newer SSE or local operations.
     const current = new Map(getMessageWindowState(sessionId).messages.map(message => [message.localId, message]))
-    const unchanged = (id: string) => baseline.get(id) === current.get(id)
+    const unchanged = (id: string) => baseline.has(id) && baseline.get(id) === current.get(id)
     const dispatching = new Set(dispatchingLocalIds)
-    markMessagesRequeued(sessionId, queuedLocalIds.filter(unchanged))
+    const held = new Set([...indeterminateLocalIds, ...dispatching])
+    markMessagesRequeued(sessionId, queuedLocalIds.filter(id => !held.has(id) && unchanged(id)))
     markMessagesIndeterminate(sessionId, indeterminateLocalIds.filter(id => !dispatching.has(id) && unchanged(id)))
-    markMessagesDispatching(sessionId, dispatchingLocalIds.filter(unchanged))
-    reconcileQueuedLocalIds(sessionId, candidateLocalIds.filter(unchanged), [...queuedLocalIds, ...indeterminateLocalIds, ...dispatchingLocalIds])
+    markMessagesDispatching(sessionId, [...dispatching].filter(unchanged))
+    reconcileQueuedLocalIds(sessionId, candidateLocalIds.filter(unchanged), [...new Set([...queuedLocalIds, ...held])])
 }
