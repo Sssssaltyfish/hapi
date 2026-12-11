@@ -254,8 +254,8 @@ export default defineConfig({
                 // upgrade gets a new precache key that refreshes existing
                 // installations instead of surviving worker updates forever.
                 dontCacheBustURLsMatching: /^assets\/(?!fonts\/)/,
-                // Optional syntax grammars are cached after use.
-                globIgnores: ['**/node_modules/**/*', '**/shiki-*.js'],
+                // Optional syntax grammars and Maple font ranges are cached after use.
+                globIgnores: ['**/node_modules/**/*', '**/shiki-*.js', '**/maple-code-*.woff2'],
                 // Fail the build if a required offline asset grows past the cache budget.
                 maximumFileSizeToCacheInBytes: 2 * 1024 * 1024
             },
