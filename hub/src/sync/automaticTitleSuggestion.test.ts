@@ -42,6 +42,21 @@ function setup(options?: { metadata?: Record<string, unknown>; provider?: { sugg
 }
 
 describe('AutomaticTitleSuggestionService', () => {
+    it('preserves a title lock set while an accepted-input request is pending', async () => {
+        let resolveTitle!: (title: string) => void
+        const { cache, session, automatic, titleService } = setup({
+            provider: { suggest: () => new Promise<string>(resolve => { resolveTitle = resolve }) }
+        })
+        const first = titleService.firstConsumedTitleInput(session.id)!
+        const pending = automatic.onInputConsumed(session.id, { messageId: first.id })
+        await Promise.resolve()
+        await cache.renameSession(session.id, undefined, true)
+        resolveTitle('Late automatic title')
+        await pending
+        expect(cache.getSession(session.id)?.metadata?.titleLocked).toBe(true)
+        expect(cache.getSession(session.id)?.metadata?.summary).toBeUndefined()
+    })
+
     it('generates one summary for an untitled first-turn session', async () => {
         const { cache, session, automatic } = setup()
 

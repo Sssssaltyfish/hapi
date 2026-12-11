@@ -7,6 +7,7 @@ import {
 import { isObject } from '@hapi/protocol'
 import type { Store, StoredMessage } from '../store'
 import { extractMessageEventType } from '../notifications/eventParsing'
+import { isUserInputMessage } from '../store/sessionUserActivity'
 
 export const TITLE_SUGGESTION_MESSAGE_LIMIT = 200
 export const TITLE_SUGGESTION_MAX_INPUT_CHARS = 16_000
@@ -317,6 +318,25 @@ export class TitleSuggestionService {
         return this.provider !== null
     }
 
+    /** Inspect the original history page, never the recent conversation window. */
+    firstConsumedTitleInput(sessionId: string): StoredMessage | null {
+        const messages = this.store.messages.getMessagesAfterPosition(sessionId, TITLE_SUGGESTION_MESSAGE_LIMIT, { at: Number.MIN_SAFE_INTEGER, seq: 0 })
+        for (const message of messages) {
+            if (message.invokedAt === null || !isUserInputMessage(message.content)) continue
+            const record = unwrapRoleWrappedRecordEnvelope(message.content)
+            if (isObject(record?.meta) && record.meta.sentFrom === 'hapi-system') continue
+            const extracted = extractTitleMessage(message)
+            if (extracted?.role === 'user' && !extracted.text.startsWith('/')) return message
+        }
+        // Imported histories with a long non-user prefix are left untouched.
+        return null
+    }
+
+    suggestFirstInputTitle(sessionId: string, input?: StoredMessage): Promise<string> {
+        const first = input ?? this.firstConsumedTitleInput(sessionId)
+        return this.suggestFromConversation(sessionId, buildTitleConversation(first ? [first] : []))
+    }
+
     hasTitleResponse(sessionId: string): boolean {
         let before: { at: number; seq: number } | undefined
         let assistantSeen = false
@@ -377,6 +397,12 @@ export class TitleSuggestionService {
     }
 
     async suggestTitle(sessionId: string): Promise<string> {
+        return this.suggestFromConversation(sessionId, buildTitleConversation(
+            this.store.messages.getMessagesByPosition(sessionId, TITLE_SUGGESTION_MESSAGE_LIMIT)
+        ))
+    }
+
+    private async suggestFromConversation(sessionId: string, conversation: string): Promise<string> {
         if (!this.provider) {
             throw new TitleSuggestionError(
                 'unavailable',
@@ -385,9 +411,6 @@ export class TitleSuggestionService {
             )
         }
 
-        const conversation = buildTitleConversation(
-            this.store.messages.getMessagesByPosition(sessionId, TITLE_SUGGESTION_MESSAGE_LIMIT)
-        )
         if (!conversation) {
             throw new TitleSuggestionError(
                 'empty',

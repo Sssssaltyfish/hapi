@@ -10,6 +10,7 @@ import { decodeMessageContent } from './contentCodec'
 import { isUserInputMessage } from './sessionUserActivity'
 import { clearCachedStatements } from './statementCache'
 import { backfillLastUserMessageAt } from './sessionUserActivity'
+import { backfillSessionActivity } from './sessionActivity'
 import type { StoredMessage } from './types'
 import { PushStore } from './pushStore'
 import { FcmStore } from './fcmStore'
@@ -144,6 +145,7 @@ export class Store {
         this.db.exec('PRAGMA foreign_keys = ON')
         this.db.exec('PRAGMA busy_timeout = 5000')
         this.initSchema()
+        this.ensureSessionActivity()
 
         if (dbPath !== ':memory:' && !dbPath.startsWith('file::memory:')) {
             for (const path of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
@@ -497,6 +499,10 @@ export class Store {
             if (currentVersion === 26) {
                 this.migrateFromV26ToV30()
             }
+            // Earlier fork builds used v37 for last_activity_at instead of the job ID backfill.
+            if (currentVersion === 37 && this.getSessionColumnNames().has('last_activity_at')) {
+                this.migrateFromV36ToV37()
+            }
             this.runStepMigrations(stepMigrations, currentVersion === 26 ? 29 : currentVersion, currentVersion)
         }
         console.log(`[Store] Database schema migration complete (${versions}).`)
@@ -541,6 +547,7 @@ export class Store {
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
                 last_user_message_at INTEGER,
+                last_activity_at INTEGER,
                 content_revision INTEGER NOT NULL DEFAULT 0,
                 read_revision INTEGER NOT NULL DEFAULT 0,
                 read_state_version INTEGER NOT NULL DEFAULT 0,
@@ -1561,6 +1568,15 @@ export class Store {
     /** v35→v36: WebAuthn credentials that can be exchanged for a web JWT. */
     private migrateFromV35ToV36(): void {
         this.db.exec(PASSKEY_CREDENTIALS_TABLE_SQL)
+    }
+
+    private ensureSessionActivity(): void {
+        const columns = this.getSessionColumnNames()
+        if (columns.size === 0 || columns.has('last_activity_at')) return
+        this.db.transaction(() => {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER')
+            if (this.getMessageColumnNames().size > 0) backfillSessionActivity(this.db)
+        })()
     }
 
     /**

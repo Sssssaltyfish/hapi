@@ -635,6 +635,18 @@ describe('MessageService message pagination', () => {
 })
 
 describe('MessageService.getQueuedState', () => {
+    it('distinguishes active dispatches from other unconfirmed delivery outcomes', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'pending-queued-state')
+        store.messages.addMessage(session.id, 'waiting for receipt', 'pending')
+        store.messages.addMessage(session.id, 'outcome unknown', 'unknown')
+        store.messages.setMessagesDeliveryState(session.id, ['pending'], 'dispatching')
+        store.messages.markMessagesIndeterminate(session.id, ['unknown'])
+        const service = new MessageService(store, makeIo(() => {}), makePublisher() as any)
+        expect(service.getQueuedState(session.id, ['pending', 'unknown'])).toEqual({
+            queuedLocalIds: [], dispatchingLocalIds: ['pending'], indeterminateLocalIds: ['pending', 'unknown'], invokedLocalMessages: []
+        })
+    })
     it('returns requested queued and invoked local IDs from the requested session', () => {
         const store = makeStore()
         const session = makeSession(store, 'queued-state')

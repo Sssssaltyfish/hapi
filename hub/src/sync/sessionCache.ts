@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey } from '@hapi/protocol'
+import { isCodexDesktopOwned, isObject, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey } from '@hapi/protocol'
+import { isAgyPlaceholderTitle } from '@hapi/protocol/sessionTitle'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
@@ -14,6 +15,8 @@ import { isDeliveredOperatorReply, messageReceivedAt, operatorReplyDeliveredAt }
 
 /** Transcript window scanned for a newer operator reply when merging a
  *  notify signal (#1717). Matches the startup backfill's scan depth. */
+import { createPromptTitle } from './promptTitle'
+import { isUserInputMessage } from '../store/sessionUserActivity'
 
 export { InvalidExternalRefsError } from './externalRefErrors'
 
@@ -219,7 +222,7 @@ function isDistinctNativeIdentity(
 ): boolean {
     // An attached projection is not an owned engine or another post-rewrite
     // view of the same native thread. Never merge their transcripts/queues.
-    if (field === 'codexSessionId' && a.codexRuntime?.bindingId !== b.codexRuntime?.bindingId) return true
+    if (isCodexDesktopOwned(a) || isCodexDesktopOwned(b)) return true
     if (field !== 'codexSessionId' && field !== 'claudeSessionId' && field !== 'cursorSessionId') return false
     return typeof a.machineId === 'string'
         && typeof b.machineId === 'string'
@@ -275,6 +278,9 @@ export class SessionCache {
      * discard that cached revision outright, regardless of its number.
      */
     readonly hubGeneration: string = randomUUID()
+    private readonly activityBroadcastAt = new Map<string, number>()
+    private readonly pendingActivityBroadcasts = new Set<string>()
+    private readonly agyTitleRepairAttemptedIds = new Set<string>()
 
     constructor(
         private readonly store: Store,
@@ -459,6 +465,8 @@ export class SessionCache {
             this.activeMaintenanceTurnSessionIds.delete(sessionId)
             this.runtimeConfigUpdatedAtBySessionId.delete(sessionId)
             this.agentProgressAtBySessionId.delete(sessionId)
+            this.activityBroadcastAt.delete(sessionId)
+            this.pendingActivityBroadcasts.delete(sessionId)
             if (existed) {
                 this.publisher.emit({ type: 'session-removed', sessionId, namespace })
             }
@@ -466,6 +474,35 @@ export class SessionCache {
         }
 
         const existing = this.sessions.get(sessionId)
+
+        // Older AGY ACP adapters published an ID placeholder as a native title.
+        // Repair only those generated summaries from the conversation's original
+        // consumed prompt, never a later greeting or a manually owned title.
+        const titleMetadata = stored.metadata
+        if (!this.agyTitleRepairAttemptedIds.has(sessionId)
+            && isObject(titleMetadata) && titleMetadata.flavor === 'agy'
+            && !(typeof titleMetadata.name === 'string' && titleMetadata.name.trim())
+            && titleMetadata.titleLocked !== true && titleMetadata.acpManualTitle !== true
+            && isObject(titleMetadata.summary) && isAgyPlaceholderTitle(titleMetadata.summary.text)) {
+            this.agyTitleRepairAttemptedIds.add(sessionId)
+            try {
+                const metadata = titleMetadata
+                const promptTitle = (typeof metadata.promptTitle === 'string' && metadata.promptTitle.trim() ? metadata.promptTitle : undefined) || this.store.messages.getFirstMessages(sessionId, 200)
+                    .filter(message => message.invokedAt !== null && isUserInputMessage(message.content))
+                    .map(message => createPromptTitle(message.content))
+                    .find((title): title is string => title !== null)
+                if (promptTitle) {
+                    const { summary: _placeholder, ...preserved } = metadata
+                    const repaired = this.store.sessions.updateSessionMetadata(
+                        sessionId, { ...preserved, promptTitle }, stored.metadataVersion,
+                        stored.namespace, { touchUpdatedAt: false }
+                    )
+                    if (repaired.result === 'success') stored = this.store.sessions.getSession(sessionId) ?? stored
+                }
+            } catch {
+                // A legacy display-title repair must never prevent session load.
+            }
+        }
 
         if (stored.todos === null && !this.todoBackfillAttemptedSessionIds.has(sessionId)) {
             this.todoBackfillAttemptedSessionIds.add(sessionId)
@@ -521,6 +558,7 @@ export class SessionCache {
             contentRevision: stored.contentRevision,
             readState: stored.readState,
             lastUserMessageAt: stored.lastUserMessageAt,
+            lastActivityAt: stored.lastActivityAt,
             pinned: stored.pinned,
             globalPinned: stored.globalPinned,
             active: existing?.active ?? stored.active,
@@ -1091,6 +1129,7 @@ export class SessionCache {
         if (patch.lastUserMessageAt !== undefined) {
             session.lastUserMessageAt = Math.max(session.lastUserMessageAt ?? 0, patch.lastUserMessageAt)
         }
+        if (patch.lastActivityAt !== undefined) session.lastActivityAt = Math.max(session.lastActivityAt ?? 0, patch.lastActivityAt)
         if (patch.model !== undefined) session.model = patch.model
         if (patch.modelReasoningEffort !== undefined) session.modelReasoningEffort = patch.modelReasoningEffort
         if (patch.effort !== undefined) session.effort = patch.effort
@@ -1553,12 +1592,32 @@ export class SessionCache {
         const stored = this.store.sessions.getSession(sessionId)
         const session = this.sessions.get(sessionId)
         if (!stored || !session) return
-        if (session.contentRevision === stored.contentRevision
-            && session.readState?.version === stored.readState?.version) return
+        const readChanged = session.contentRevision !== stored.contentRevision
+            || session.readState?.version !== stored.readState?.version
+        const activityChanged = (stored.lastActivityAt ?? 0) > (session.lastActivityAt ?? 0)
+        if (!readChanged && !activityChanged) return
         session.contentRevision = stored.contentRevision
         session.readState = stored.readState
+        session.lastActivityAt = Math.max(session.lastActivityAt ?? 0, stored.lastActivityAt ?? 0) || undefined
+        const now = Date.now()
+        if (!readChanged && now - (this.activityBroadcastAt.get(sessionId) ?? 0) < 1_000) {
+            this.pendingActivityBroadcasts.add(sessionId)
+            return
+        }
+        this.pendingActivityBroadcasts.delete(sessionId)
+        this.activityBroadcastAt.set(sessionId, now)
         this.publisher.emit({ type: 'session-updated', sessionId, namespace: session.namespace,
-            data: { contentRevision: session.contentRevision, readState: session.readState } })
+            data: { contentRevision: session.contentRevision, readState: session.readState, lastActivityAt: session.lastActivityAt } })
+    }
+
+    flushActivityUpdates(): void {
+        for (const id of this.pendingActivityBroadcasts) {
+            const session = this.sessions.get(id)
+            if (session) this.publisher.emit({ type: 'session-updated', sessionId: id, namespace: session.namespace,
+                data: { lastActivityAt: session.lastActivityAt } })
+            this.activityBroadcastAt.set(id, Date.now())
+        }
+        this.pendingActivityBroadcasts.clear()
     }
 
     recordSessionActivity(sessionId: string, updatedAt: number): void {
@@ -2270,7 +2329,8 @@ export class SessionCache {
             if (!session) return false
 
             const metadata = session.metadata
-            if (metadata?.name?.trim() || metadata?.summary?.text?.trim() || metadata?.titleSuggestionAutoAttemptedAt !== undefined) {
+            if (metadata?.name?.trim() || metadata?.summary?.text?.trim() || metadata?.titleLocked
+                || metadata?.acpManualTitle || metadata?.titleSuggestionAutoAttemptedAt !== undefined) {
                 return false
             }
 
@@ -2304,7 +2364,7 @@ export class SessionCache {
             if (!session) return false
 
             const metadata = session.metadata
-            if (metadata?.name?.trim() || metadata?.summary?.text?.trim()) {
+            if (metadata?.name?.trim() || metadata?.summary?.text?.trim() || metadata?.titleLocked || metadata?.acpManualTitle) {
                 return false
             }
 
@@ -2704,6 +2764,8 @@ export class SessionCache {
         this.pendingThinkingUntilBySessionId.delete(sessionId)
         this.activeMaintenanceTurnSessionIds.delete(sessionId)
         this.agentProgressAtBySessionId.delete(sessionId)
+        this.activityBroadcastAt.delete(sessionId)
+        this.pendingActivityBroadcasts.delete(sessionId)
         this.attachedJobEmitVersion.delete(sessionId)
 
         void import('../scratchlistAttachments/storage').then(async ({
@@ -2781,6 +2843,9 @@ export class SessionCache {
         const newStored = this.store.sessions.getSessionByNamespace(newSessionId, namespace)
         if (!oldStored || !newStored) {
             throw new Error('Session not found for merge')
+        }
+        if (isCodexDesktopOwned(oldStored.metadata) || isCodexDesktopOwned(newStored.metadata)) {
+            throw new Error('Desktop session history is managed by the native endpoint')
         }
 
         const oldParsedMetadata = MetadataSchema.safeParse(oldStored.metadata)
@@ -3158,6 +3223,8 @@ export class SessionCache {
                 this.recordAgentProgress(newSessionId, oldProgressAt)
             }
             this.agentProgressAtBySessionId.delete(oldSessionId)
+            this.activityBroadcastAt.delete(oldSessionId)
+            this.pendingActivityBroadcasts.delete(oldSessionId)
             this.attachedJobEmitVersion.delete(oldSessionId)
             // So do the receipts waiting on it, or on a session that messaged it.
             this.store.sessionReceipts.transfer(oldSessionId, newSessionId)

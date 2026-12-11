@@ -44,6 +44,11 @@ describe('prompt title', () => {
             expect(engine.getSession(session.id)?.metadata?.promptTitle).toBeUndefined()
 
             receive(userText('Fix the login redirect'), 'first')
+            expect(engine.getSession(session.id)?.metadata?.promptTitle).toBeUndefined()
+            const invokedAt = Date.now()
+            store.messages.markMessagesInvoked(session.id, ['first'], invokedAt)
+            engine.handleRealtimeEvent({ type: 'messages-consumed', sessionId: session.id, localIds: ['first'], invokedAt })
+            await Promise.resolve()
             receive(userText('Also update the tests'), 'second')
             const summary = toSessionSummary(engine.getSession(session.id)!)
             expect(summary.metadata?.promptTitle).toBe('Fix the login redirect')

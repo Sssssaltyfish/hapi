@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite'
 import { prepareCached } from './statementCache'
-import { recordUserMessage } from './sessionUserActivity'
+import { recordMessageActivity } from './sessionUserActivity'
+import { recordSessionMessageActivity } from './sessionActivity'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
@@ -114,7 +115,7 @@ export function addImportedMessage(
             createdAt: stampedAt,
             invokedAt: stampedAt
         })
-        recordUserMessage(db, sessionId, content, stampedAt)
+        recordMessageActivity(db, sessionId, content, stampedAt)
         if (previousHead && stampedAt < previousHead.at) bumpMessageEpoch(db, sessionId)
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
         if (!row) throw new Error('Failed to create imported message')
@@ -234,7 +235,7 @@ export function addMessage(
             prepareCached(db, 'UPDATE sessions SET content_revision = content_revision + 1 WHERE id = ?').run(sessionId)
             prepareCached(db, 'UPDATE messages SET content_revision = (SELECT content_revision FROM sessions WHERE id = ?) WHERE id = ?').run(sessionId, id)
         }
-        recordUserMessage(db, sessionId, content, stampedAt)
+        recordMessageActivity(db, sessionId, content, stampedAt)
         const positionAt = invokedAt ?? stampedAt
         if (previousHead && positionAt < previousHead.at) bumpMessageEpoch(db, sessionId)
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
@@ -672,6 +673,7 @@ function mergeIntoToolCallRow(db: Database, existing: DbMessageRow, content: unk
     // Same in-place content swap as the queued-message edit path
     // (syncNativeQueuedMessage): no new seq, no content_revision bump.
     prepareCached(db, 'UPDATE messages SET content = ? WHERE id = ?').run(encoded, existing.id)
+    recordSessionMessageActivity(db, existing.session_id, mergedContent, Date.now())
     const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(existing.id) as DbMessageRow | undefined
     if (!row) throw new Error('Failed to update tool-call message')
     return { message: toStoredMessage(row), updated: true }
@@ -709,6 +711,7 @@ export function upsertToolCallMessage(
         // Same in-place content swap as the queued-message edit path
         // (syncNativeQueuedMessage): no new seq, no content_revision bump.
         prepareCached(db, 'UPDATE messages SET content = ? WHERE id = ?').run(encoded, existing.id)
+        recordSessionMessageActivity(db, sessionId, mergedContent, Number.isFinite(createdAt) ? Math.min(createdAt!, Date.now()) : Date.now())
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(existing.id) as DbMessageRow | undefined
         if (!row) throw new Error('Failed to update tool-call message')
         return { message: toStoredMessage(row), updated: true }
@@ -804,7 +807,7 @@ export function copyMessageToSession(
         // Copies preserve the source display timestamp, so a new high-seq row can
         // still land behind a Web client's cached composite tail cursor. Mark the
         // target history as structurally changed so incremental readers reset.
-        recordUserMessage(db, sessionId, message.content, createdAt)
+        recordMessageActivity(db, sessionId, message.content, createdAt)
         bumpMessageEpoch(db, sessionId)
         return toStoredMessage(row)
     })
@@ -876,7 +879,7 @@ export function copyMessagesToSession(
                 createdAt,
                 invokedAt: invokedAt ?? null
             })
-            recordUserMessage(db, sessionId, message.content, createdAt)
+            recordMessageActivity(db, sessionId, message.content, createdAt)
             nextSeq += 1
         }
 
@@ -965,6 +968,18 @@ export function getMessagesPage(
     return rows.map(toStoredMessage)
 }
 
+/** Exact persisted source lookup, scoped to the currently authorized session. */
+export function getMessageById(
+    db: Database,
+    sessionId: string,
+    messageId: string
+): StoredMessage | null {
+    const row = prepareCached(db,
+        'SELECT * FROM messages WHERE id = ? AND session_id = ?'
+    ).get(messageId, sessionId) as DbMessageRow | undefined
+    return row ? toStoredMessage(row) : null
+}
+
 /** Current seq for a message that still lives on this session (merge-stable id). */
 export function getMessageSeqById(
     db: Database,
@@ -975,17 +990,6 @@ export function getMessageSeqById(
         'SELECT seq FROM messages WHERE id = ? AND session_id = ?'
     ).get(messageId, sessionId) as { seq: number } | undefined
     return row ? row.seq : null
-}
-
-export function getMessageById(
-    db: Database,
-    sessionId: string,
-    messageId: string
-): StoredMessage | null {
-    const row = db.prepare(
-        'SELECT * FROM messages WHERE id = ? AND session_id = ?'
-    ).get(messageId, sessionId) as DbMessageRow | undefined
-    return row ? toStoredMessage(row) : null
 }
 
 export function getFirstMessages(
@@ -1856,7 +1860,7 @@ export function moveUninvokedScheduledMessages(
         for (const row of rows) {
             nextSeq += 1
             update.run(toSessionId, nextSeq, row.id)
-            recordUserMessage(db, toSessionId, decodeMessageContent(row.content), row.created_at)
+            recordMessageActivity(db, toSessionId, decodeMessageContent(row.content), row.created_at)
         }
         bumpMessageEpoch(db, fromSessionId)
         bumpMessageEpoch(db, toSessionId)
@@ -1908,7 +1912,7 @@ export function moveUninvokedMessages(db: Database, fromSessionId: string, toSes
         const update = prepareCached(db, 'UPDATE messages SET session_id = ?, seq = ? WHERE id = ?')
         for (const row of rows) {
             update.run(toSessionId, ++nextSeq, row.id)
-            recordUserMessage(db, toSessionId, decodeMessageContent(row.content), row.created_at)
+            recordMessageActivity(db, toSessionId, decodeMessageContent(row.content), row.created_at)
         }
         bumpMessageEpoch(db, fromSessionId)
         bumpMessageEpoch(db, toSessionId)
@@ -2004,6 +2008,10 @@ export function mergeSessionMessages(
                     (SELECT last_user_message_at FROM sessions WHERE id = ?))
                 WHERE id = ? AND (SELECT last_user_message_at FROM sessions WHERE id = ?) IS NOT NULL
             `).run(fromSessionId, toSessionId, fromSessionId)
+            prepareCached(db, `UPDATE sessions SET last_activity_at = MAX(COALESCE(last_activity_at, 0),
+                (SELECT last_activity_at FROM sessions WHERE id = ?))
+                WHERE id = ? AND (SELECT last_activity_at FROM sessions WHERE id = ?) IS NOT NULL`)
+                .run(fromSessionId, toSessionId, fromSessionId)
             bumpMessageEpoch(db, fromSessionId)
             bumpMessageEpoch(db, toSessionId)
         }
@@ -2126,7 +2134,7 @@ export function truncateMessagesFromLocalId(
                 createdAt,
                 invokedAt
             })
-            recordUserMessage(db, sessionId, message.content, createdAt)
+            recordMessageActivity(db, sessionId, message.content, createdAt)
             inserted += 1
         }
 
