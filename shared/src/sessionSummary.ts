@@ -125,6 +125,8 @@ export type SessionSummaryMetadata = {
     titleLocked?: boolean
     path: string
     machineId?: string
+    /** Native targets have no runner Machine row; preserve their configured label. */
+    host?: string
     summary?: { text: string }
     promptTitle?: string
     flavor?: string | null
@@ -133,6 +135,7 @@ export type SessionSummaryMetadata = {
     groupLeaderId?: string
     agentSessionId?: string
     codexImportedAt?: number | null
+    nativeCodex?: Metadata['nativeCodex']
     lifecycleState?: string
     /** Structured contribution links (GitHub PRs, …). tiann/hapi#1160. */
     externalRefs?: ExternalRef[]
@@ -193,6 +196,8 @@ export type SessionSummary = {
     createdAt?: number
     /** Original timestamp of the latest user message; absent before any input. */
     lastUserMessageAt?: number
+    /** Latest user input or assistant/reasoning/tool content, excluding presence. */
+    lastActivityAt?: number
     pinned?: boolean
     globalPinned?: boolean
     metadata: SessionSummaryMetadata | null
@@ -480,6 +485,7 @@ export function toSessionSummaryMetadata(metadata: Metadata | null | undefined):
         titleLocked: metadata.titleLocked,
         path: metadata.path,
         machineId: metadata.machineId ?? undefined,
+        ...(metadata.nativeCodex ? { host: metadata.host } : {}),
         summary: metadata.summary ? { text: metadata.summary.text } : undefined,
         promptTitle: metadata.promptTitle,
         flavor: metadata.flavor ?? null,
@@ -487,6 +493,7 @@ export function toSessionSummaryMetadata(metadata: Metadata | null | undefined):
         groupLeaderId: metadata.groupLeaderId,
         agentSessionId: getSummaryAgentSessionId(metadata),
         codexImportedAt: metadata.codexImportedAt,
+        nativeCodex: metadata.nativeCodex,
         lifecycleState: metadata.lifecycleState,
         externalRefs: metadata.externalRefs,
         conversationHistory: metadata.capabilities?.conversationHistory,
@@ -530,6 +537,7 @@ export function toSessionSummary(
         readState: session.readState,
         createdAt: session.createdAt,
         lastUserMessageAt: session.lastUserMessageAt,
+        lastActivityAt: session.lastActivityAt,
         pinned: session.pinned ?? false,
         globalPinned: session.globalPinned ?? false,
         metadata: toSessionSummaryMetadata(session.metadata),

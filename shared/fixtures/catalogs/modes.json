@@ -12,9 +12,14 @@
     "permissionModesByFlavor": {
         "agy": [
             {
-                "label": "Request Review",
+                "label": "AGY Default",
                 "mode": "request-review",
                 "tone": "neutral"
+            },
+            {
+                "label": "Auto",
+                "mode": "auto",
+                "tone": "warning"
             },
             {
                 "label": "Accept Edits",

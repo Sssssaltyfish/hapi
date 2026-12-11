@@ -17,6 +17,7 @@ import { getBuiltinAgentConfigDescriptors } from './agentConfig'
 export const RUNNER_CAPABILITIES = {
     codexSharedRuntime: true as const,
     piExistingSessionResume: true as const,
+    dshExistingSessionResume: true as const,
     agentConfigs: getBuiltinAgentConfigDescriptors()
 }
 
@@ -32,11 +33,13 @@ export const MACHINE_CAPABILITIES = {
     ForkArchivedCodex: 'fork-archived-codex',
     AgentAvailability: RPC_METHODS.AgentAvailability,
     AgentQuotas: RPC_METHODS.AgentQuotas,
+    AgyCommandReport: RPC_METHODS.AgyCommandReport,
     CursorChatStoreStatus: RPC_METHODS.CursorChatStoreStatus,
     StopRunner: RPC_METHODS.StopRunner,
     UsageQuery: RPC_METHODS.UsageQuery,
     /** Read-only file/Git/search RPCs available on the long-lived runner. */
     WorkspaceFileAccess: 'workspace-file-access',
+    SessionFilePreview: 'session-file-preview',
     /** Normalized local-session import transcripts via ListLocalSessions. */
     LocalSessionImport: 'local-session-import',
 } as const
@@ -49,10 +52,12 @@ export const CURRENT_MACHINE_CAPABILITIES: readonly MachineCapability[] = [
     MACHINE_CAPABILITIES.ForkArchivedCodex,
     MACHINE_CAPABILITIES.AgentAvailability,
     MACHINE_CAPABILITIES.AgentQuotas,
+    MACHINE_CAPABILITIES.AgyCommandReport,
     MACHINE_CAPABILITIES.CursorChatStoreStatus,
     MACHINE_CAPABILITIES.StopRunner,
     MACHINE_CAPABILITIES.UsageQuery,
     MACHINE_CAPABILITIES.WorkspaceFileAccess,
+    MACHINE_CAPABILITIES.SessionFilePreview,
     MACHINE_CAPABILITIES.LocalSessionImport,
 ]
 

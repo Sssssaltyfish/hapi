@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { DesktopRelayClientEvents, DesktopRelayServerEvents } from './codexDesktopRelay'
 import type { CodexCollaborationMode, PermissionMode } from './modes'
 import type { CopilotAgentMode } from './copilotModes'
 import type { SessionEndReason } from './schemas'
@@ -233,7 +234,7 @@ export type MachineUpdateStateAck = {
     runnerState: unknown | null
 }
 
-export interface ServerToClientEvents {
+export interface ServerToClientEvents extends DesktopRelayServerEvents {
     update: (data: Update, ack?: (response: CancelQueuedMessageAck & { accepted?: boolean }) => void) => void
     'rpc-request': (data: { method: string; params: string }, callback: (response: string) => void) => void
     'terminal:open': (data: TerminalOpenPayload) => void
@@ -251,7 +252,7 @@ export interface ServerToClientEvents {
     error: (data: { message: string; code?: SocketErrorReason; scope?: 'session' | 'machine'; id?: string }) => void
 }
 
-export interface ClientToServerEvents {
+export interface ClientToServerEvents extends DesktopRelayClientEvents {
     // createdAt: optional client-provided timestamp (epoch ms) for the entry's
     // own origin time (e.g. a Claude transcript entry's timestamp). Currently
     // only honored by the hub for agent messages (no localId) — see
@@ -286,7 +287,7 @@ export interface ClientToServerEvents {
         processStartMarker?: string
         time: number
     }) => void
-    'messages-consumed': (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean }) => void
+    'messages-consumed': (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean; invokedAt?: number }) => void
     'messages-indeterminate': (data: { sid: string; localIds: string[] }) => void
     /** Native shared-engine queue projection. null = positively acknowledged removal. */
     'native-queue-message': (data: { sid: string; localId: string; text: string | null }) => void

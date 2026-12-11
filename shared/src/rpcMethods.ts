@@ -8,6 +8,7 @@ export const RPC_METHODS = {
     Abort: 'abort',
     Switch: 'switch',
     SetSessionConfig: 'set-session-config',
+    SetSessionConfigOption: 'set-session-config-option',
     KillSession: 'killSession',
     HandoffLocal: 'handoff-local',
     SpawnHappySession: 'spawn-happy-session',
@@ -17,12 +18,14 @@ export const RPC_METHODS = {
     PathExists: 'path-exists',
     AgentAvailability: 'agent-availability',
     AgentQuotas: 'agent-quotas',
+    AgyCommandReport: 'agy-command-report',
     CursorChatStoreStatus: 'cursor-chat-store-status',
     GitStatus: 'git-status',
     GitDiffNumstat: 'git-diff-numstat',
     GitDiffFile: 'git-diff-file',
     ReadFile: 'readFile',
     ReadGeneratedImage: 'readGeneratedImage',
+    ReadMedia: 'readMedia',
     WriteFile: 'writeFile',
     ListDirectory: 'listDirectory',
     StatFiles: 'statFiles',
@@ -85,7 +88,10 @@ export const RPC_METHODS = {
     UsageQuery: 'usage-query',
     ClearConversation: 'clear-conversation',
     ImplementCodexPlan: 'implement-codex-plan',
-    BridgeModelError: 'bridge-model-error'
+    BridgeModelError: 'bridge-model-error',
+    CodexGoalControl: 'codex-goal-control',
+    SideQuestion: 'side-question',
+    CancelSideQuestion: 'cancel-side-question',
 } as const
 
 export const RPC_TARGET_MISSING_ERROR_CODE = 'rpc_target_missing' as const

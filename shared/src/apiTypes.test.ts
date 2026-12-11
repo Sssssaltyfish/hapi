@@ -190,6 +190,8 @@ describe('UpdateHubSettingsRequestSchema refine survival', () => {
         autoBridgeTransientModelErrors: true,
         translateInputByDefault: true,
         followUpDefault: 'queue',
+        modelFilters: { agy: ['gemini-*'] },
+        modelFilterRegexes: { claude: '^claude-' },
         agentTitlePolicy: 'name_once',
         peerSpawnDefaults: { agent: 'claude' },
         sessionStartTimeoutMs: 60_000

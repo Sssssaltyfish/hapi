@@ -24,6 +24,12 @@ export const AGENT_MESSAGE_PAYLOAD_TYPE = 'codex' as const
 
 export const AgentFlavorSchema = z.enum(AGENT_FLAVORS)
 
+// Native Codex exposes these independently from the sandbox permission policy.
+export const CODEX_APPROVAL_POLICIES = ['on-request', 'untrusted', 'never'] as const
+export type CodexApprovalPolicy = typeof CODEX_APPROVAL_POLICIES[number]
+export const CODEX_APPROVALS_REVIEWERS = ['user', 'auto_review'] as const
+export type CodexApprovalsReviewer = typeof CODEX_APPROVALS_REVIEWERS[number]
+
 export const CODEX_COLLABORATION_MODES = ['default', 'plan'] as const
 export type CodexCollaborationMode = typeof CODEX_COLLABORATION_MODES[number]
 
@@ -57,7 +63,7 @@ export const PERMISSION_MODE_LABELS: Record<PermissionMode, string> = {
     'read-only': 'Read Only',
     'safe-yolo': 'Safe Yolo',
     yolo: 'Yolo',
-    'request-review': 'Request Review',
+    'request-review': 'AGY Default',
     'always-proceed': 'Always Proceed'
 }
 
@@ -115,6 +121,30 @@ export function getPermissionModeOptionsForFlavor(flavor?: string | null): Permi
     }))
 }
 
+type PermissionModeSessionMetadata = {
+    flavor?: string | null
+    capabilities?: {
+        concurrentClients?: boolean
+        permissionModes?: readonly PermissionMode[]
+    } | null
+}
+
+/** A session may narrow its provider's catalog, including disabling switching. */
+export function getPermissionModesForSession(metadata?: PermissionModeSessionMetadata | null): readonly PermissionMode[] {
+    return getPermissionModesForFlavor(metadata?.flavor).filter(mode =>
+        (!metadata?.capabilities?.concurrentClients || mode !== 'safe-yolo')
+        && (metadata?.capabilities?.permissionModes === undefined || metadata.capabilities.permissionModes.includes(mode))
+    )
+}
+
+export function getPermissionModeOptionsForSession(metadata?: PermissionModeSessionMetadata | null): PermissionModeOption[] {
+    return getPermissionModesForSession(metadata).map(mode => ({
+        mode,
+        label: getPermissionModeLabel(mode),
+        tone: getPermissionModeTone(mode)
+    }))
+}
+
 export function getCodexCollaborationModeOptions(): CodexCollaborationModeOption[] {
     return CODEX_COLLABORATION_MODES.map((mode) => ({
         mode,
@@ -126,7 +156,7 @@ export type SteeringSessionMetadata = {
     flavor?: string | null
     cursorSessionId?: string | null
     cursorSessionProtocol?: 'acp' | 'stream-json' | null
-    agyProtocol?: 'acp' | null
+    capabilities?: { steering?: boolean }
 }
 
 export type SteeringSessionState = {

@@ -106,7 +106,9 @@ export const HubSettingsResponseSchema = z.object({
     followUpDefault: MessageDeliveryModeSchema.optional(),
     /** Agent title naming vs renaming policy (default allow_rename). */
     agentTitlePolicy: AgentTitlePolicySchema,
-    peerSpawnDefaults: ResolvedPeerSpawnDefaultsSchema
+    peerSpawnDefaults: ResolvedPeerSpawnDefaultsSchema,
+    modelFilters: z.record(z.string(), z.array(z.string())).optional(),
+    modelFilterRegexes: z.record(z.string(), z.string()).optional()
 })
 
 export type HubSettingsResponse = z.infer<typeof HubSettingsResponseSchema>
@@ -119,6 +121,8 @@ export const UpdateHubSettingsRequestSchema = z
         translateInputByDefault: z.boolean().optional(),
         followUpDefault: MessageDeliveryModeSchema.optional(),
         agentTitlePolicy: AgentTitlePolicySchema.optional(),
+        modelFilters: z.record(z.string(), z.array(z.string())).optional(),
+        modelFilterRegexes: z.partialRecord(AgentFlavorSchema.or(z.literal('codex-native')), z.string()).optional(),
         peerSpawnDefaults: PeerSpawnDefaultsSchema.optional()
     })
     .refine(
@@ -129,6 +133,8 @@ export const UpdateHubSettingsRequestSchema = z
             || data.translateInputByDefault !== undefined
             || data.followUpDefault !== undefined
             || data.agentTitlePolicy !== undefined
+            || data.modelFilters !== undefined
+            || data.modelFilterRegexes !== undefined
             || data.peerSpawnDefaults !== undefined,
         { message: 'At least one hub setting field is required' }
     )
@@ -165,8 +171,17 @@ export type AuthResponse = {
     }
 }
 
-/** `hubGeneration`: see `SessionCache.hubGeneration` (#1717 cold-review round 29). */
-export type SessionsResponse = { sessions: SessionSummary[]; serverTime?: number; hubGeneration?: string }
+export type SessionsResponse = {
+    hubGeneration?: string
+    serverTime?: number
+    sessions: SessionSummary[]
+    nativePagination?: Array<{
+        endpointId: string
+        nextCursor: string | null
+        available: boolean
+        error?: string
+    }>
+}
 export type ScratchlistSessionIdsResponse = { sessionIds: string[] }
 export type SessionContentMatch = {
     messageId: string
@@ -1218,6 +1233,18 @@ export type GeneratedImageResponse = {
     error?: string
 }
 
+export const MEDIA_CHUNK_BYTES = 256 * 1024
+
+export type MediaSource = { path: string } | { generatedImageId: string }
+
+export type ReadMediaRequest = MediaSource & {
+    range?: { offset: number; length: number; version: string }
+}
+
+export type ReadMediaResponse =
+    | { success: true; size: number; version: string; mimeType?: string; content?: string }
+    | { success: false; error: string }
+
 export type UploadFileResponse = {
     success: boolean
     path?: string
@@ -1303,6 +1330,7 @@ export type WorkspaceReadFileRequest = {
     cwd: string
     path: string
     maxBytes?: number
+    sessionPreview?: boolean
 }
 
 export type WorkspaceListDirectoryRequest = {
@@ -1571,6 +1599,8 @@ export type SlashCommand = {
 export type SlashCommandsResponse = {
     success: boolean
     commands?: SlashCommand[]
+    /** Read-only AGY rule catalog from the active runner's documented scopes. */
+    rules?: Array<{ name: string; path: string; scope: 'workspace' | 'global' }>
     error?: string
 }
 

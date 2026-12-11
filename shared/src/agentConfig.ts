@@ -50,6 +50,21 @@ export const AgentConfigDescriptorSchema = z.object({
 })
 export type AgentConfigDescriptor = z.infer<typeof AgentConfigDescriptorSchema>
 
+/** Opaque values and presentation supplied by the running agent, including plugins. */
+export const SessionConfigOptionSchema = z.object({
+    id: z.string().min(1),
+    name: z.string().optional(),
+    category: z.string().optional(),
+    currentValue: z.string().optional(),
+    selectedValue: z.string().optional(),
+    options: z.array(z.object({ value: z.string().min(1), name: z.string().optional(), description: z.string().optional() }))
+})
+export type SessionConfigOption = z.infer<typeof SessionConfigOptionSchema>
+export const SessionConfigOptionRequestSchema = z.object({
+    configId: z.string().min(1).max(500),
+    value: z.string().min(1).max(8192)
+}).strict()
+
 const PERMISSION: AgentConfigFieldDescriptor = {
     id: 'permission', section: 'permission', kind: 'select', optionSource: 'static', availability: 'both'
 }
@@ -61,11 +76,13 @@ const MANAGED_PERMISSION: AgentConfigFieldDescriptor = {
     unavailableReason: 'Managed by agent'
 }
 
-function fields(...fields: AgentConfigFieldDescriptor[]): AgentConfigFieldDescriptor[] {
-    return fields
-}
-
 function descriptorFields(flavor: AgentFlavor): AgentConfigFieldDescriptor[] {
+    // DSH publishes both catalogs only after the ACP session starts.
+    if (flavor === 'dsh') {
+        return (['effort', 'permission'] as const).map(id => ({
+            id, section: id, kind: 'select', optionSource: 'session', availability: 'session'
+        }))
+    }
     const built: AgentConfigFieldDescriptor[] = []
     const model = getModelConfigField(flavor)
     if (model) {
@@ -79,7 +96,7 @@ function descriptorFields(flavor: AgentFlavor): AgentConfigFieldDescriptor[] {
     for (const { id, kind, optionSource } of getSettingsConfigFields(flavor)) {
         built.push({ id, section: 'settings', kind, optionSource, availability: 'both' })
     }
-    return fields(...built)
+    return built
 }
 
 const BUILTIN_DESCRIPTORS = Object.fromEntries(

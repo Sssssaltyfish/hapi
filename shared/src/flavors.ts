@@ -146,11 +146,6 @@ function defineFlavor<
     }
 }
 
-// Only sessions running on agy acp can steer.
-function isAgyAcpSession(metadata: SteeringSessionMetadata): boolean {
-    return metadata.agyProtocol === 'acp'
-}
-
 // Legacy stream-json sessions cannot steer, including pre-ACP sessions with only an id.
 function isCursorAcpSession(metadata: SteeringSessionMetadata): boolean {
     return metadata.cursorSessionProtocol !== 'stream-json'
@@ -164,20 +159,20 @@ const agy = defineFlavor({
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: true, launchGatedBySelectedModel: true },
     permissionReplyStyle: 'generic',
-    permissionModes: ['request-review', 'acceptEdits', 'plan', 'always-proceed'],
+    permissionModes: ['request-review', 'auto', 'acceptEdits', 'plan', 'always-proceed'],
     launchPermissionModes: null,
     decisionToolNamePrefix: null,
     ownPermissionFormState: false,
     migratesYoloToggle: true,
     creatable: true,
     // Concurrent ACP `session/prompt` (`agy acp`); agy answers the interrupted request at once and folds the steer in after any running tool call finishes.
-    steering: { activeTurnState: 'steeringActive', supportsSession: isAgyAcpSession },
+    steering: { activeTurnState: 'steeringActive' },
 })
 
 const claude = defineFlavor({
     label: 'Claude',
     supportsModelChange: true,
-    modelField: { kind: 'select', optionSource: 'static' },
+    modelField: { kind: 'select', optionSource: 'machine' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'static' }, displayWireField: 'effort', defaultWhenUnset: true, withModelChange: true, launchGatedBySelectedModel: false },
     permissionReplyStyle: 'allowTools',
@@ -510,7 +505,8 @@ export function isSteeringSupportedForFlavor(flavor?: string | null): boolean {
  */
 export function isSteeringSupportedForSession(metadata?: SteeringSessionMetadata | null): boolean {
     const capability = getSteeringCapability(metadata?.flavor)
-    return capability !== null && (capability.supportsSession?.(metadata ?? {}) ?? true)
+    if (!capability) return metadata?.capabilities?.steering === true
+    return metadata?.capabilities?.steering !== false && (capability.supportsSession?.(metadata ?? {}) ?? true)
 }
 
 /**

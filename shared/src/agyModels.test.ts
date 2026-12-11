@@ -36,6 +36,13 @@ describe('getAgyModelChoices', () => {
         ])
     })
 
+    test('groups the Neon base and its one published XHigh variant', () => {
+        expect(getAgyModelChoices([
+            { modelId: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+            { modelId: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)' }
+        ])).toEqual([{ modelId: 'gemini-4-neon', name: 'Gemini 4 Neon', supportedEfforts: ['xhigh'] }])
+    })
+
     test('keeps single variants, thinking models and custom models unchanged', () => {
         expect(getAgyModelChoices([
             { modelId: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' },
