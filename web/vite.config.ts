@@ -40,12 +40,36 @@ function readAppVersion(): string {
 }
 
 function getVendorChunkName(id: string): string | undefined {
+    // Both React and assistant-ui import Rollup's CommonJS interop helpers.
+    // Placing them in assistant-ui makes React depend on its own consumer.
+    if (id === '\0commonjsHelpers.js') return 'vendor-interop'
+
+    // Keep translation catalogs out of the application entry while precaching
+    // every supported locale for offline language changes.
+    const locale = id.match(/\/src\/lib\/locales\/(en|ja|ru|zh-CN)\.ts$/)
+    if (locale) return `locale-${locale[1]}`
+
+    // The protocol is shared by all routes and has no dependency on the UI.
+    if (id.includes('/shared/src/')) return 'protocol'
+
     if (!id.includes('/node_modules/')) {
         return undefined
     }
 
     const grammar = id.match(/\/node_modules\/@shikijs\/(?:langs|themes)\/dist\/([^/]+)\.mjs$/)
     if (grammar) return `shiki-${grammar[1]}`
+
+    // Math, syntax highlighting and schema validation otherwise accumulate in
+    // the entry alongside React. Separate stable dependency groups so the
+    // complete offline shell fits Workbox's per-file limit.
+    if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(id)) return 'vendor-react'
+    if (id.includes('/node_modules/katex/')) return 'vendor-math'
+    if (id.includes('/node_modules/zod/')) return 'vendor-schema'
+    if (id.includes('/node_modules/re2js/')) return 'vendor-re2'
+    if (id.includes('/node_modules/@tanstack/')) return 'vendor-router'
+    if (/\/node_modules\/(?:@shikijs\/|shiki\/|oniguruma-to-es\/|regex(?:-[^/]+)?\/)/.test(id)) {
+        return 'vendor-syntax'
+    }
 
     if (id.includes('/node_modules/@xterm/')) {
         return 'vendor-terminal'
@@ -230,12 +254,10 @@ export default defineConfig({
                 // upgrade gets a new precache key that refreshes existing
                 // installations instead of surviving worker updates forever.
                 dontCacheBustURLsMatching: /^assets\/(?!fonts\/)/,
-                // Optional syntax grammars are cached after use, not during PWA installation.
-                globIgnores: ['**/shiki-*.js'],
-                // The SPA entry contains the complete multi-agent control surface.
-                // Keep it available offline after adding Pi history import instead
-                // of silently dropping the entry chunk from the PWA precache.
-                maximumFileSizeToCacheInBytes: 3 * 1024 * 1024
+                // Optional syntax grammars are cached after use.
+                globIgnores: ['**/node_modules/**/*', '**/shiki-*.js'],
+                // Fail the build if a required offline asset grows past the cache budget.
+                maximumFileSizeToCacheInBytes: 2 * 1024 * 1024
             },
             devOptions: {
                 enabled: true,

@@ -1,5 +1,4 @@
-import type { AttachmentMetadata } from '@/types/api'
-import type { ChatBlock, ChatToolCall, ToolPermission } from '@/chat/types'
+import type { ChatBlock, ChatToolCall, MessageAttachment, ToolPermission } from '@/chat/types'
 import type { LatestUsage } from '@/chat/reducer'
 import type { VisibleChatBlock } from '@/chat/toolGroups'
 
@@ -21,7 +20,7 @@ function withOptional(target: JsonObject, key: string, value: unknown): void {
     }
 }
 
-function projectAttachments(attachments: AttachmentMetadata[] | undefined): JsonObject[] | undefined {
+function projectAttachments(attachments: MessageAttachment[] | undefined): JsonObject[] | undefined {
     if (!attachments || attachments.length === 0) return undefined
     // previewUrl is a web-serving convenience — dropped.
     return attachments.map((attachment) => ({

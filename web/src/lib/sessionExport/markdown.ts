@@ -110,7 +110,7 @@ function formatNormalizedMessage(message: NormalizedMessage): string | null {
     const timestamp = formatTimestamp(message.createdAt)
     if (message.role === 'user') {
         const attachments = message.content.attachments?.length
-            ? `\n\n${message.content.attachments.map((attachment) => `- Attachment: ${attachment.filename} (${attachment.mimeType}, ${attachment.size} bytes)`).join('\n')}`
+            ? `\n\n${message.content.attachments.map((attachment) => `- Attachment: ${attachment.filename} (${attachment.mimeType}${attachment.size === undefined ? '' : `, ${attachment.size} bytes`})`).join('\n')}`
             : ''
         return `## User\n\n_Time: ${timestamp}_\n\n${message.content.text}${attachments}`
     }
