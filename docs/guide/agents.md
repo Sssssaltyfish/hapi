@@ -17,14 +17,14 @@ agent's integration; their supported syntax varies by agent.
 | Agent | Command | Integration | Local | Remote | Permission modes | Resume |
 |-------|---------|-------------|:-----:|:------:|------------------|:------:|
 | Claude Code | `hapi claude` | Terminal wrapper (local) + `claude` in stream-json mode (remote) | ✓ | ✓ | `default` `acceptEdits` `auto` `bypassPermissions` `plan` | ✓ |
-| Codex | `hapi codex` | Native terminal + `codex app-server` (Codex 0.154.0+) | ✓ | ✓ | `default` `read-only` `autoReview` `yolo` (+ `plan` collaboration mode) | ✓ |
+| Codex | `hapi codex` or configured Desktop connection | Managed terminal/app-server or Desktop-owned native daemon | ✓ | ✓ | Managed: `default` `read-only` `autoReview` `yolo`; Desktop: native policy | ✓ |
 | Cursor Agent | `hapi cursor` | ACP (`agent acp`); legacy stream-json resume | ✓ | ✓ | `default` `plan` `ask` `debug` `autoReview` `yolo` | ✓ |
 | Grok Build | `hapi grok` | ACP (`grok agent stdio`) | ✓ | ✓ | `default` `auto` `plan` `bypassPermissions` | ✓ |
 | GitHub Copilot | `hapi copilot` | ACP (`copilot --acp --stdio`) | ✓ | ✓ | `default` `read-only` `safe-yolo` `yolo` | ✓ |
 | Kimi | `hapi kimi` | ACP (`kimi acp`) | ✓ | ✓ | `default` `read-only` `safe-yolo` `yolo` | ✓ |
 | OpenCode | `hapi opencode` | ACP (`opencode acp`) | ✓ | ✓ | `default` `plan` `yolo` | ✓ |
-| DeepSeek Harness | `hapi dsh` | ACP (`dsh --profile acp` or configured server) | — | ✓ | Managed by DSH ACP composition | ✓* |
-| Antigravity (agy) | `hapi agy` | ACP (`agy acp`, agy 1.5.0+); persistent stream-json for older agy | — | ✓ | `request-review` `acceptEdits` `plan` `always-proceed` | ✓ |
+| DeepSeek Harness | `hapi dsh` | ACP (`dsh --profile acp` or configured server) | — | ✓ | Runtime permission presets advertised by the server | ✓* |
+| Antigravity (agy) | `hapi agy` | ACP (`agy acp`, agy 1.5.0+) | — | ✓ | `request-review` `auto` `acceptEdits` `plan` `always-proceed` | ✓ |
 | Pi | `hapi pi` | `pi --mode rpc` (JSON-line RPC over stdio) | — | ✓ | none (always auto-approve) | ✓ |
 | Gemini CLI | — | **Removed** — Google sunset the consumer Gemini CLI (2026-06-18) | — | — | — | — |
 
@@ -37,13 +37,13 @@ Steer, effort and history controls apply to sessions under remote control. The w
 | Agent | Steer | Effort switch | Fork / rewind | Branch | Import local history |
 |-------|:-----:|:-------------:|:-------------:|:------:|:--------------------:|
 | Claude Code | ✓ | ✓ | Fork current point | ✓ | ✓ |
-| Codex | ✓ | ✓ (reasoning effort) | Fork (no rewind) | ✓ | ✓ |
+| Codex | ✓ | ✓ (reasoning effort) | Managed: fork; Desktop controls for native | Managed: ✓ | Managed import or native existing-chat picker |
 | Cursor Agent | ✓ (ACP sessions) | — | — | — | — |
 | Grok Build | — | ✓ | Probed | — | — |
 | GitHub Copilot | — | ✓ | — | — | — |
 | Kimi | — | ✓ | — | — | — |
 | OpenCode | ✓ | ✓ (reasoning effort) | Probed (OpenCode v2) | — | ✓ |
-| DeepSeek Harness | — | — | — | — | — |
+| DeepSeek Harness | Probed | ✓ (advertised reasoning choices) | — | — | — |
 | Antigravity | ✓ (ACP sessions) | ✓ | — | — | — |
 | Pi | ✓ | ✓ | Probed | — | ✓ |
 
@@ -57,7 +57,7 @@ Source: `STEERING_SUPPORTED_FLAVORS` in `shared/src/modes.ts`, `shared/src/flavo
 
 ### ACP
 
-Most remote integrations speak the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) over stdio through a shared HAPI backend. ACP gives remote sessions bidirectional permission approval, plan/todo updates, question UI, model catalogs, and session resume via `session/load`. Cursor, Grok, Copilot, Kimi, OpenCode, Antigravity, and DeepSeek Harness remote sessions all run over ACP. DSH's official ACP server is automation-focused and currently supports committed assistant output, cancellation, one-shot permissions, native session resume via `session/resume`, and per-turn model switching through `session/set_config_option`; it does not provide MCP injection or live tool/reasoning telemetry. Legacy or incompatible DSH ACP servers fall back to a fresh session when native resume is unavailable.
+Most remote integrations speak the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) over stdio through a shared HAPI backend. Individual servers advertise their supported permissions, plan/todo updates, questions, model catalogs, and session resume. Cursor, Grok, Copilot, Kimi, OpenCode, Antigravity, and DeepSeek Harness remote sessions all run over ACP. DSH uses native `session/resume`, model/reasoning configuration through `session/set_config_option`, and client MCP mounts. HAPI extends the default DSH launcher through a temporary plugin for runtime permission presets, commands, steering, and streaming reasoning. Custom launchers expose the capabilities their server advertises.
 
 ### Permission modes
 
@@ -374,9 +374,12 @@ path to the server named by `HAPI_DSH_ACP_COMMAND`; on the default official CLI
 `--profile acp`.
 
 ```bash
-npm install -g @deepseek-ai/dsh@0.2.0-rc.2
+npm install -g @deepseek-ai/dsh@0.2.2-rc.5
 hapi dsh
 ```
+
+The default plugin integration was checked with DSH `0.2.2-rc.5`; this is a
+verified version, rather than a claim about the oldest compatible release.
 
 The standalone legacy demo is still published as `@deepseek-ai/dsh-acp-demo`; use
 it through an explicit override and an exact version such as `0.1.0-rc.7` rather
@@ -398,40 +401,63 @@ hapi dsh
 DSH sessions are remote-only. With a persistent DSH ACP profile, HAPI stores the
 native DSH session id and restores model context with `session/resume` after a
 restart or archive. The resume call does not replay the transcript; HAPI's Hub
-message history remains the source for the chat UI. HAPI does not inject MCP
-servers. Model selection is available: the DSH composition's model catalog is
-exposed through the session RPC `ListDshModels` and applied per turn with ACP
-`session/set_config_option`. Effort pickers are not exposed because the
-official ACP contract leaves that surface to the DSH composition. Pending
-one-shot permission requests remain answerable in the standard HAPI UI, but
-the ACP composition owns the overall permission policy. A legacy or
-fresh-session-only server falls back to a new session and surfaces that outcome
-in the chat.
+message history remains the source for the chat UI. Reusing an existing HAPI
+session requires the exact native session to resume. A legacy or incompatible
+server can instead start a fresh conversation and report that outcome.
+
+Model selection uses the composition's catalog through `ListDshModels` and ACP
+`session/set_config_option`. The composer and session settings expose the current
+model's advertised reasoning choices. Each queued message retains its selected
+effort, which HAPI applies before sending the prompt. Reasoning choices refresh
+when DSH reports the new model's configuration.
+
+For the default official launcher, HAPI adds a temporary Cordis plugin around
+the upstream ACP transport. It exposes DSH's live permission presets, native
+commands and steering when supported, and forwards reasoning previews from the
+public agent stream. Committed reasoning replaces the matching preview;
+cancelled or retried attempts retain only the preview already shown, separately
+from the next attempt. The upstream implementation still handles prompts and
+permission decisions. No installed package or persistent profile is edited.
+
+Settings shows reported permission presets, including configured entries and
+live plugin contributions. Each sent message captures its selected permission
+values; changing Settings does not rewrite messages already queued. A rejected
+or withdrawn preset prevents that message from reaching the model and surfaces
+an error. One-shot permission requests remain answerable in HAPI.
+
+`HAPI_DSH_ACP_COMMAND` and `HAPI_DSH_ACP_ARGS_JSON` launchers bypass the default
+plugin and keep their own contract. HAPI exposes their reported capabilities and
+configuration options. DSH's native Web `/permission` command is not performed
+by sending that text to the model. See the official
+[permission preset service](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/interaction/permission-presets/README.md)
+and [ACP contract](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md).
 
 `*` Resume requires a DSH ACP server that implements `session/resume`.
 
 HAPI's `$` skill menu for DSH sessions reads the same skill roots DSH's own
 skill filesystem uses: `$DSH_HOME/skills` (`~/.dsh/skills` by default), the
 project's `.dsh/skills`, and the shared `~/.agents/skills` / `.agents/skills`
-directories. Since the ACP composition accepts no client-supplied MCP servers,
-HAPI's `skill_lookup` bridge is not available to DSH sessions; a skill named in
-the prompt is loaded by DSH through its own `skill` tool and catalog.
+directories. HAPI mounts its MCP bridge, including `skill_lookup`, when creating
+or reestablishing an ACP session on servers that support client MCP mounts. DSH
+also retains its own native `skill` tool and catalog.
 
 ## Other agents
 
-- **Claude Code** (`hapi claude`) — local sessions wrap the native TUI; remote sessions run the `claude` CLI with stream-json input/output. In remote sessions you can **Steer** a queued message into the running turn (Claude folds it in at the next tool boundary) and change the effort level without restarting Claude. [Claude Code docs](https://docs.anthropic.com/en/docs/claude-code)
-- **Codex** (`hapi codex`) — OpenAI's Codex CLI, with terminal/Web control and a dedicated `plan` mode. See [Codex shared sessions](./codex-shared-sessions.md) for resume, terminal-exit behavior, and launch options. [openai/codex](https://github.com/openai/codex)
+- **Claude Code** (`hapi claude`) — local sessions wrap the native TUI; remote sessions run the `claude` CLI with stream-json input/output. In remote sessions you can **Steer** a queued message into the running turn (Claude folds it in at the next tool boundary) and change the effort level without restarting Claude. Main-agent thinking previews stream when provided, and committed thinking replaces its preview. Local transcript scanning receives completed blocks. [Claude Code docs](https://docs.anthropic.com/en/docs/claude-code)
+- **Codex** (`hapi codex`) — OpenAI's Codex CLI, with simultaneous terminal/Web control and a dedicated `plan` mode. Managed sessions retain their owned app-server and Runner lifecycle. See [Codex shared sessions](./codex-shared-sessions.md). [openai/codex](https://github.com/openai/codex)
 
-  The composer remembers and toggles **fast mode** (Codex's fast service tier) for remote sessions. Remote sessions also load the MCP servers configured in your Codex config alongside HAPI's own tools. To use a custom model catalog, set `HAPI_CODEX_MODEL_CATALOG_JSON` to an absolute path (or `~/…`); HAPI passes it to Codex as `model_catalog_json` unless you already pass that setting with `-c`.
+  Desktop connections on macOS, Windows and WSL use the single [Native Codex bridge](./codex-native.md). Desktop owns those conversations, execution, native input queue, settings, credentials, MCP and lifecycle. Choose an existing conversation or create one on a configured native machine.
+
+  Managed remote sessions keep configured Codex MCP servers alongside HAPI's tools and support fast mode. `HAPI_CODEX_MODEL_CATALOG_JSON` supplies a custom catalog for managed launches; an explicit `-c model_catalog_json=…` takes precedence. Desktop connections use their daemon's configuration and catalog.
 - **GitHub Copilot** (`hapi copilot`) — Copilot CLI over ACP (`copilot --acp --stdio`). Remote sessions can pick a reasoning effort in the composer when the active model offers one; HAPI applies it before the next turn through ACP `session/set_config_option`. [GitHub Copilot](https://github.com/features/copilot)
 - **Kimi** (`hapi kimi`) — Moonshot AI's Kimi CLI over ACP (`kimi acp`). Remote sessions can pick a thinking level in the composer when the active model offers one; HAPI applies it before the next turn through ACP `session/set_config_option`. [MoonshotAI/kimi-cli](https://github.com/MoonshotAI/kimi-cli)
 - **OpenCode** (`hapi opencode`) — the open-source OpenCode agent over ACP (`opencode acp`). Remote sessions support **Steer**; on OpenCode v2, steered messages are delivered at the next step boundary, and HAPI can fork and rewind the conversation through OpenCode's native history. Remote sessions on Windows with OpenCode v2 support `/compact` and show upstream retry status in the chat. Local OpenCode sessions can be imported into HAPI ([Import local sessions](./import-local-sessions.md)). [opencode.ai](https://opencode.ai)
 - **Antigravity** (`hapi agy`) — Google's Antigravity CLI (`agy`) over ACP
-  (`agy acp`, added in agy 1.5.0). HAPI checks `agy --version` when the
-  session starts; older agy releases, an agy whose version cannot be read,
-  and an `agy acp` that fails to start keep the previous persistent
-  stream-json integration (no approval prompts in
-  HAPI: tools without an allow-rule in agy's `settings.json` are auto-denied).
+  (`agy acp`, added in agy 1.5.0). Use an ACP-capable agy installation.
+  An unavailable or incompatible ACP server produces an explicit startup error
+  with provider details and the required version; install or update agy before
+  retrying. A saved conversation resumes through ACP. If a compatible backend
+  cannot resume its saved ID, HAPI reports that it opened a new conversation.
 
   **Experimental:** HAPI makes agy usable, but Antigravity/agy itself has
   protocol and runtime limitations that can affect reliability and usability.
@@ -458,7 +484,10 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   commands and edits without asking, so HAPI shows no approval prompts; set
   it to `request-review` in agy to approve each command and edit from HAPI.
   HAPI cannot override this per session. `acceptEdits` is agy's
-  `accept-edits` mode, which also runs edits without asking, and `plan` is
+  `accept-edits` mode, which also runs edits without asking. `auto` selects
+  agy's native automatic review mode when the installed server supports it;
+  unavailable Auto returns the provider's error without changing permission
+  mode. `plan` is
   agy's `plan` mode, which writes a plan instead of running commands or
   edits. `always-proceed` approves every request automatically, including
   one a PreToolUse hook marks `force_ask` (agy does not tell HAPI a request

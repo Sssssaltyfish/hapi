@@ -23,124 +23,58 @@ has since changed. A compatible runner is required when one is already running.
 Update CLI, Runner and Hub together: the Hub must preserve shared pending input
 on execution exit rather than applying the legacy session-end queue sweep.
 
-## Experimental external desktop bridge (macOS)
+## Desktop connections
 
-An **owned** execution (`hapi codex`) and a bridge to a desktop app-server can
-coexist. They are independent: the bridge uses the desktop daemon and cannot
-stop it. Desktop sync is opt-in; starting HAPI or its Runner alone does not
-discover or adopt desktop threads.
+Desktop-owned Codex conversations use the [Native Codex bridge](./codex-native.md)
+on macOS, Windows and WSL. The Hub keeps one namespace-scoped native endpoint
+registry and native conversation identity for those connections. Automatic
+Desktop discovery and explicit attachment select that same endpoint and thread;
+they do not create a second stored HAPI transcript or queue.
 
-### One-time ChatGPT desktop setup
+Managed `hapi codex` sessions retain the owned app-server lifecycle described
+below. They are independent of the Desktop-owned daemon. Desktop connections
+never start an owned replacement when their daemon is unavailable.
 
-On macOS, with a compatible `/Applications/ChatGPT.app`, the default `~/.codex`
-directory, and a saved connection to a running HAPI Hub, run as your logged-in
-user (no `sudo`). Save your HAPI token with `hapi auth login` if it was only set
-in your terminal environment.
+Configure a native machine through Settings → Machines or the Hub environment.
+The existing-chat picker chooses conversations and workspaces. Native history
+uses bounded item pages and live subscriptions; Desktop remains authoritative
+for messages, native queue state, settings, permissions, questions and execution.
+HAPI keeps authentication, connection configuration, display preferences and
+explicit aliases for old URLs. See [native configuration and controls](./codex-native.md).
 
-```bash
-hapi codex-desktop setup --restart
-```
+On macOS, `hapi codex-desktop setup [--restart]` prepares the compatible ChatGPT
+Desktop local daemon and enables the login integration. `--restart` explicitly
+allows reopening ChatGPT. `hapi codex-desktop remove [--restart]` removes the
+integration. Desktop ownership and the native daemon lifecycle remain with
+Desktop. Platform setup details depend on the installed Desktop build; Windows
+and WSL use configured native connections to their existing daemon.
 
-This starts the bundled Codex daemon, sets `CODEX_APP_SERVER_USE_LOCAL_DAEMON=1`
-in your GUI login environment, and installs a per-user LaunchAgent to run
-desktop sync now and at future GUI logins. It uses your saved HAPI settings,
-not terminal-only credentials. The launch setting applies to the GUI login
-session; existing custom GUI Codex overrides are not overwritten.
-Use `--restart` only when ready to quit ChatGPT. Without it, quit and reopen
-ChatGPT yourself; setup will not interrupt the GUI. If macOS restores ChatGPT
-before the daemon is ready at login, quit and reopen it once.
-
-Open a **Codex** conversation in ChatGPT and it appears automatically in HAPI.
-Already-loaded conversations and ones opened later are eligible. Desktop and
-HAPI clients can send messages to the same thread; reconnect reuses the same
-HAPI conversation. HAPI does not import unopened desktop history, cloud ChatGPT
-chats, or migrate threads created by `hapi codex` into the desktop daemon. If
-no desktop sessions appear after setup, quit and reopen ChatGPT and verify
-that your HAPI Hub is reachable. Custom installs and other external engines
-can still use an explicit socket below.
-
-To undo the setup, run `hapi codex-desktop remove` and reopen ChatGPT, or use
-`hapi codex-desktop remove --restart` to reopen it automatically. Removal
-unloads the HAPI LaunchAgent, detaches automatically synced sessions, and clears
-the GUI flag only if HAPI set it for this login and it has not changed. It
-preserves a pre-existing manual setting and does not stop the daemon, interrupt
-turns, delete HAPI history, or stop manual attachment workers.
-
-### Manual attachment
+Manual `attach`/`detach` and automatic Desktop sync use the same native identity
+and connection path. Closing a HAPI view releases its subscription; it does not
+stop Desktop work, delete native queued input, or archive the thread. **Stop**
+and **Archive** remain explicit native actions. A disconnected native view must
+reconnect to its configured endpoint, rather than using Runner resume-on-send.
 
 ```bash
-# The desktop/owner must already expose a compatible WebSocket-over-Unix socket.
-hapi attach --socket /absolute/private/engine.sock --list
-hapi attach <native-thread-id> --socket /absolute/private/engine.sock
-# In another shell; this is the HAPI ID printed by attach, not the native ID:
-hapi detach <hapi-session-id>
+hapi attach --socket /absolute/local.sock --list
+hapi attach <native-thread-id> --socket /absolute/local.sock
+hapi detach <codex-native:endpointId:threadId>
 ```
 
-`attach` is a **foreground worker**, not a launcher for the official App. The
-socket must belong to the current user, have owner-only permissions, and be in
-a same-user directory not writable by others. Official daemon-style symlinks
-are supported. TCP/remote endpoints and configuration/permission injection
-flags are rejected. The worker reads the server's actual `CODEX_HOME`; it does
-not use a different local engine as a fallback. Update CLI, Hub and Runner
-together; startup refuses a Hub that drops the attached identity marker.
+`--list` reads eligible loaded persistent roots. Attachment selects one through
+the native Hub API. If the command owns the connector, it remains in the
+foreground until Ctrl-C; an already running automatic or manual connector can
+be reused. Detach hides that canonical native view, and automatic sync respects
+the choice. It neither creates a replacement projection nor mutates the native
+thread. The former `--new-view` option is unsupported.
 
-Only persistent user-root threads **already loaded in that external engine**
-are eligible. There is a loaded-thread preflight immediately before subscription;
-current native protocols do not offer an atomic "subscribe only if still loaded"
-operation, so an external unload racing that check is not fully fenced. HAPI
-does not intentionally cold-resume an unloaded desktop thread. A thread with an
-owned HAPI binding cannot be implicitly migrated into an attached binding; fork
-it in the external owner and attach the new thread instead.
+HAPI does not inject managed-session system instructions, MCP servers, default
+permission presets, credentials or model-catalog overrides into Desktop threads.
+Native approval policy and reviewer controls preserve the daemon's sandbox and
+other policy fields. Create/fork/rewind and terminal attachment are available
+only where the selected adapter explicitly implements them.
 
-- Messages, native queue, explicit settings changes, approvals and questions
-  use the external engine. HAPI does **not** inject its system instructions,
-  MCP server, environment variables or default permission settings at attach.
-- Ctrl-C, `hapi detach`, and **End session** disconnect the HAPI worker only.
-  They do not interrupt the native turn, delete native queued input, archive the
-  native thread, or kill the App/server. **Stop** remains an explicit turn
-  interrupt. A native archive ends the bridge and archives its HAPI view.
-- Native transport loss ends the worker; it never launches a replacement
-  engine. Desktop sync reconnects automatically when the native thread is
-  loaded again; for manual attachment, rerun `hapi attach` after the owner
-  restores it. Explicit detach of an automatic session keeps that view
-  disconnected until the native thread unloads and is reopened, or the
-  desktop sync service restarts.
-  Reattachment in the same HAPI home, Hub and auth namespace reuses the HAPI
-  session and projection identity. An inactive attached view cannot use
-  ordinary `hapi resume`, Runner resume-on-send, or an archived-history fork.
-- Terminal attachment and HAPI create/fork/rewind actions are unavailable for
-  these views. Create/fork/revert in the owning desktop, then attach explicitly.
-- A native revert notification or a changed history checkpoint freezes
-  the old HAPI view. Checkpoints fence observed turn IDs and seal completed
-  content, including changes missed while detached. Use
-  `hapi attach <native-id> --socket <path> --new-view` to explicitly
-  create a fresh HAPI projection; old transcripts/queues are not merged into it.
-  Unverifiable history/checkpoints fail closed rather than silently resetting.
-
-Private local state uses the existing runtime registry and native-store
-ownership directory, plus `$HAPI_HOME/codex-runtimes/attached-history` for history
-checkpoints. Only HAPI's local detach control endpoint is registered; the
-external PID is never recorded as owned. Native endpoints/tokens are not
-published in session metadata or SSE.
-
-**Acceptance boundary:** isolated native-protocol and CLI → Hub integration
-tests use blank homes and a local mock model; those automated tests alone are
-not GUI acceptance. On 2026-11-16, a separate manual desktop smoke test with
-ChatGPT App **26.1111.21308** (build 27194) and its bundled Codex
-**0.169.0-alpha.11.1** verified WebSocket initialization, desktop-origin messages
-mirrored into HAPI, HAPI-origin messages processed by the same engine, desktop
-messages after HAPI detached, and reattachment to the same HAPI session with
-detached-period history backfilled. The upgraded binary also passed all 12
-external-engine protocol and CLI → Hub integration tests. The GUI smoke test
-used an isolated App profile and a local Responses mock, without copying account
-credentials; production login, real-model requests and long-running desktop
-use remain unverified. The earlier App 26.908.31748 frontend startup failure
-did not recur in this upgraded test.
-
-Desktop sync is a separate, opt-in login service. The Runner does not scan for
-external runtimes, and manual attachment still requires a compatible endpoint.
-
-## Lifecycle
+## Managed execution lifecycle
 
 - **Terminal-created execution**: the original terminal owns its lifetime.
   `/exit` or closing that terminal stops its app-server. All roots in that

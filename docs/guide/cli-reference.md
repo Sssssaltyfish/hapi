@@ -162,12 +162,13 @@ as Codex Desktop, without taking ownership of it.
 
 ```bash
 hapi attach --socket /absolute/path.sock --list           # List attachable threads
-hapi attach <thread-id> --socket /absolute/path.sock [--new-view]
-hapi detach <hapi-session-id>
+hapi attach <thread-id> --socket /absolute/path.sock
+hapi detach <codex-native:endpointId:threadId>
 ```
 
-`attach` runs in the foreground. Ctrl-C, `detach`, and ending the session in
-HAPI disconnect HAPI only; the external thread keeps running.
+`attach` uses the existing connector for that socket, or runs one in the
+foreground until Ctrl-C. `detach` hides the thread from HAPI. Both commands
+leave its execution under Desktop control.
 
 ### `hapi codex-desktop setup` / `hapi codex-desktop remove` (experimental, macOS)
 
@@ -182,7 +183,7 @@ hapi codex-desktop remove            # Undo the setup without stopping the daemo
 hapi codex-desktop remove --restart  # Undo and reopen ChatGPT to apply the change
 ```
 
-See [desktop shared sessions](./codex-shared-sessions#experimental-external-desktop-bridge-macos)
+See [Desktop connections](./codex-shared-sessions#desktop-connections)
 for prerequisites and troubleshooting.
 
 ## Peer sessions

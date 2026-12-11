@@ -28,7 +28,7 @@ Query parameters (`MessagesQuerySchema`; all numbers coerced from strings):
 
 | Param | Type | Constraint |
 |---|---|---|
-| `limit` | int | 1–200. **Default 50** when omitted; the web reference uses 200 for full latest/reset, after, and before pages, and 20 for the first latest-tail refresh on cached re-entry. |
+| `limit` | int | 1–200. **Default 50** when omitted; the web reference uses 200 for full latest/reset, after, and before pages, and 20 for cold first paint and the first latest-tail refresh on cached re-entry. |
 | `beforeSeq` + `beforeAt` | int + int | Page strictly older than this position. Pairwise required. |
 | `afterSeq` + `afterAt` | int + int | Page strictly newer than this position. Pairwise required. |
 | `untilSeq` + `untilAt` | int + int | Inclusive snapshot head for a catch-up loop. Pairwise required; **requires an `after` cursor**. |
@@ -115,6 +115,11 @@ Run after connect, after an SSE `resume: 'gap'` handshake, on session open, and 
 
 New live rows keep arriving via the SSE `message-received` event; ingest them and advance the newest cursor to `max(current, incoming position)`. Only run one tail sync at a time per session; if events force another (e.g. a reset was flagged mid-loop), queue a trailing run.
 
+For a reconnect gap with usable cursors, the web reference first catches up the
+missed interval, then reconciles a full latest page as an upsert. Gap recovery
+uses the ordinary page size rather than the small activation page, and keeps
+concurrent live or queued rows while reconciling.
+
 ---
 
 ## Client windowing (normative recommendation)
@@ -178,7 +183,7 @@ After a reconnect whose handshake said `resume: 'gap'` (an `ok` resume replayed 
 | `localId` | string | Optional but **required for `scheduledAt`**. When omitted the hub mints one; send your own to reconcile an optimistic row with its stored copy. |
 | `attachments` | `AttachmentMetadata[]` | Optional. Not allowed with `scheduledAt`. |
 | `scheduledAt` | epoch ms | Optional. Must be ≤ now + **7 days**; requires `localId`; no attachments; never `steer`. |
-| `deliveryMode` | `'queue'` \| `'steer'` | Optional, default `queue`. `steer` is honored only for **Pi-flavor** sessions and never for scheduled sends — the hub silently normalizes everything else to `queue`, and deferred/replayed delivery (reconnect backfill, retries, scheduled release) always degrades `steer` to `queue`. |
+| `deliveryMode` | `'queue'` \| `'steer'` | Optional, default `queue`. `steer` requires session-aware provider support or an adapter's advertised `capabilities.steering`. Scheduled sends and deferred/replayed delivery (reconnect backfill, retries, scheduled release) always use `queue`. |
 
 Response `{"ok": true}`. Sending to an inactive session returns `409 {"error":"Session is inactive","code":"session_inactive"}` — resume/reopen first, and note the resumed session **may have a different id** (migrate drafts and re-target, see [rest](./rest.md)).
 
@@ -200,6 +205,7 @@ Other subscribers learn the same outcome via `message-cancelled` / `messages-con
 
 | Response | Client action |
 |---|---|
+| `{"status":"pending","localId"}` | Keep the row uninvoked as `deliveryState:'indeterminate'` with `deliveryPending:true`, show waiting for native confirmation, and disable duplicate queue actions. Reconcile queued state if REST arrives before the pending SSE. Only confirmed consumption stamps `invokedAt`. |
 | `{"status":"steered","localId"}` | Keep the uninvoked row until confirmed by `messages-consumed` or readback; show confirmation pending when `deliveryPending:true`. If REST beats the pending SSE, retain a provisional confirmation hold and reconcile queued state before allowing another action. This does not stamp `invokedAt`; a newer unknown/consumed state wins over a stale readback. |
 | `{"status":"invoked","message"}` | Already consumed — ingest the message. |
 | `{"status":"failed","error","localId":string\|null}` | Surface the error. Do not infer delivery state from this alone; reconcile before retrying when the native outcome is unknown. |
