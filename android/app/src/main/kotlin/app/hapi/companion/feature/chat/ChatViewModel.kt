@@ -1226,7 +1226,7 @@ class ChatViewModel(
                     .map { detail -> detail?.metadata?.flavor }
                     .distinctUntilChanged()
                     .flatMapLatest { flavor ->
-                        if (flavor == null || flavor !in Mentions.FILE_MENTION_FLAVORS) {
+                        if (usesDesktopDaemon || flavor == null || flavor !in Mentions.FILE_MENTION_FLAVORS) {
                             flowOf(emptyList())
                         } else {
                             flow {
@@ -1261,7 +1261,10 @@ class ChatViewModel(
             .stateIn(scope, SharingStarted.Eagerly, 0)
 
     /** Whether a scratchlist store is wired — gates the badge and park affordances. */
-    val scratchlistEnabled: Boolean = scratchlist != null
+    val usesDesktopDaemon: Boolean
+        get() = sessionId.startsWith("codex-native:") || currentDetail()?.id?.startsWith("codex-native:") == true
+    val scratchlistEnabled: Boolean get() = !usesDesktopDaemon && scratchlist != null
+    private var observesScratchlist = false
 
     /** Single-flight guard for the park pipeline (web `parkPending`). */
     private val parkPending = AtomicBoolean(false)
@@ -1355,7 +1358,8 @@ class ChatViewModel(
         }
 
         // Badge count + SSE-triggered refetches while this chat is on screen.
-        scratchlist?.open(sessionId)
+        observesScratchlist = scratchlistEnabled
+        if (observesScratchlist) scratchlist?.open(sessionId)
 
         // Cursor reopen gate: (re)probe on every rising edge of applicability
         // (web mounts the query per chat open, staleTime 5s). Re-entering an
@@ -1421,7 +1425,8 @@ class ChatViewModel(
         windowStore.value?.flushSnapshotsAsync()
         sseEngine.unsubscribe(subscriptionKey)
         sessionStore.releaseDetail(sessionId)
-        scratchlist?.release(sessionId)
+        if (observesScratchlist) scratchlist?.release(sessionId)
+        observesScratchlist = false
     }
 
     /**
@@ -2137,6 +2142,7 @@ class ChatViewModel(
      * Clearing is always allowed.
      */
     fun setPendingSchedule(pending: PendingSchedule?) {
+        if (pending != null && usesDesktopDaemon) return
         // Fast path: apply inline while uncontended so UI callbacks (and the
         // JVM tests driving them) stay synchronous. When the edit-restore
         // coroutine holds the lock, queue behind it on the holder scope.
@@ -2188,6 +2194,7 @@ class ChatViewModel(
      * still populate the menu, like the web's builtin fallback.
      */
     private fun loadSlashCommands() {
+        if (usesDesktopDaemon) return
         if (slashFetch.value is SlashFetch.Loading || slashFetch.value is SlashFetch.Loaded) return
         slashFetch.value = SlashFetch.Loading
         scope.launch {
@@ -2244,6 +2251,10 @@ class ChatViewModel(
         }
         val text = composerDraft.value.text.trim()
         val scheduledAt = ScheduleSend.resolvePendingSchedule(mutablePendingSchedule.value, now())
+        if (usesDesktopDaemon && attachments.items.value.isEmpty() && (text == "/clear" || text == "/new")) {
+            _events.tryEmit(ChatEvent.Notice(ChatNotice.ReopenFailed("Start a new Desktop conversation from Codex Desktop or the web app.")))
+            return
+        }
         // Mutual exclusion, checked BEFORE the draft clears or the tray
         // consumes: a scheduled send cannot carry attachments on the wire,
         // and the pre-consume order keeps both recoverable — the chips stay
@@ -2924,11 +2935,18 @@ class ChatViewModel(
         scope.launch {
             val store = awaitWindowStore()
             val row = store.state.value.messages.firstOrNull { it.id == messageId } ?: return@launch
-            if (!canActOnQueuedRow(row) || row.wire.scheduledAt != null) return@launch
+            if (!canActOnQueuedRow(row) || row.isDeliveryIndeterminate || row.wire.scheduledAt != null) return@launch
             if (!queuedOpPending.compareAndSet(expect = false, update = true)) return@launch
             try {
                 val response = api.steerMessage(sessionId, messageId)
                 when (response.status) {
+                    "pending" -> try {
+                        store.reconcileQueuedState(syncTailFirst = false)
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (_: Exception) {
+                        // Acceptance is known; SSE or reconnect will settle it.
+                    }
                     "failed" -> _events.tryEmit(
                         ChatEvent.Notice(ChatNotice.SteerFailed(response.error)),
                     )
@@ -2954,7 +2972,7 @@ class ChatViewModel(
 
     private fun canActOnQueuedRow(row: WindowMessage): Boolean {
         val hasServerEcho = row.localId == null || row.id != row.localId
-        return hasServerEcho && !queuedOpPending.value
+        return row.isQueuedForInvocation && hasServerEcho && !queuedOpPending.value && !row.isDispatching
     }
 
     private class QueuedPreview(val text: String, val attachmentNames: List<String>)
@@ -2983,7 +3001,7 @@ class ChatViewModel(
         return sorted.map { row ->
             val preview = queuedPreview(row)
             val hasServerEcho = row.localId == null || row.id != row.localId
-            val canAct = hasServerEcho && !opPending
+            val canAct = hasServerEcho && !opPending && !row.isDispatching
             QueuedRowUi(
                 id = row.id,
                 localId = row.localId,
@@ -2992,8 +3010,8 @@ class ChatViewModel(
                 scheduledAt = row.wire.scheduledAt,
                 canAct = canAct,
                 canSteer = canAct && thinking && row.wire.scheduledAt == null
-                    && row.status != MessageStatus.Indeterminate,
-                indeterminate = row.status == MessageStatus.Indeterminate,
+                    && !row.isDeliveryIndeterminate,
+                indeterminate = row.isDeliveryIndeterminate,
             )
         }
     }
@@ -3180,6 +3198,7 @@ class ChatViewModel(
      * the switcher (web withholds the callback, SessionChat.tsx:2159-2163).
      */
     fun setPermissionMode(mode: PermissionMode) {
+        if (currentDetail()?.metadata?.capabilities?.permissionModes?.contains(mode.wireId) == false) return
         if (currentFlavor() == "copilot" && terminalControlled(currentDetail())) return
         runConfigChange(
             optimistic = { it.copy(permissionMode = mode.wireId) },
@@ -3568,7 +3587,11 @@ class ChatViewModel(
             active = detail?.active ?: summary?.active ?: false,
             controlledByUser = terminalControlled(detail),
             permissionMode = detail?.permissionMode,
-            permissionModes = PermissionModes.forFlavor(flavor),
+            permissionModes = PermissionModes.forFlavor(flavor).filter { mode ->
+                val capabilities = detail?.metadata?.capabilities
+                (capabilities?.concurrentClients != true || mode.wireId != "safe-yolo") &&
+                    capabilities?.permissionModes?.contains(mode.wireId) != false
+            },
             model = model,
             modelOptions = modelOptions,
             modelOptionsLoading = modelOptionsLoading,

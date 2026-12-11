@@ -126,6 +126,7 @@ data class SessionCapabilities(
     val concurrentClients: Boolean? = null,
     val terminal: Boolean? = null,
     val conversationHistory: ConversationHistoryCapabilities? = null,
+    val permissionModes: List<String>? = null,
 )
 
 /** `ConversationHistoryCapabilitiesSchema` — all flags gate with `== true`. */
