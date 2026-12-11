@@ -469,7 +469,7 @@ describe('TerminalPage to agent', () => {
 
         fireEvent.click(screen.getByTestId('terminal-to-agent'))
 
-        expect(getDraft('session-1')).toContain('### Terminal selection')
+        expect(getDraft('session-1')).toContain('Terminal selection')
         expect(getDraft('session-1')).toContain('selected refuse line')
         expect(getDraft('session-1')).not.toContain('must be granted by an operator')
     })

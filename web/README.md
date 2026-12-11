@@ -6,6 +6,9 @@ React Mini App / PWA for monitoring and controlling hapi sessions.
 
 - Session list with status, pending approvals, todos, and summaries.
 - Chat view with streaming updates and message sending.
+- Interactive HTML widgets using Codex Desktop Visualize references across
+  providers. See [Inline Visualizations](../docs/guide/visualizations.md) for
+  the file contract, authoring skill, and manual checks.
 - Permission approval and denial workflows.
 - Codex `request_user_input` choices honor `isOther`: **None of the above**
   focuses optional notes, supports empty notes, and preserves the canonical
@@ -33,6 +36,15 @@ React Mini App / PWA for monitoring and controlling hapi sessions.
   Browser users can explicitly sign out of recovery before selecting another hub;
   the old attempt and pairing-link credential are cleared before hub selection.
 - Session `@` suggestions require conversation content, including untitled conversations. Names and directory labels affect display/search, not eligibility; empty stubs stay excluded. See the [session list behavior guide](../docs/guide/session-list.md) for search and picker rules.
+- Codex Native reasoning summaries retain the daemon's indexed parts and join
+  adjacent tools and subagent activity in the same collapsible group. A summary
+  that fits on one rendered line stays inline; longer summaries have their own
+  disclosure. Manual expansion survives streaming and history pagination within
+  the session.
+- Long reasoning uses a bounded scroll area shared by runner and native sessions.
+  On touch devices, the panel occupies at most 30% of the small viewport, capped
+  at 14rem, leaving room above and below to scroll the conversation. Streaming text
+  follows the latest line until the reader scrolls back inside the panel.
 
 ## Routes
 
@@ -77,6 +89,9 @@ See `src/router.tsx` for route definitions.
 - Stable user-input ordering across sessions and machine/project groups; agent output and status updates do not reorder ordinary rows.
 - Machine/project grouping, pinned and in-progress sections, and configurable collapsed previews.
 
+- A workspace's plus button carries its machine, directory, and provider into
+  New Session. Native daemon projects also retain their project assignment.
+
 ### Session title lock
 
 The rename dialog has a per-session lock beside the title input. New and existing
@@ -94,6 +109,35 @@ Owner hub setting `agentTitlePolicy` (`allow_rename` default, or `name_once`).
 after that agent write (not provisional `promptTitle`). Spawn labels, board
 summaries, and manual renames do not burn the shot. Unlock remains the escape
 hatch for another agent naming.
+
+### Inline media
+
+Assistant Markdown and generated media use inline image, audio, and video
+players. Remote URLs use the browser's media loader. Local and generated media
+use temporary tickets scoped to the session, source, and file version. Reopening
+the same version reuses its URL and the browser's private HTTP cache. Audio and
+video support HTTP byte ranges. Runner files are read in bounded chunks and stop
+reading when playback requests are canceled.
+
+Codex Native currently exposes only whole-file `fs/readFile`. Its first media
+request imports the file into a temporary disk cache. Later seeks read byte
+ranges from that snapshot. The cache has a hard total size limit that includes
+active and expired snapshots still held open by readers. The Hub also limits
+concurrent imports, waiting imports, and cached files. See the
+[Hub media cache settings](../docs/guide/installation.md#media-cache-settings).
+
+### Side questions
+
+`/btw` opens a compact side-question panel; `/btw <question>` starts the question
+immediately. The main composer remains available. Side answers can be minimized,
+canceled, or closed and are not appended to the main conversation. Leaving a
+conversation cancels its pending side question.
+
+Codex Native and capable Codex runners use a temporary, tool-free daemon thread
+with a bounded excerpt of visible conversation and tool results. Claude runners
+prefer Claude Code's native side-question control, with a nonpersistent,
+tool-free fork when the live control is unavailable. Other runners expose this
+command only when their adapter declares the corresponding capability.
 
 ### Chat interface (`src/components/SessionChat.tsx`)
 
