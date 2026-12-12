@@ -1268,6 +1268,7 @@ export default {
   'settings.general.rememberRunnerModel': 'Runner とエージェント別にモデルを記憶',
   'settings.chat.followUpBrowser': 'このブラウザのフォローアップ',
   'settings.chat.followUpHub': 'Hub に従う',
+  'sessions.locateCurrent': '現在のセッションを表示',
   'settings.chat.reasoning.mode': '推論',
   'settings.chat.reasoning.collapsed': '閉じる',
   'settings.chat.reasoning.streaming': '生成中のみ',

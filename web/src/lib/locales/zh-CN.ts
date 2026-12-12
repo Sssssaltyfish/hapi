@@ -1687,6 +1687,7 @@ export default {
   'settings.general.rememberRunnerModel': '按 Runner 机器和 Agent 记住上次的模型',
   'settings.chat.followUpBrowser': '本浏览器的后续消息',
   'settings.chat.followUpHub': '跟随 Hub',
+  'sessions.locateCurrent': '定位当前会话',
   'settings.chat.reasoning.mode': '思考内容',
   'settings.chat.reasoning.collapsed': '收起',
   'settings.chat.reasoning.streaming': '仅生成时展开',

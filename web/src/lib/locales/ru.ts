@@ -1450,6 +1450,7 @@ export default {
   'settings.general.rememberRunnerModel': 'Запоминать модель для каждого раннера и агента',
   'settings.chat.followUpBrowser': 'Сообщения в этом браузере',
   'settings.chat.followUpHub': 'Как на хабе',
+  'sessions.locateCurrent': 'Найти текущую сессию',
   'settings.chat.reasoning.mode': 'Рассуждения',
   'settings.chat.reasoning.collapsed': 'Сворачивать',
   'settings.chat.reasoning.streaming': 'При генерации',
