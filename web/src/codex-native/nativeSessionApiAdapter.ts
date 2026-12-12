@@ -7,7 +7,7 @@ import { nativeModelSummaries } from './nativeModels'
 import { toAppServerServiceTier } from '@hapi/protocol/codexNativeModels'
 import { nativeAsyncReplyTurn, record } from './presentation'
 import { isNativeAsyncQuestionRequest } from '@/lib/nativeQuestionReply'
-import { computerUseApproval } from './computerUseApproval'
+import { computerUseApproval, type ComputerUsePersist } from './computerUseApproval'
 import type { useNativeThread } from './useNativeThread'
 import type { projectNativeItems } from './projectNativeItems'
 
@@ -26,6 +26,7 @@ type SupportedOperation =
     | 'setModelReasoningEffort'
     | 'setServiceTier'
     | 'approvePermission'
+    | 'approveComputerUse'
     | 'denyPermission'
     | 'setNativeApprovalSettings'
 export type NativeApprovalSettingsPatch = {
@@ -33,6 +34,7 @@ export type NativeApprovalSettingsPatch = {
     approvalsReviewer?: CodexApprovalsReviewer
 }
 export type NativeSessionApiAdapter = ApiClient & {
+    approveComputerUse: (requestId: string, persist: ComputerUsePersist) => Promise<void>
     setNativeApprovalSettings: (patch: NativeApprovalSettingsPatch) => Promise<void>
 }
 type AdapterState = {
@@ -175,7 +177,8 @@ export function createNativeSessionApiAdapter(
     async function answerRequest(
         property: 'approvePermission' | 'denyPermission',
         requestId: string,
-        options?: unknown
+        options?: unknown,
+        persist?: ComputerUsePersist
     ) {
         const { projectedRequests, thread } = getState()
         if (isNativeAsyncQuestionRequest(requestId)) {
@@ -203,13 +206,18 @@ export function createNativeSessionApiAdapter(
         }
         const request = thread.requests.find((value) => String(value.id) === requestId)
         if (!request) return
-        if (computerUseApproval(request)) {
+        const appApproval = computerUseApproval(request)
+        if (persist !== undefined && !appApproval?.persist.includes(persist))
+            throw new Error('This Computer Use approval scope is unavailable')
+        if (appApproval) {
             const allow = property === 'approvePermission'
             const decision = record(options).decision
             if (decision !== undefined && decision !== (allow ? 'approved' : 'denied'))
                 throw new Error('This Computer Use prompt accepts only Allow or Deny')
             await nativeAction(`requests/${encodeURIComponent(requestId)}`, {
-                result: { action: allow ? 'accept' : 'decline', content: allow ? {} : null },
+                result: allow
+                    ? { action: 'accept', content: {}, ...(persist ? { _meta: { persist } } : {}) }
+                    : { action: 'decline', content: null },
             })
             return
         }
@@ -286,6 +294,8 @@ export function createNativeSessionApiAdapter(
             changeSettings('setModelReasoningEffort', value),
         approvePermission: async (_id, requestId, options) =>
             answerRequest('approvePermission', requestId, options),
+        approveComputerUse: async (requestId, persist) =>
+            answerRequest('approvePermission', requestId, undefined, persist),
         denyPermission: async (_id, requestId, options) =>
             answerRequest('denyPermission', requestId, options),
     } satisfies Pick<NativeSessionApiAdapter, SupportedOperation>
