@@ -19,6 +19,7 @@ import { useFeatures, usePatchFeatures } from '@/hooks/queries/useFeatures'
 import { PWAInstallSettings } from '@/components/settings/PWAInstallSettings'
 import { queryKeys } from '@/lib/query-keys'
 import { ModelFilterSettings } from '@/components/settings/ModelFilterSettings'
+import { launchModelSource } from '@/components/NewSession/preferences'
 
 const locales: ReadonlyArray<{ value: Locale; label: string }> = [
     { value: 'en', label: 'English' },
@@ -91,6 +92,7 @@ export default function SettingsGeneralPage() {
     }
 
     const currentModel = peerDefaults?.models[peerDefaults.agent] ?? ''
+    const modelSource = launchModelSource.useValue()
 
     return (
         <SettingsPageContent>
@@ -137,6 +139,13 @@ export default function SettingsGeneralPage() {
                 </SettingsSection>
             ) : null}
             <PWAInstallSettings />
+            <SettingsSection>
+                <SettingsSwitch
+                    label={t('settings.general.rememberRunnerModel')}
+                    checked={modelSource === 'last'}
+                    onChange={checked => launchModelSource.set(checked ? 'last' : 'hub')}
+                />
+            </SettingsSection>
             {isOwner && hubSettingsQuery.data ? <ModelFilterSettings settings={hubSettingsQuery.data}
                 onSave={patch => hubSettingsMutation.mutate(patch)} isSaving={hubSettingsMutation.isPending}
                 error={hubSettingsMutation.error} /> : null}

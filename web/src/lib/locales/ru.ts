@@ -1448,6 +1448,7 @@ export default {
   'settings.chat.toolGrouping.legacy': 'Отдельные вызовы',
   'settings.chat.toolGroupsCollapsed': 'Сворачивать сгруппированные вызовы инструментов по умолчанию',
   'settings.chat.toolGroupsCollapsed.desc': 'Связанные вызовы свёрнуты до открытия группы при любом уровне предпросмотра.',
+  'settings.general.rememberRunnerModel': 'Запоминать модель для каждого раннера и агента',
   'settings.chat.reasoning.mode': 'Рассуждения',
   'settings.chat.reasoning.collapsed': 'Сворачивать',
   'settings.chat.reasoning.streaming': 'При генерации',

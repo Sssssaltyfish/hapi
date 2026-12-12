@@ -17,6 +17,7 @@ import {
     type LaunchEffort,
     type NewSessionServiceTier
 } from './types'
+import { createBrowserPreference } from '@/hooks/createBrowserPreference'
 import type { CreationChoice } from './creationChoices'
 
 const AGENT_STORAGE_KEY = 'hapi:newSession:agent'
@@ -24,9 +25,12 @@ const EXECUTION_STORAGE_KEY = 'hapi:newSession:execution'
 const YOLO_STORAGE_KEY = 'hapi:newSession:yolo'
 const LAUNCH_SETTINGS_STORAGE_PREFIX = 'hapi:newSession:launchSettings:v1'
 
-/** Last-used launch knobs per machine + agent. Model and permission mode are
- * not remembered: they always seed from hub peerSpawnDefaults (#2063). */
+export const launchModelSource = createBrowserPreference(
+    'hapi-launch-model-source', 'hub', raw => raw === 'last' ? 'last' : 'hub'
+)
+
 export type PreferredLaunchSettings = {
+    model?: string
     effort: LaunchEffort
     modelReasoningEffort: CodexReasoningEffort
     serviceTier?: NewSessionServiceTier
@@ -158,6 +162,8 @@ export function loadPreferredLaunchSettings(
             return null
         }
         return {
+            ...(launchModelSource.read() === 'last' && typeof parsed.model === 'string' && parsed.model.trim()
+                ? { model: parsed.model.trim() } : {}),
             effort: typeof parsed.effort === 'string' ? parsed.effort : 'auto',
             modelReasoningEffort: typeof parsed.modelReasoningEffort === 'string'
                 ? parsed.modelReasoningEffort

@@ -76,6 +76,7 @@ import { groupModelsByProvider } from '@/components/AssistantChat/piModelGroups'
 import { isThinkingLevelSupported } from '@/components/AssistantChat/piThinkingLevelOptions'
 import {
     loadPreferredAgent,
+    launchModelSource,
     loadPreferredLaunchSettings,
     loadPreferredYoloMode,
     resolvePreferredLaunchSettings,
@@ -464,7 +465,8 @@ export function NewSession(props: NewSessionProps) {
             }
         }
         const hubModelForTarget = hubPeerSpawnDefaults.models[targetAgent]?.trim()
-        if (!editedModelRef.current && hubModelForTarget) {
+        if (!editedModelRef.current && hubModelForTarget
+            && !(machineId && loadPreferredLaunchSettings(machineId, targetAgent)?.model)) {
             if (targetAgent === 'opencode') {
                 setOpencodeSelectedModel(hubModelForTarget)
             } else if (targetAgent === 'agy') {
@@ -1143,8 +1145,7 @@ export function NewSession(props: NewSessionProps) {
         agyModelChoices, agySelectedModel, effort])
 
     useEffect(() => {
-        // Prefer the hub default model when it is advertised for this cwd;
-        // otherwise auto-pick the backend default.
+        // Revalidate the model each time the directory's catalog changes.
         if (
             agent !== 'opencode'
             || deferredDirectoryExists !== true
@@ -1167,10 +1168,13 @@ export function NewSession(props: NewSessionProps) {
         ) {
             return
         }
-        const hubModel = hubModelsRef.current?.opencode?.trim()
-        const hubModelAdvertised = hubModel
-            && opencodeModelsState.availableModels.some((candidate) => candidate.modelId === hubModel)
-        const fallback = (hubModelAdvertised ? hubModel : null)
+        const remembered = machineId ? loadPreferredLaunchSettings(machineId, 'opencode')?.model : undefined
+        if (remembered === 'auto') {
+            setOpencodeSelectedModel(null)
+            return
+        }
+        const fallback = [remembered, hubModelsRef.current?.opencode?.trim()].find(id =>
+            id && opencodeModelsState.availableModels.some(candidate => candidate.modelId === id))
             ?? opencodeModelsState.currentModelId
             ?? opencodeModelsState.availableModels[0]?.modelId
             ?? null
@@ -1209,11 +1213,9 @@ export function NewSession(props: NewSessionProps) {
             hubPermissionModeRef.current
         )
 
-        // Model always seeds from the hub flavor default (Settings → Agents), never last-used.
-        const hubModel = hubModelsRef.current?.[agent]?.trim()
-        const nextModel = agent === 'opencode' ? 'auto' : (hubModel || 'auto')
-        setModel(nextModel)
-        setCursorSelectedBase(agent === 'cursor' && hubModel ? hubModel : 'auto')
+        const nextModel = savedLaunch?.model || hubModelsRef.current?.[agent]?.trim() || 'auto'
+        setModel(agent === 'opencode' ? 'auto' : nextModel)
+        setCursorSelectedBase(agent === 'cursor' ? nextModel : 'auto')
         setEffort(preferred.effort)
         setModelReasoningEffort(preferred.modelReasoningEffort)
         setServiceTier(agent === 'codex' ? preferred.serviceTier ?? 'standard' : 'standard')
@@ -1233,14 +1235,11 @@ export function NewSession(props: NewSessionProps) {
                 setGrokPermissionMode('bypassPermissions')
             }
         }
-        // Flavor-specific selectors own the spawn model for OpenCode / AGY: hub, else native Default (null).
-        setOpencodeSelectedModel(agent === 'opencode' ? hubModel || null : null)
+        const selected = nextModel === 'auto' ? null : nextModel
+        setOpencodeSelectedModel(agent === 'opencode' ? selected : null)
         agyModelPickedByUserRef.current = false
-        setAgySelectedModel(agent === 'agy' ? hubModel || null : null)
-        // Validate restored DSH models against the selected machine's catalog.
-        setDshSelectedModel(
-            agent === 'dsh' && nextModel !== 'auto' ? nextModel : null
-        )
+        setAgySelectedModel(agent === 'agy' ? selected : null)
+        setDshSelectedModel(agent === 'dsh' ? selected : null)
     }, [agent, isNative, machineId, usesSharedPermissionMode])
 
     useEffect(() => {
@@ -2200,10 +2199,10 @@ export function NewSession(props: NewSessionProps) {
                 ? modelReasoningEffort
                 : undefined
             const preferredLaunchSettings = {
+                ...(launchModelSource.read() === 'last' ? { model: resolvedModel ?? 'auto' } : {}),
                 effort,
                 modelReasoningEffort,
                 ...(agent === 'codex' && showCodexFastMode ? { serviceTier: serviceTier ?? 'standard' } : {}),
-                ...(usesSharedPermissionMode ? { permissionMode: nativePermissionMode } : {})
             }
             const resolvedServiceTier = agent === 'codex' && showCodexFastMode
                 ? serviceTier ?? 'standard'
