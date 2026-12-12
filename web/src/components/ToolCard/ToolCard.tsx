@@ -31,6 +31,7 @@ import { useTranslation } from '@/lib/use-translation'
 import { TraceSection } from '@/components/ToolCard/trace'
 import { isSubagentToolName } from '@/chat/subagentTool'
 import { getMinimalToolPreview } from './toolPreview'
+import { isCodexPatchTool } from './codexPatch'
 import { getCompactCodexAgentTool } from './codexAgents'
 
 const ELAPSED_INTERVAL_MS = 1000
@@ -410,13 +411,15 @@ type ToolCardProps = {
 
 export function ToolInlinePreview(props: Pick<ToolCardProps, 'block' | 'metadata'> & {
     className?: string
+    compact?: boolean
     onOpenDetails: (invoker: HTMLElement) => void
 }) {
     const { block, metadata } = props
     const { t } = useTranslation()
     const View = getToolViewComponent(block.tool.name, block.tool)
-    if (View && block.tool.name === 'CodexDiff') {
-        return <div className={cn(props.className, 'rounded-xl')}><View block={block} metadata={metadata} surface="inline" /></div>
+    if (View && isCodexPatchTool(block.tool.name)) {
+        return <div className={props.className}><View block={block} metadata={metadata} surface="inline"
+            compact={props.compact} onOpenDetails={props.onOpenDetails} /></div>
     }
     const trigger = {
         role: 'button',
@@ -689,6 +692,7 @@ function ToolCardInner(props: ToolCardProps) {
                             block={props.block}
                             metadata={props.metadata}
                             className={inlineBodySpacing}
+                            compact={props.terminalToolDisplayMode === 'compact'}
                             onOpenDetails={invoker => {
                                 inlineDetailInvokerRef.current = invoker
                                 setDetailsOpen(true)

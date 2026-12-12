@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getToolGroupEntries, getToolGroupEntryAnchor, isActiveNativeCodexReasoning, isNativeCodexReasoning, isPlanProposalTool, type ToolGroupBlock } from '@/chat/toolGroups'
+import { isCodexPatchTool } from './codexPatch'
 import type { ChatToolCall, ToolCallBlock } from '@/chat/types'
 import { getCodexCommandActions, type CodexCommandAction } from '@/chat/codexCommandPresentation'
 import type { SessionMetadataSummary } from '@/types/api'
@@ -232,7 +233,9 @@ function GroupedToolRow(props: {
     return (
         <div className="flex min-w-0 flex-col gap-1" data-hapi-scroll-anchor={getToolGroupEntryAnchor(block)}>
             {header}
-            {(proposal || mode === 'detailed') && <ToolInlinePreview block={block} metadata={metadata} className="mx-2" onOpenDetails={openDetails} />}
+            {(proposal || mode === 'detailed' || (!minimal && isCodexPatchTool(block.tool.name))) && (
+                <ToolInlinePreview block={block} compact={mode === 'compact'} metadata={metadata} className="mx-2" onOpenDetails={openDetails} />
+            )}
             {props.footer}
         </div>
     )

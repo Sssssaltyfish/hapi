@@ -6,7 +6,7 @@ import type { ChecklistItem } from '@/components/ToolCard/checklist'
 import { extractTodoChecklist, extractUpdatePlanChecklist } from '@/components/ToolCard/checklist'
 import { basename, resolveDisplayPath } from '@/utils/path'
 import { getInputStringAny, truncate } from '@/lib/toolInputUtils'
-import { codexPatchFiles } from '@/components/ToolCard/codexPatch'
+import { patchEntries } from '@/components/ToolCard/codexPatch'
 import { getGoalToolName } from '@/components/ToolCard/goalTools'
 import { claudeTaskLabels, claudeTaskSummary } from '@/chat/claudeTasks'
 import { parseCursorAskQuestionInput } from '@/components/ToolCard/cursorAskQuestion'
@@ -648,16 +648,12 @@ export const knownTools: Record<string, {
         icon: () => <FileDiffIcon className={DEFAULT_ICON_CLASS} />,
         title: () => 'Apply changes',
         subtitle: (opts) => {
-            const files = codexPatchFiles(opts.input)
+            const files = patchEntries(opts.input)
             if (files.length === 0) return null
-            const name = basename(resolveDisplayPath(files[0].path, opts.metadata))
+            const name = basename(resolveDisplayPath(files[0][0], opts.metadata))
             return files.length > 1 ? `${name} (+${files.length - 1})` : name
         },
-        minimal: (opts) => {
-            const files = codexPatchFiles(opts.input)
-            const diff = files.map(file => file.diff ?? '').join('\n')
-            return !diff.trim() || diff.length >= 2000 || countLines(diff) >= 50
-        }
+        minimal: false
     },
     CodexDiff: {
         icon: () => <FileDiffIcon className={DEFAULT_ICON_CLASS} />,
@@ -665,20 +661,11 @@ export const knownTools: Record<string, {
         subtitle: (opts) => {
             const unified = getInputStringAny(opts.input, ['unified_diff'])
             if (!unified) return null
-            const lines = unified.split('\n')
-            for (const line of lines) {
-                if (line.startsWith('+++ b/') || line.startsWith('+++ ')) {
-                    const fileName = line.replace(/^\+\+\+ (b\/)?/, '')
-                    return fileName.split('/').pop() ?? fileName
-                }
-            }
-            return null
+            const header = /^--- ([^\t\r\n]+).*\r?\n\+\+\+ ([^\t\r\n]+)/m.exec(unified)
+            if (!header) return null
+            return basename(header[2] === '/dev/null' ? header[1] : header[2])
         },
-        minimal: (opts) => {
-            const unified = getInputStringAny(opts.input, ['unified_diff'])
-            if (!unified) return true
-            return unified.length >= 2000 || countLines(unified) >= 50
-        }
+        minimal: false
     },
     ExitPlanMode: {
         icon: () => <ClipboardIcon className={DEFAULT_ICON_CLASS} />,

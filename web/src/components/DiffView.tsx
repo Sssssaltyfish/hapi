@@ -1,6 +1,6 @@
-import { diffLines, parsePatch } from 'diff'
+import { diffFromPatch, diffFromText, type DiffContent } from '@/lib/fileDiff'
 import type { CSSProperties } from 'react'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { CodeBlock } from '@/components/CodeBlock'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { usePointerFocusRing } from '@/hooks/usePointerFocusRing'
@@ -9,75 +9,6 @@ import { WrapIcon } from '@/components/icons'
 import { cn } from '@/lib/utils'
 import { useTranslation } from '@/lib/use-translation'
 import { ChatResourceQuote } from './ResourceSelectionQuote'
-
-type DiffSection = {
-    oldStart: number
-    newStart: number
-    lines: string[]
-}
-
-type DiffContent = {
-    sections: DiffSection[]
-    additions: number
-    deletions: number
-    lineNumberWidth: number
-    summary: string
-}
-
-function splitDiffLines(text: string): string[] {
-    if (text.length === 0) return []
-    const lines = text.split('\n')
-    if (lines.length > 0 && lines[lines.length - 1] === '') {
-        lines.pop()
-    }
-    return lines
-}
-
-function buildDiffContent(sections: DiffSection[], maxLineNumber: number, summary?: string): DiffContent {
-    let additions = 0
-    let deletions = 0
-    for (const section of sections) {
-        for (const line of section.lines) {
-            if (line[0] === '+') additions += 1
-            if (line[0] === '-') deletions += 1
-        }
-    }
-    return {
-        sections,
-        additions,
-        deletions,
-        lineNumberWidth: Math.max(String(maxLineNumber).length, 2),
-        summary: summary ?? `+${additions} / -${deletions}`,
-    }
-}
-
-function diffFromText(oldString: string, newString: string): DiffContent {
-    const oldLines = splitDiffLines(oldString).length
-    const newLines = splitDiffLines(newString).length
-    const lines = diffLines(oldString, newString).flatMap((part) => {
-        const prefix = part.added ? '+' : part.removed ? '-' : ' '
-        return splitDiffLines(part.value).map((line) => prefix + line)
-    })
-    return buildDiffContent(
-        [{ oldStart: 1, newStart: 1, lines }],
-        Math.max(oldLines, newLines),
-        `${oldLines.toLocaleString()} → ${newLines.toLocaleString()} lines`,
-    )
-}
-
-function diffFromPatch(patch: string): DiffContent | null {
-    try {
-        const [file, nextFile] = parsePatch(patch)
-        if (!file?.hunks.length || nextFile) return null
-        const sections = file.hunks
-        const maxLineNumber = sections.reduce((max, hunk) => Math.max(
-            max, hunk.oldStart + hunk.oldLines - 1, hunk.newStart + hunk.newLines - 1,
-        ), 0)
-        return buildDiffContent(sections, maxLineNumber)
-    } catch {
-        return null
-    }
-}
 
 function DiffStatBadge(props: { tone: 'added' | 'removed'; value: number }) {
     const className = props.tone === 'added'
@@ -125,8 +56,9 @@ type DiffViewProps = {
     scrollY?: boolean
     maxHeight?: number
 } & (
-    | { oldString: string; newString: string; unifiedDiff?: never }
-    | { unifiedDiff: string; oldString?: never; newString?: never }
+    | { oldString: string; newString: string; unifiedDiff?: never; diff?: never }
+    | { unifiedDiff: string; oldString?: never; newString?: never; diff?: never }
+    | { diff: DiffContent; oldString?: never; newString?: never; unifiedDiff?: never }
 )
 
 export function DiffView(props: DiffViewProps) {
@@ -134,10 +66,11 @@ export function DiffView(props: DiffViewProps) {
     const variant = props.variant ?? 'preview'
     const { suppressFocusRing, onTriggerPointerDown, onTriggerKeyDown, onTriggerBlur } = usePointerFocusRing()
 
-    const { oldString, newString, unifiedDiff } = props
-    const diff = useMemo(() => unifiedDiff === undefined
-        ? diffFromText(oldString, newString)
-        : diffFromPatch(unifiedDiff), [oldString, newString, unifiedDiff])
+    const { oldString, newString, unifiedDiff, diff: parsedDiff } = props
+    const diff = useMemo(() => {
+        if (oldString !== undefined) return diffFromText(oldString, newString)
+        return unifiedDiff === undefined ? parsedDiff : diffFromPatch(unifiedDiff)
+    }, [parsedDiff, oldString, newString, unifiedDiff])
 
     if (!diff) {
         return <CodeBlock code={unifiedDiff ?? ''} language="diff" title={props.filePath} size={props.size} scrollY={props.scrollY} maxHeight={props.maxHeight} />
@@ -217,8 +150,9 @@ export function DiffView(props: DiffViewProps) {
     )
 }
 
-function DiffInlineView(props: {
+export function DiffInlineView(props: {
     diff: DiffContent
+    collapsible?: boolean
     filePath?: string
     showHeader: boolean
     size?: 'compact' | 'comfortable'
@@ -226,6 +160,7 @@ function DiffInlineView(props: {
     maxHeight?: number
 }) {
     const { diff } = props
+    const [collapsed, setCollapsed] = useState(false)
     const { codeWrap } = useCodeWrap()
     const isComfortable = props.size === 'comfortable'
     const { lineNumberWidth } = diff
@@ -238,7 +173,7 @@ function DiffInlineView(props: {
         gridTemplateColumns: `${lineNumberWidth}ch ${lineNumberWidth}ch ${codeColumnTrack}`
     } satisfies CSSProperties
 
-    const body = (
+    const body = !collapsed && (
         <div
             className={cn(
                 codeWrap ? '' : 'overflow-x-auto',
@@ -301,7 +236,15 @@ function DiffInlineView(props: {
         <div className={cn('overflow-hidden bg-[var(--app-code-bg)]', props.showHeader ? 'rounded-2xl' : 'rounded-none')}>
             {props.showHeader ? (
                 <div className="flex items-center justify-between gap-3 bg-[var(--app-code-header-bg)] px-3 py-2">
-                    <div className="min-w-0 flex-1 truncate font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--app-code-header-fg)]">{props.filePath ?? 'Diff'}</div>
+                    {props.collapsible ? (
+                        <button type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}
+                            className="flex min-w-0 flex-1 items-start gap-2 break-all text-left font-mono text-xs text-[var(--app-code-header-fg)]">
+                            <span aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
+                            {props.filePath ?? 'Diff'}
+                        </button>
+                    ) : (
+                        <div className="min-w-0 flex-1 break-all font-mono text-xs text-[var(--app-code-header-fg)]">{props.filePath ?? 'Diff'}</div>
+                    )}
                     <div className="flex shrink-0 items-center gap-1.5">
                         <DiffStatBadge tone="added" value={diff.additions} />
                         <DiffStatBadge tone="removed" value={diff.deletions} />
