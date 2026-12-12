@@ -26,8 +26,7 @@ export type ToolViewProps = {
     block: ToolCallBlock
     metadata: SessionMetadataSummary | null
     surface?: 'inline' | 'dialog'
-    compact?: boolean
-    onOpenDetails?: (invoker: HTMLElement) => void
+    className?: string
 }
 
 export type ToolViewComponent = ComponentType<ToolViewProps>

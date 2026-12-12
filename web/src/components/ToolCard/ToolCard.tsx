@@ -63,6 +63,7 @@ export function shouldShowInlineToolCardBody(
 ): boolean {
     if (terminalToolDisplayMode === 'minimal') return false
     if (isSubagentToolName(toolName)) return false
+    if (isCodexPatchTool(toolName) && terminalToolDisplayMode === 'compact') return false
     if (terminalTool || resolveToolNameAlias(toolName) === 'AgyPTC') {
         return terminalToolDisplayMode === 'detailed'
     }
@@ -411,15 +412,13 @@ type ToolCardProps = {
 
 export function ToolInlinePreview(props: Pick<ToolCardProps, 'block' | 'metadata'> & {
     className?: string
-    compact?: boolean
     onOpenDetails: (invoker: HTMLElement) => void
 }) {
     const { block, metadata } = props
     const { t } = useTranslation()
     const View = getToolViewComponent(block.tool.name, block.tool)
     if (View && isCodexPatchTool(block.tool.name)) {
-        return <div className={props.className}><View block={block} metadata={metadata} surface="inline"
-            compact={props.compact} onOpenDetails={props.onOpenDetails} /></div>
+        return <View block={block} metadata={metadata} surface="inline" className={props.className} />
     }
     const trigger = {
         role: 'button',
@@ -680,7 +679,7 @@ function ToolCardInner(props: ToolCardProps) {
             </CardHeader>
 
             {hasBody ? (
-                <CardContent className="px-3 pb-3 pt-1">
+                <CardContent className="px-3 pb-3 pt-1 empty:hidden">
                     {taskSummary ? (
                         <div className="mt-2">
                             {taskSummary}
@@ -692,7 +691,6 @@ function ToolCardInner(props: ToolCardProps) {
                             block={props.block}
                             metadata={props.metadata}
                             className={inlineBodySpacing}
-                            compact={props.terminalToolDisplayMode === 'compact'}
                             onOpenDetails={invoker => {
                                 inlineDetailInvokerRef.current = invoker
                                 setDetailsOpen(true)
