@@ -2684,6 +2684,52 @@ function PullRefreshIcon(props: { rotation: number }) {
     )
 }
 
+function CurrentSessionLocator(props: {
+    container: React.RefObject<HTMLDivElement | null>
+    reveal: () => void
+}) {
+    const { t } = useTranslation()
+    const [row, setRow] = useState<HTMLElement | null>(null)
+    const [visible, setVisible] = useState(true)
+    const [pending, setPending] = useState(false)
+
+    // Live reordering can remount the selected row under a different section.
+    useLayoutEffect(() => {
+        const target = props.container.current?.querySelector<HTMLElement>('[data-session-id][aria-current="page"]')
+        const next = target && !target.closest('.collapsible-panel:not([data-open])') ? target : null
+        if (next !== row) setRow(next)
+        if (pending && next) {
+            setPending(false)
+            next.focus({ preventScroll: true })
+            next.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        }
+    })
+
+    useEffect(() => {
+        if (!row || typeof IntersectionObserver === 'undefined') return
+        const observer = new IntersectionObserver(([entry]) => {
+            if (entry) setVisible(entry.isIntersecting)
+        }, { root: props.container.current })
+        observer.observe(row)
+        return () => observer.disconnect()
+    }, [row, props.container])
+
+    if (row && visible) return null
+    return (
+        <button type="button" aria-label={t('sessions.locateCurrent')} title={t('sessions.locateCurrent')}
+            className="absolute bottom-3 right-3 z-10 grid size-9 place-items-center rounded-full bg-[var(--app-bg)] text-[var(--app-link)] shadow-md hover:bg-[var(--app-subtle-bg)]"
+            onClick={() => {
+                if (!row) props.reveal()
+                setPending(true)
+            }}>
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="2" />
+                <path d="M12 1v3m0 16v3M1 12h3m16 0h3" />
+            </svg>
+        </button>
+    )
+}
+
 export function SessionList(props: {
     footer?: React.ReactNode
     sessions: SessionSummary[]
@@ -4502,6 +4548,25 @@ export function SessionList(props: {
     // Pull-to-refresh on the scrollable list. Touch-only gesture mirroring the
     // pull-to-load-older pattern in HappyThread; desktop has no overscroll
     // bounce to make a wheel pull feel right, so it stays on live updates.
+    function revealCurrentSession() {
+        if (!folderSelectedId) return
+        if (selectedMemberLeaderId) {
+            const expand = isFiltering ? setFilterMemberListOverrides : setMemberListOverrides
+            expand(prev => new Map(prev).set(selectedMemberLeaderId, true))
+        }
+        const group = groups.find(g => g.sessions.some(s => s.id === folderSelectedId))
+        if (group) {
+            const expand = ephemeralFilter ? setFilterCollapseOverrides : setCollapseOverrides
+            expand(prev => expandSelectedSessionCollapseOverrides(prev, group))
+        } else if (globalPinnedSessions.some(s => s.id === folderSelectedId)) {
+            setPinnedSectionCollapsed(false)
+        } else if (blockedSectionIds.has(folderSelectedId)) {
+            setBlockedSectionCollapsed(false)
+        } else {
+            setRunningSectionCollapsed(false)
+        }
+    }
+
     const scrollContainerRef = useRef<HTMLDivElement>(null)
     useTransientScrollbar(scrollContainerRef, 'left')
     const [pullState, setPullState] = useState<PullToRefreshState>('idle')
@@ -5445,6 +5510,9 @@ export function SessionList(props: {
             </BlockedDialogHoldContext.Provider>
             </QuickUnpinFocusContext.Provider>
             </div>
+            {selectedSessionId && machineFilteredSessions.some(s => s.id === selectedSessionId) ? (
+                <CurrentSessionLocator key={selectedSessionId} container={scrollContainerRef} reveal={revealCurrentSession} />
+            ) : null}
             </div>
             <ConfirmDialog
                 isOpen={markAllReadOpen}

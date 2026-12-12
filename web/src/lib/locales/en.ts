@@ -1689,6 +1689,7 @@ export default {
   'settings.general.rememberRunnerModel': 'Remember the model per runner and agent',
   'settings.chat.followUpBrowser': 'Follow-ups in this browser',
   'settings.chat.followUpHub': 'Use Hub setting',
+  'sessions.locateCurrent': 'Locate current session',
   'settings.chat.reasoning.mode': 'Reasoning',
   'settings.chat.reasoning.collapsed': 'Collapsed',
   'settings.chat.reasoning.streaming': 'While streaming',
