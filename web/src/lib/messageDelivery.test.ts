@@ -53,6 +53,15 @@ describe('resolveMessageDeliveryMode', () => {
         expect(resolveMessageDeliveryMode(input)).toBe('queue')
     })
 
+    it('limits the browser override to ordinary follow-ups during a live turn', () => {
+        const steer = { ...base, preference: 'steer' as const }
+        expect(resolveMessageDeliveryMode(steer)).toBe('steer')
+        expect(resolveMessageDeliveryMode({ ...steer, blocked: true })).toBe('queue')
+        expect(resolveMessageDeliveryMode({ ...steer, isSessionThinking: false })).toBe('queue')
+        expect(resolveMessageDeliveryMode({ ...steer, intent: 'queue' })).toBe('queue')
+        expect(resolveMessageDeliveryMode({ ...base, preference: 'queue' })).toBe('queue')
+    })
+
     it('keeps the retry-restore contract: a failed steer retry restores as queue', () => {
         const ref = { current: getRestoredComposerSendIntent('steer') }
         const retryIntent = consumeComposerSendIntent(ref)

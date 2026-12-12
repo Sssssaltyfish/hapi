@@ -5,6 +5,7 @@ import { getComposerEnterBehaviorOptions, useComposerEnterBehavior } from '@/hoo
 import { getTerminalToolDisplayModeOptions, getToolGroupingModeOptions, useToolDisplayPreferences } from '@/hooks/useToolDisplayPreferences'
 import { useToolGroupCollapse } from '@/hooks/useToolGroupCollapse'
 import { useReasoningCollapse } from '@/hooks/useReasoningCollapse'
+import { composerSendMode } from '@/hooks/composerSendMode'
 import { useConciseChatMode } from '@/hooks/useConciseChatMode'
 import { DISCLOSURE_DURATIONS, setDisclosureDuration, useDisclosureDuration } from '@/hooks/useDisclosureDuration'
 import {
@@ -81,6 +82,7 @@ export default function SettingsChatPage() {
     const { terminalToolDisplayMode, setTerminalToolDisplayMode, toolGroupingMode, setToolGroupingMode, groupReasoning, setGroupReasoning } = useToolDisplayPreferences()
     const { toolGroupsCollapsed, setToolGroupsCollapsed } = useToolGroupCollapse()
     const { mode: reasoningMode, setMode: setReasoningMode } = useReasoningCollapse()
+    const sendMode = composerSendMode.useValue()
     const disclosureDuration = useDisclosureDuration()
     const { conciseChatMode, setConciseChatMode } = useConciseChatMode()
     const { toolGroupBackground, userMessageBackground, setToolGroupBackground, setUserMessageBackground } = useChatSurfaceColors()
@@ -138,10 +140,8 @@ export default function SettingsChatPage() {
                 {isOwner && hubSettingsQuery.data ? (
                     <SettingsChoiceGroup
                         label={t('settings.chat.followUpDefault')}
-                        description={followUpMutation.error instanceof Error
-                            ? followUpMutation.error.message
-                            : t('settings.chat.followUpDefault.desc')}
-                        value={followUpMutation.isPending ? followUpMutation.variables : hubSettingsQuery.data.followUpDefault ?? 'queue'}
+                        description={followUpMutation.error instanceof Error ? followUpMutation.error.message : undefined}
+                        value={followUpMutation.isPending ? followUpMutation.variables : hubSettingsQuery.data.followUpDefault ?? 'steer'}
                         options={[
                             { value: 'steer', label: t('settings.chat.followUpDefault.steer') },
                             { value: 'queue', label: t('settings.chat.followUpDefault.queue') },
@@ -151,6 +151,16 @@ export default function SettingsChatPage() {
                         }}
                     />
                 ) : null}
+                <SettingsChoiceGroup
+                    label={t('settings.chat.followUpBrowser')}
+                    value={sendMode}
+                    options={[
+                        { value: 'hub', label: t('settings.chat.followUpHub') },
+                        { value: 'steer', label: t('settings.chat.followUpDefault.steer') },
+                        { value: 'queue', label: t('settings.chat.followUpDefault.queue') },
+                    ]}
+                    onChange={composerSendMode.set}
+                />
                 <ComposerToolbarLayoutControl />
                 <SettingsSwitch label={t('settings.chat.longPaste.enabled')} checked={longPaste.enabled} onChange={longPaste.setEnabled} />
                 {longPaste.enabled && <label className="flex items-center justify-between gap-3 px-3 pb-3 text-sm">

@@ -55,8 +55,13 @@ export function resolveMessageDeliveryMode(input: {
     agentFlavor: string | null | undefined
     isSessionThinking: boolean
     intent: ComposerSendIntent
+    preference?: MessageDeliveryMode | 'hub'
+    blocked?: boolean
     scheduledAt?: number | null
     routesToScratchlist?: boolean
 }): MessageDeliveryMode | undefined {
-    return input.intent === 'queue' || input.scheduledAt != null || input.routesToScratchlist ? 'queue' : undefined
+    if (input.intent === 'queue' || input.scheduledAt != null || input.routesToScratchlist) return 'queue'
+    if (!input.preference || input.preference === 'hub') return undefined
+    if (!input.isSessionThinking || input.blocked) return 'queue'
+    return input.preference
 }
