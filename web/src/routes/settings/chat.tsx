@@ -80,7 +80,7 @@ export default function SettingsChatPage() {
     }
     const { terminalToolDisplayMode, setTerminalToolDisplayMode, toolGroupingMode, setToolGroupingMode, groupReasoning, setGroupReasoning } = useToolDisplayPreferences()
     const { toolGroupsCollapsed, setToolGroupsCollapsed } = useToolGroupCollapse()
-    const { reasoningCollapsed, setReasoningCollapsed } = useReasoningCollapse()
+    const { mode: reasoningMode, setMode: setReasoningMode } = useReasoningCollapse()
     const disclosureDuration = useDisclosureDuration()
     const { conciseChatMode, setConciseChatMode } = useConciseChatMode()
     const { toolGroupBackground, userMessageBackground, setToolGroupBackground, setUserMessageBackground } = useChatSurfaceColors()
@@ -193,11 +193,14 @@ export default function SettingsChatPage() {
                     onChange={setToolGroupsCollapsed}
                     description={t('settings.chat.toolGroupsCollapsed.desc')}
                 />
-                <SettingsSwitch
-                    label={t('settings.chat.reasoningCollapsed')}
-                    description={t('settings.chat.reasoningCollapsed.desc')}
-                    checked={reasoningCollapsed}
-                    onChange={setReasoningCollapsed}
+                <SettingsChoiceGroup
+                    label={t('settings.chat.reasoning.mode')}
+                    value={reasoningMode}
+                    options={(['collapsed', 'streaming', 'expanded'] as const).map(value => ({
+                        value, label: t(`settings.chat.reasoning.${value}`),
+                    }))}
+                    columns={3}
+                    onChange={setReasoningMode}
                 />
                 <SettingsChoiceGroup
                     label={t('settings.chat.disclosureDuration')}

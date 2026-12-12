@@ -7,7 +7,7 @@ import {
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
 import { cn } from '@/lib/utils'
 import { consumeCodeWrapScroll } from '@/lib/code-wrap-scroll'
-import { useReasoningCollapse } from '@/hooks/useReasoningCollapse'
+import { useReasoningOpen } from '@/hooks/useReasoningCollapse'
 import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
 import { DisclosureChevron, DisclosureContent } from '@/components/ui/disclosure'
 import {
@@ -77,11 +77,11 @@ export const ReasoningGroup: FC<HappyReasoningGroupProps> = ({
         const parts = state.message.parts.slice(startIndex, endIndex === undefined ? undefined : endIndex + 1)
         return parts.some((part) => part.type === 'reasoning' && part.status.type === 'running')
     })
-    const { reasoningCollapsed } = useReasoningCollapse()
-    const [isOpen, setIsOpen] = useState(() => !reasoningCollapsed)
+    const defaultOpen = useReasoningOpen(isStreaming)
+    const [isOpen, setIsOpen] = useState(defaultOpen)
     useLayoutEffect(() => {
-        setIsOpen(!reasoningCollapsed)
-    }, [reasoningCollapsed])
+        setIsOpen(defaultOpen)
+    }, [defaultOpen])
 
     return (
         <div data-hapi-share-exclude="true" className="aui-reasoning-group my-3 overflow-hidden rounded-2xl bg-[var(--app-reasoning-bg)]">
