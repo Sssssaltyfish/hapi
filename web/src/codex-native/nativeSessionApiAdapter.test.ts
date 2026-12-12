@@ -73,10 +73,26 @@ it('projects a Computer Use consent form and answers only the scope offered by t
     await adapter.denyPermission('session', '7')
     expect(codexNativeAction).toHaveBeenLastCalledWith('thread', 'requests/7', { result: { action: 'decline', content: null } })
     await expect(adapter.approvePermission('session', '7', { decision: 'approved_for_session' })).rejects.toThrow()
+    await expect(adapter.approveComputerUse('7', 'session')).rejects.toThrow()
+    const meta = request.params._meta
+    Object.assign(meta, { persist: ['session', 'always'] })
+    expect(state()['7'].arguments).toMatchObject({ persist: ['session', 'always'] })
+    for (const persist of ['session', 'always'] as const) {
+        await adapter.approveComputerUse('7', persist)
+        expect(codexNativeAction).toHaveBeenLastCalledWith('thread', 'requests/7', {
+            result: { action: 'accept', content: {}, _meta: { persist } },
+        })
+    }
+    Object.assign(meta, { persist: 'session' })
+    expect(state()['7'].arguments).toMatchObject({ persist: ['session'] })
+    await expect(adapter.approveComputerUse('7', 'always')).rejects.toThrow()
+    Object.assign(meta, { persist: ['session', 'always'], tool_params: { app: 'computer-audio' } })
+    expect(state()['7'].arguments).toMatchObject({ persist: ['session'] })
+    await expect(adapter.approveComputerUse('7', 'always')).rejects.toThrow()
     request.params.requestedSchema.properties = { choice: { type: 'string' } }
     expect(state()['7']).toBeUndefined()
     await expect(adapter.approvePermission('session', '7')).rejects.toThrow('mcpServer/elicitation/request')
-    expect(codexNativeAction).toHaveBeenCalledTimes(2)
+    expect(codexNativeAction).toHaveBeenCalledTimes(4)
 })
 
 it('dismisses a Native async question with an empty reply and lets the current turn continue', async () => {

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import * as Popover from '@radix-ui/react-popover'
 import type { ApiClient } from '@/api/client'
 import type { SessionMetadataSummary } from '@/types/api'
 import type { ChatToolCall, ToolPermission } from '@/chat/types'
@@ -8,7 +9,8 @@ import { getPermissionReplyStyle } from '@hapi/protocol'
 import { getInputStringAny } from '@/lib/toolInputUtils'
 import { useTranslation } from '@/lib/use-translation'
 import { isAsyncRequestUserInput } from '@/components/ToolCard/requestUserInput'
-import { COMPUTER_USE_APPROVAL } from '@/codex-native/computerUseApproval'
+import { COMPUTER_USE_APPROVAL, computerUseScopes, type ComputerUsePersist } from '@/codex-native/computerUseApproval'
+import type { NativeSessionApiAdapter } from '@/codex-native/nativeSessionApiAdapter'
 
 function isToolAllowedForSession(toolName: string, toolInput: unknown, allowedTools: string[] | undefined): boolean {
     if (!allowedTools || allowedTools.length === 0) return false
@@ -102,8 +104,40 @@ function PermissionRowButton(props: {
     )
 }
 
+function ComputerUseScopeMenu(props: {
+    scopes: ComputerUsePersist[]
+    disabled: boolean
+    onApprove: (scope: ComputerUsePersist) => void
+}) {
+    const { t } = useTranslation()
+    return (
+        <Popover.Root>
+            <Popover.Trigger
+                aria-label={t('tool.allowScope')}
+                disabled={props.disabled}
+                className="flex w-11 shrink-0 items-center justify-center rounded-full text-[var(--app-badge-success-text)] hover:bg-[var(--app-tool-card-hover-bg)] disabled:opacity-50"
+            >
+                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="m6 9 6 6 6-6" />
+                </svg>
+            </Popover.Trigger>
+            <Popover.Portal>
+                <Popover.Content align="end" sideOffset={4} collisionPadding={8} aria-label={t('tool.allowScope')}
+                    className="z-[100] rounded-xl bg-[var(--app-bg)] p-1 text-[var(--app-fg)] shadow-lg">
+                    {props.scopes.map(scope => (
+                        <Popover.Close key={scope} disabled={props.disabled} onClick={() => props.onApprove(scope)}
+                            className="block w-full rounded-lg px-3 py-2.5 text-left text-sm hover:bg-[var(--app-subtle-bg)] focus-visible:bg-[var(--app-subtle-bg)]">
+                            {t(scope === 'session' ? 'tool.allowForConversation' : 'tool.allowAlways')}
+                        </Popover.Close>
+                    ))}
+                </Popover.Content>
+            </Popover.Portal>
+        </Popover.Root>
+    )
+}
+
 export function PermissionFooter(props: {
-    api: ApiClient
+    api: ApiClient & Partial<Pick<NativeSessionApiAdapter, 'approveComputerUse'>>
     sessionId: string
     metadata: SessionMetadataSummary | null
     tool: ChatToolCall
@@ -123,6 +157,8 @@ export function PermissionFooter(props: {
         [props.metadata, props.tool.name]
     )
     const computerUse = props.tool.name === COMPUTER_USE_APPROVAL
+    const approveComputerUse = computerUse ? props.api.approveComputerUse : undefined
+    const scopes = approveComputerUse ? computerUseScopes(props.tool.input) : []
     const decision = replyStyle === 'decision' && !computerUse
     const allowTools = replyStyle === 'allowTools'
 
@@ -160,10 +196,12 @@ export function PermissionFooter(props: {
     const canAllowForSession = !computerUse && !decision && isPending && !hideAllowForSession
     const canAllowAllEdits = allowTools && isPending && isEditTool
 
-    const approve = async () => {
+    const approve = async (persist?: ComputerUsePersist) => {
         if (!isPending || loading || loadingAllEdits || loadingForSession) return
         setLoading('allow')
-        await run(() => props.api.approvePermission(props.sessionId, permission.id), 'success')
+        await run(() => persist && approveComputerUse
+            ? approveComputerUse(permission.id, persist)
+            : props.api.approvePermission(props.sessionId, permission.id), 'success')
         setLoading(null)
     }
 
@@ -266,13 +304,18 @@ export function PermissionFooter(props: {
                     </>
                 ) : (
                     <>
-                        <PermissionRowButton
-                            label={t('tool.allow')}
-                            tone="allow"
-                            loading={loading === 'allow'}
-                            disabled={props.disabled || loading !== null || loadingAllEdits || loadingForSession}
-                            onClick={approve}
-                        />
+                        <div className={scopes.length ? 'flex rounded-[20px] bg-[var(--app-tool-card-bg)]' : 'contents'}>
+                            <PermissionRowButton
+                                label={t(computerUse ? 'tool.allowOnce' : 'tool.allow')}
+                                tone="allow"
+                                loading={loading === 'allow'}
+                                disabled={props.disabled || loading !== null || loadingAllEdits || loadingForSession}
+                                onClick={() => approve()}
+                            />
+                            {scopes.length ? (
+                                <ComputerUseScopeMenu scopes={scopes} disabled={props.disabled || loading !== null} onApprove={approve} />
+                            ) : null}
+                        </div>
                         {canAllowForSession ? (
                             <PermissionRowButton
                                 label={t('tool.allowForSession')}

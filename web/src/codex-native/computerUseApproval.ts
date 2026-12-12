@@ -3,6 +3,16 @@ import { record } from './presentation'
 
 export const COMPUTER_USE_APPROVAL = 'Computer Use'
 
+export type ComputerUsePersist = 'session' | 'always'
+
+export function computerUseScopes(input: unknown): ComputerUsePersist[] {
+    const value = record(input).persist
+    const offered = Array.isArray(value) ? value : [value]
+    if (offered.length > 2 || !offered.every(scope => scope === 'session' || scope === 'always')) return []
+    const scopes: ComputerUsePersist[] = ['session', 'always']
+    return scopes.filter(scope => offered.includes(scope))
+}
+
 /** The Windows Computer Use helper asks for app access using a fieldless MCP form. */
 export function computerUseApproval(request: NativeRequest) {
     const { params } = request
@@ -15,5 +25,7 @@ export function computerUseApproval(request: NativeRequest) {
         || (Array.isArray(schema.required) && schema.required.length)) return undefined
     const app = record(meta.tool_params).app
     if (typeof app !== 'string' || !app || typeof params.message !== 'string' || !params.message.trim()) return undefined
-    return { app, message: params.message }
+    const audio = app === 'computer-audio' || meta.tool_name === 'start_audio_recording'
+    const persist = computerUseScopes(meta).filter(scope => !audio || scope !== 'always')
+    return { app, message: params.message, persist }
 }
