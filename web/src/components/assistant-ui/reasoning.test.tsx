@@ -89,6 +89,7 @@ describe('ReasoningGroup', () => {
     })
 
     it('expands historical reasoning when the preference is disabled', () => {
+        window.localStorage.setItem(STORAGE_KEY, 'false')
         const { container } = renderGroup()
         expect(isCollapsed(container)).toBe(false)
     })
@@ -133,6 +134,7 @@ describe('ReasoningGroup', () => {
     })
 
     it('collapses mounted historical reasoning when the preference is enabled from another tab', () => {
+        window.localStorage.setItem(STORAGE_KEY, 'expanded')
         const { container } = renderGroup()
         expect(isCollapsed(container)).toBe(false)
 
@@ -160,7 +162,7 @@ describe('ReasoningGroup', () => {
         expect(isCollapsed(container)).toBe(true)
 
         act(() => {
-            window.localStorage.removeItem(STORAGE_KEY)
+            window.localStorage.setItem(STORAGE_KEY, 'expanded')
             window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }))
         })
 
@@ -301,7 +303,7 @@ describe('ReasoningGroup', () => {
         const { container } = renderGroup()
 
         expect(container.querySelector('.animate-pulse')).toBeNull()
-        expect(isCollapsed(container)).toBe(false)
+        expect(isCollapsed(container)).toBe(true)
     })
 
     it('uses the reasoning part status for the running indicator', () => {

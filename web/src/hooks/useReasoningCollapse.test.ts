@@ -1,30 +1,8 @@
 import { act, renderHook, cleanup } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import {
-    DEFAULT_REASONING_COLLAPSED,
-    getInitialReasoningCollapsed,
-    useReasoningCollapse,
-} from './useReasoningCollapse'
+import { useReasoningCollapse } from './useReasoningCollapse'
 
 const STORAGE_KEY = 'hapi-reasoning-collapsed'
-
-describe('useReasoningCollapse helpers', () => {
-    beforeEach(() => {
-        window.localStorage.clear()
-    })
-
-    it('defaults to expanded', () => {
-        expect(getInitialReasoningCollapsed()).toBe(DEFAULT_REASONING_COLLAPSED)
-    })
-
-    it('reads valid stored values and ignores invalid values', () => {
-        window.localStorage.setItem(STORAGE_KEY, 'true')
-        expect(getInitialReasoningCollapsed()).toBe(true)
-
-        window.localStorage.setItem(STORAGE_KEY, 'invalid')
-        expect(getInitialReasoningCollapsed()).toBe(DEFAULT_REASONING_COLLAPSED)
-    })
-})
 
 describe('useReasoningCollapse', () => {
     beforeEach(() => {
@@ -35,11 +13,11 @@ describe('useReasoningCollapse', () => {
         const { result } = renderHook(() => useReasoningCollapse())
 
         act(() => {
-            result.current.setReasoningCollapsed(true)
+            result.current.setMode('collapsed')
         })
 
-        expect(result.current.reasoningCollapsed).toBe(true)
-        expect(window.localStorage.getItem(STORAGE_KEY)).toBe('true')
+        expect(result.current.mode).toBe('collapsed')
+        expect(window.localStorage.getItem(STORAGE_KEY)).toBe('collapsed')
     })
 
     it('removes the stored preference when restored to the default', () => {
@@ -47,10 +25,10 @@ describe('useReasoningCollapse', () => {
         const { result } = renderHook(() => useReasoningCollapse())
 
         act(() => {
-            result.current.setReasoningCollapsed(false)
+            result.current.setMode('streaming')
         })
 
-        expect(result.current.reasoningCollapsed).toBe(false)
+        expect(result.current.mode).toBe('streaming')
         expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull()
     })
 
@@ -61,10 +39,10 @@ describe('useReasoningCollapse', () => {
         const { result } = renderHook(() => useReasoningCollapse())
 
         act(() => {
-            result.current.setReasoningCollapsed(true)
+            result.current.setMode('collapsed')
         })
 
-        expect(result.current.reasoningCollapsed).toBe(true)
+        expect(result.current.mode).toBe('collapsed')
         setItemSpy.mockRestore()
     })
 
@@ -75,10 +53,10 @@ describe('useReasoningCollapse', () => {
         const { result } = renderHook(() => useReasoningCollapse())
 
         act(() => {
-            result.current.setReasoningCollapsed(false)
+            result.current.setMode('streaming')
         })
 
-        expect(result.current.reasoningCollapsed).toBe(false)
+        expect(result.current.mode).toBe('streaming')
         removeItemSpy.mockRestore()
     })
 
@@ -89,15 +67,15 @@ describe('useReasoningCollapse', () => {
         const first = renderHook(() => useReasoningCollapse())
 
         act(() => {
-            first.result.current.setReasoningCollapsed(true)
+            first.result.current.setMode('collapsed')
         })
-        expect(first.result.current.reasoningCollapsed).toBe(true)
+        expect(first.result.current.mode).toBe('collapsed')
 
         // A later-mounted instance must not resync over the in-memory value
         // that storage does not reflect.
         const second = renderHook(() => useReasoningCollapse())
-        expect(second.result.current.reasoningCollapsed).toBe(true)
-        expect(first.result.current.reasoningCollapsed).toBe(true)
+        expect(second.result.current.mode).toBe('collapsed')
+        expect(first.result.current.mode).toBe('collapsed')
 
         setItemSpy.mockRestore()
     })
@@ -110,14 +88,14 @@ describe('useReasoningCollapse', () => {
             window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }))
         })
 
-        expect(result.current.reasoningCollapsed).toBe(true)
+        expect(result.current.mode).toBe('collapsed')
 
         act(() => {
             window.localStorage.removeItem(STORAGE_KEY)
             window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }))
         })
 
-        expect(result.current.reasoningCollapsed).toBe(false)
+        expect(result.current.mode).toBe('streaming')
     })
 
     it('shares a single storage listener across all hook instances', () => {

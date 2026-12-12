@@ -6,7 +6,7 @@ import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { ReasoningScroll } from '@/components/assistant-ui/reasoning'
 import { useNativeReasoningExpansionState } from '@/components/AssistantChat/context'
 import { DisclosureChevron, DisclosureContent } from '@/components/ui/disclosure'
-import { useReasoningCollapse } from '@/hooks/useReasoningCollapse'
+import { useReasoningOpen } from '@/hooks/useReasoningCollapse'
 import { useTranslation } from '@/lib/use-translation'
 import { cn } from '@/lib/utils'
 
@@ -22,7 +22,7 @@ export const NativeReasoningPreview = memo(function NativeReasoningPreview({ tex
 
 export const NativeReasoning = memo(function NativeReasoning({ block, active = isActiveNativeCodexReasoning(block), className }: { block: AgentReasoningBlock; active?: boolean; className?: string }) {
     const { t } = useTranslation()
-    const { reasoningCollapsed } = useReasoningCollapse()
+    const defaultOpen = useReasoningOpen(active)
     const expansion = useNativeReasoningExpansionState()
     const panelId = useId()
     const widthRef = useRef<HTMLDivElement>(null)
@@ -33,8 +33,7 @@ export const NativeReasoning = memo(function NativeReasoning({ block, active = i
     const hasBlockStructure = /[\r\n]|^(?:[-*+]|\d+[.)])\s|^(?:```|~~~)/.test(text)
     const inline = !hasBlockStructure && fits
     const saved = expansion.get(block.id)
-    const followsPreference = active && !saved?.manual
-    const open = followsPreference ? !reasoningCollapsed : saved?.open ?? false
+    const open = saved?.manual ? saved.open : defaultOpen
     const textToMeasure = typeof ResizeObserver === 'undefined' ? text : null
 
     useLayoutEffect(() => {
@@ -62,13 +61,6 @@ export const NativeReasoning = memo(function NativeReasoning({ block, active = i
         observer.observe(preview)
         return () => observer.disconnect()
     }, [textToMeasure, hasBlockStructure])
-
-    useLayoutEffect(() => {
-        // Keep an opened card in place when the active summary moves on.
-        if (!inline && followsPreference && open !== (saved?.open ?? false)) {
-            expansion.set(block.id, { open, manual: false })
-        }
-    }, [block.id, expansion, followsPreference, inline, open, saved])
 
     return (
         <div data-hapi-scroll-anchor={getToolGroupEntryAnchor(block)} data-hapi-quote-body="true" data-hapi-share-exclude="true" className={cn('min-w-0', className)}>

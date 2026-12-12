@@ -12,15 +12,15 @@ describe('useReasoningCollapse cold load', () => {
     it('hydrates the stored preference before the first render', async () => {
         window.localStorage.setItem(STORAGE_KEY, 'true')
         const { useReasoningCollapse } = await import('./useReasoningCollapse')
-        const renderedSnapshots: boolean[] = []
+        const renderedSnapshots: string[] = []
 
         const { result } = renderHook(() => {
-            const { reasoningCollapsed } = useReasoningCollapse()
-            renderedSnapshots.push(reasoningCollapsed)
-            return reasoningCollapsed
+            const { mode } = useReasoningCollapse()
+            renderedSnapshots.push(mode)
+            return mode
         })
 
-        expect(renderedSnapshots[0]).toBe(true)
-        expect(result.current).toBe(true)
+        expect(renderedSnapshots[0]).toBe('collapsed')
+        expect(result.current).toBe('collapsed')
     })
 })
