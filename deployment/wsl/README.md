@@ -12,6 +12,20 @@ HAPI Hub/Runner wrappers use `HAPI_SERVICE_ENV`, or optional `service-env.sh` be
 
 Shared authentication is optional and uses the handoff's current integration patch with each application's own login page. The retired machine-specific bootstrap and its patch are available only through Git history.
 
+## HAPI release retention
+
+After verifying a Hub and CLI upgrade, run `python3 prune-hapi-releases.py` to
+preview the retained releases. Add `--apply` to remove superseded releases.
+The script uses the active `current` and `cli-current` links and the
+`backups/upgrade-<hub revision>/previous-hub` and `previous-cli` records.
+Keep Bun in `build-tools/bun/bin` independently of the releases.
+Set `HAPI_LISTEN_PORT` when the loopback Hub listens on a port other than 3006.
+
+For a Web update, `activate-hapi-web.py STAGE COMMIT OLD_ENTRY NEW_ENTRY HUB`
+expects a full Git commit, the two entry filenames and the current Hub directory
+name. It exchanges the Web directory atomically and keeps the last Web version.
+Files from the preceding build stay available to open tabs for one update.
+
 ## Windows SSH terminals in Termix
 
 Configure Windows shell startup separately from the WSL service environment. See
