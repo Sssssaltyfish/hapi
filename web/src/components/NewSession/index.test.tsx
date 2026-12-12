@@ -782,8 +782,10 @@ describe('NewSession launch preferences', () => {
         expect(mocks.spawnSession).not.toHaveBeenCalled()
     })
 
-    it('seeds the hub default model and restores the last reasoning effort for the machine and agent', async () => {
+    it.each([['hub', 'gpt-5.6-sol'], ['last', 'auto']])('seeds the %s model with the saved effort', async (source, expected) => {
+        localStorage.setItem('hapi-launch-model-source', source)
         savePreferredLaunchSettings('machine-1', 'codex', {
+            model: 'auto',
             effort: 'auto',
             modelReasoningEffort: 'xhigh'
         })
@@ -801,7 +803,7 @@ describe('NewSession launch preferences', () => {
         )
 
         await waitFor(() => {
-            expect(screen.getByTestId('model')).toHaveTextContent('gpt-5.6-sol')
+            expect(screen.getByTestId('model')).toHaveTextContent(expected)
             expect(screen.getByTestId('reasoning')).toHaveTextContent('xhigh')
             expect(screen.getByTestId('permission-mode')).toHaveTextContent('default')
         })

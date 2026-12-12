@@ -1266,6 +1266,7 @@ export default {
   'settings.chat.toolCardDisplay.preview.detailed': '各ツールを個別に表示し、ターミナルカードには出力のプレビューを含める',
   'settings.chat.codexExplorationCollapsed': '探索したツールグループを折りたたむ',
   'settings.chat.codexExplorationCollapsed.desc': 'Codex の読み取りと検索のアクティビティを折りたたみます。クリックすると詳細を表示します。',
+  'settings.general.rememberRunnerModel': 'Runner とエージェント別にモデルを記憶',
   'settings.chat.reasoning.mode': '推論',
   'settings.chat.reasoning.collapsed': '閉じる',
   'settings.chat.reasoning.streaming': '生成中のみ',

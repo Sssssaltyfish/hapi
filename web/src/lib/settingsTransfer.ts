@@ -42,6 +42,7 @@ export const SETTINGS_STORAGE_KEYS: readonly string[] = [
     'hapi-auto-bridge-transient-model-errors',
     'hapi.sessionExportFormat',
     // Sessions, machines, files
+    'hapi-launch-model-source',
     'hapi-app-badge-enabled',
     'hapi-keep-unread-sessions-visible',
     'hapi-smooth-list-indicators',

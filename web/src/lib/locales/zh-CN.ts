@@ -1685,6 +1685,7 @@ export default {
   'settings.chat.toolGrouping.legacy': '逐条显示',
   'settings.chat.toolGroupsCollapsed': '同组工具调用默认收起',
   'settings.chat.toolGroupsCollapsed.desc': '同一组工具调用默认收起；最简、简洁和详细预览使用同一设置。',
+  'settings.general.rememberRunnerModel': '按 Runner 机器和 Agent 记住上次的模型',
   'settings.chat.reasoning.mode': '思考内容',
   'settings.chat.reasoning.collapsed': '收起',
   'settings.chat.reasoning.streaming': '仅生成时展开',

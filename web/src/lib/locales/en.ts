@@ -1687,6 +1687,7 @@ export default {
   'settings.chat.toolGrouping.legacy': 'Separate calls',
   'settings.chat.toolGroupsCollapsed': 'Collapse grouped tool calls by default',
   'settings.chat.toolGroupsCollapsed.desc': 'Keep related tool calls collapsed until you open the group, at every preview level.',
+  'settings.general.rememberRunnerModel': 'Remember the model per runner and agent',
   'settings.chat.reasoning.mode': 'Reasoning',
   'settings.chat.reasoning.collapsed': 'Collapsed',
   'settings.chat.reasoning.streaming': 'While streaming',
