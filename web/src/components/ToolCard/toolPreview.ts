@@ -1,4 +1,5 @@
 import { isObject } from '@hapi/protocol'
+import { codexPatchFiles, isCodexPatchTool, patchStats } from './codexPatch'
 import type { ChatToolCall } from '@/chat/types'
 import type { ToolPresentation } from './knownTools'
 import { getInputStringAny } from '@/lib/toolInputUtils'
@@ -29,5 +30,6 @@ export function getMinimalToolPreview(tool: Pick<ChatToolCall, 'name' | 'input'>
         ?? getInputStringAny(tool.input, ['url', 'objective', 'description', 'task', 'name', 'prompt', 'message', 'text'])
         ?? presentation.subtitle
     const operation = (FILE_OPERATIONS.has(tool.name) ? tool.name : presentation.title) || tool.name
+    if (isCodexPatchTool(tool.name)) return oneLine((detail || operation) + patchStats(codexPatchFiles(tool.input)))
     return oneLine(detail && detail !== operation ? `${operation} · ${detail}` : operation)
 }

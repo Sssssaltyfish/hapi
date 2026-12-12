@@ -14,6 +14,6 @@ declare module 'diff' {
     }
 
     export function diffLines(oldStr: string, newStr: string): Change[]
-    export function parsePatch(patch: string): { hunks: StructuredPatchHunk[] }[]
+    export function parsePatch(patch: string): { oldFileName?: string; newFileName?: string; hunks: StructuredPatchHunk[] }[]
 }
 

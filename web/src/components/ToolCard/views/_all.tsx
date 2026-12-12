@@ -1,7 +1,6 @@
 import type { ComponentType } from 'react'
 import type { ChatToolCall, ToolCallBlock } from '@/chat/types'
 import type { SessionMetadataSummary } from '@/types/api'
-import { CodexDiffCompactView, CodexDiffFullView } from '@/components/ToolCard/views/CodexDiffView'
 import { CodexPatchView } from '@/components/ToolCard/views/CodexPatchView'
 import { EditView } from '@/components/ToolCard/views/EditView'
 import { AskUserQuestionView } from '@/components/ToolCard/views/AskUserQuestionView'
@@ -27,6 +26,8 @@ export type ToolViewProps = {
     block: ToolCallBlock
     metadata: SessionMetadataSummary | null
     surface?: 'inline' | 'dialog'
+    compact?: boolean
+    onOpenDetails?: (invoker: HTMLElement) => void
 }
 
 export type ToolViewComponent = ComponentType<ToolViewProps>
@@ -84,7 +85,7 @@ export const toolViewRegistry: Record<string, ToolViewComponent> = {
     Write: WriteView,
     TodoWrite: TodoWriteView,
     update_plan: UpdatePlanView,
-    CodexDiff: CodexDiffCompactView,
+    CodexDiff: CodexPatchView,
     CodexPatch: CodexPatchView,
     CodexAgent: CodexAgentView,
     spawn_agent: CodexAgentView,
@@ -109,7 +110,7 @@ export const toolFullViewRegistry: Record<string, ToolViewComponent> = {
     Edit: EditView,
     MultiEdit: MultiEditFullView,
     Write: WriteView,
-    CodexDiff: CodexDiffFullView,
+    CodexDiff: CodexPatchView,
     CodexPatch: CodexPatchView,
     CodexAgent: CodexAgentView,
     Skill: SkillFullView,

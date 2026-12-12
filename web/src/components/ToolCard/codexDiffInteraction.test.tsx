@@ -24,7 +24,7 @@ describe('ToolCard CodexDiff inline interactions', () => {
         const wrapToggle = container.querySelector('[data-hapi-code-wrap-toggle="true"]')!
         fireEvent.click(wrapToggle)
         expect(screen.queryByRole('dialog')).toBeNull()
-        fireEvent.click(screen.getByRole('button', { name: 'Open diff preview' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Open diff for example.ts' }))
         expect(screen.getByRole('dialog')).toBeInTheDocument()
     })
 })
