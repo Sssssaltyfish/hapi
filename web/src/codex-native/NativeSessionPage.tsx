@@ -97,11 +97,6 @@ function NativeSessionChat({
         { name: 'usage', description: t('nativeManagement.usageDescription') },
     ], [commands.state?.capabilities.plan, commands.state?.capabilities.goal, t])
     const unconfirmedPlan = useRef<string | null>(null)
-    const { data: hubSettings } = useQuery({
-        queryKey: queryKeys.hubSettings,
-        queryFn: () => api.getHubSettings(),
-        staleTime: 30_000,
-    })
     const queue = useNativeQueue(api, native.threadId, native.available !== false, thread.subscribeEvents)
     const { sessions: mentionSessions } = useSessions(api)
     const nativeEndpoints = useQuery({ queryKey: ['codex-native', 'endpoints'], queryFn: () => api.getCodexNativeEndpoints(), staleTime: 30_000, retry: false })
@@ -353,9 +348,9 @@ function NativeSessionChat({
                 if (sending || unavailable) return false
                 if (scheduledAt) throw new Error('Native scheduled messages are unavailable')
                 const attemptId = randomId()
-                if (!deliveryMode && hubSettings?.followUpDefault === 'steer' && nativeAsyncReplyTurn(thread.detail.activeTurn)) {
-                    deliveryMode = 'steer'
-                }
+                const steerTarget = deliveryMode !== 'queue' && !attachments?.length && !queue.items.length
+                    && !Object.keys(projected.requests).length && thread.detail.activeTurn != null
+                    ? nativeAsyncReplyTurn(thread.detail.activeTurn) : undefined
                 const annotated = splitResponseAnnotations(text)
                 const command = parseCodexThreadCommand(annotated.body)
                 if (!command && /^\s*\/(compact|recap|usage|approve)(?:\s|$)/i.test(annotated.body)) {
@@ -385,12 +380,15 @@ function NativeSessionChat({
                             ...(attachments?.length ? { attachments: attachments.map(({ path }) => ({ path })) } : {}) })
                         return accept()
                     }
-                    const expectedTurnId =
-                        deliveryMode === 'steer'
-                            ? nativeAsyncReplyTurn(thread.detail.activeTurn)
-                            : undefined
-                    if (deliveryMode === 'steer' && !expectedTurnId)
-                        throw new Error('No active native turn to steer')
+                    // Bind the intent to the turn visible at submit time, even while loading the Hub setting.
+                    if (steerTarget && !deliveryMode) {
+                        const settings = await queryClient.fetchQuery({
+                            queryKey: queryKeys.hubSettings, queryFn: () => api.getHubSettings(),
+                            staleTime: 30_000, retry: false,
+                        }).catch(() => null)
+                        deliveryMode = settings?.followUpDefault ?? 'queue'
+                    }
+                    const expectedTurnId = deliveryMode === 'steer' ? steerTarget : undefined
                     const result = await api.codexNativeAction(native.threadId, 'messages', {
                         text: await nativeThreadReferenceMessage(api, native, text),
                         clientId: attemptId,

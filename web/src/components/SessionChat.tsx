@@ -81,6 +81,7 @@ import {
     resolveMessageDeliveryMode,
     type ComposerSendIntent,
 } from '@/lib/messageDelivery'
+import { composerSendMode } from '@/hooks/composerSendMode'
 import type { MessageDeliveryMode } from '@hapi/protocol'
 import { hasActiveSteeringTurn } from '@hapi/protocol'
 import { AGY_MODEL_LABELS, AGY_MODEL_PRESETS, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
@@ -2359,6 +2360,9 @@ function SessionChatInner(props: SessionChatProps) {
             // Do not use assistant-ui's broader `isRunning` here: a
             // child-agent run is not the Pi main session's steer target.
             isSessionThinking: props.session.thinking,
+            preference: composerSendMode.read(),
+            blocked: Object.keys(props.session.agentState?.requests ?? {}).length > 0
+                || Boolean(attachments?.length) || text.trimStart().startsWith('/'),
             intent,
             scheduledAt,
             routesToScratchlist: routedToScratchlist,
@@ -2376,7 +2380,8 @@ function SessionChatInner(props: SessionChatProps) {
             updatePendingSchedule(null)
             setForceScrollToken((token) => token + 1)
         }
-    }, [agentFlavor, onSendForComposer, props.session.thinking, scratchlistMode, updatePendingSchedule])
+    }, [agentFlavor, onSendForComposer, props.session.thinking, props.session.agentState?.requests,
+        scratchlistMode, updatePendingSchedule])
 
     const nativeAttachmentAdapterRef = useRef<ReturnType<typeof createAttachmentAdapter> | null>(null)
     const attachmentAdapter = useMemo(() => {
