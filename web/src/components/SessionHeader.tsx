@@ -326,7 +326,7 @@ export function SessionHeader(props: {
     // delete-confirm copy so the operator knows what cascades when they
     // confirm. Read-only hook reuses the cache filled by SessionChat -
     // no extra network when both components are mounted.
-    const scratchlistCount = useScratchlistCount(session.id, props.nativeCapabilities ? null : api)
+    const scratchlistCount = useScratchlistCount(session.id, nativeProject || props.nativeCapabilities ? null : api)
 
     const handleDelete = async () => {
         await deleteSession()

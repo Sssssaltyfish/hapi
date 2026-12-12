@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { Outlet, useLocation, useMatchRoute, useRouter } from '@tanstack/react-router'
+import { Outlet, useLocation, useRouter } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { getTelegramWebApp, isTelegramApp } from '@/hooks/useTelegram'
 import { initializeChatSurfaceColors } from '@/hooks/useChatSurfaceColors'
@@ -15,6 +15,7 @@ import { useSSE } from '@/hooks/useSSE'
 import { useDelayedFlag } from '@/hooks/useDelayedFlag'
 import { useSessions } from '@/hooks/queries/useSessions'
 import { useSession } from '@/hooks/queries/useSession'
+import { useSessionRoute } from '@/hooks/useSessionRoute'
 import { useReconnectingState } from '@/hooks/useReconnectingState'
 import { useSyncingState } from '@/hooks/useSyncingState'
 import { pushNotificationsDisabled, usePushNotifications } from '@/hooks/usePushNotifications'
@@ -95,7 +96,6 @@ function AppInner() {
     const [titleSuggestionAvailable, setTitleSuggestionAvailable] = useState(false)
     const goBack = useAppGoBack()
     const pathname = useLocation({ select: (location) => location.pathname })
-    const matchRoute = useMatchRoute()
     const router = useRouter()
     const addToast = useAddToast()
 
@@ -210,10 +210,8 @@ function AppInner() {
     const queryClient = useQueryClient()
     // The files routes can render beside a still-mounted chat (wide viewports),
     // so keep the session's message stream selected there too.
-    const sessionMatch = matchRoute({ to: '/sessions/$sessionId' })
-        || matchRoute({ to: '/sessions/$sessionId/files' })
-        || matchRoute({ to: '/sessions/$sessionId/file' })
-    const selectedRouteSessionId = sessionMatch && sessionMatch.sessionId !== 'new' ? sessionMatch.sessionId : null
+    const route = useSessionRoute()
+    const selectedRouteSessionId = route && route.page !== 'terminal' ? route.sessionId : null
     const { session: selectedSession } = useSession(api, selectedRouteSessionId)
     const selectedSessionId = selectedSession && !selectedSession.metadata?.nativeCodex ? selectedRouteSessionId : null
     const { isSyncing, startSync, endSync } = useSyncingState()

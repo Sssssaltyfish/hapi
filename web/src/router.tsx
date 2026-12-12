@@ -9,7 +9,6 @@ import {
     createRouter,
     redirect,
     useLocation,
-    useMatchRoute,
     useNavigate,
     useParams,
     useRouter,
@@ -46,6 +45,7 @@ import { useMachines } from '@/hooks/queries/useMachines'
 import { useMachineLabels } from '@/hooks/useMachineLabels'
 import { useMentionInactiveCollapsed } from '@/hooks/useMentionInactiveCollapsed'
 import { useSession } from '@/hooks/queries/useSession'
+import { useSessionRoute } from '@/hooks/useSessionRoute'
 import { useCursorChatStoreStatus } from '@/hooks/queries/useCursorChatStoreStatus'
 import { useSessions } from '@/hooks/queries/useSessions'
 import { useSlashCommands } from '@/hooks/queries/useSlashCommands'
@@ -170,7 +170,6 @@ function SessionsPage() {
     const navigate = useNavigate()
     const router = useRouter()
     const pathname = useLocation({ select: location => location.pathname })
-    const matchRoute = useMatchRoute()
     const { t } = useTranslation()
     const addToast = useAddToast()
     const { sessions, isLoading, error, refetch } = useSessions(api)
@@ -205,8 +204,7 @@ function SessionsPage() {
         () => machines.some(m => (m.metadata?.workspaceRoots?.length ?? 0) > 0),
         [machines]
     )
-    const sessionMatch = matchRoute({ to: '/sessions/$sessionId', fuzzy: true })
-    const selectedRouteSessionId = sessionMatch && sessionMatch.sessionId !== 'new' ? sessionMatch.sessionId : null
+    const selectedRouteSessionId = useSessionRoute()?.sessionId ?? null
     const { session: resolvedSelectedSession } = useSession(api, selectedRouteSessionId)
     const selectedSessionId = resolvedSelectedSession?.metadata?.nativeCodex ? resolvedSelectedSession.id : selectedRouteSessionId
     const selectedSession = useMemo(
@@ -1081,13 +1079,12 @@ function HapiSessionPage() {
 
 function SessionDetailRoute() {
     const { api } = useAppContext()
-    const matchRoute = useMatchRoute()
+    const route = useSessionRoute()
     const { sessionId } = useParams({ from: '/sessions/$sessionId' })
     const navigate = useNavigate()
     const { session, notFound: sessionNotFound } = useSession(api, sessionId)
     useSessionBrowserTitle(session)
-    // Native session IDs contain colons. The URL can encode them while useParams returns a decoded ID.
-    const isChat = Boolean(matchRoute({ to: '/sessions/$sessionId' }))
+    const isChat = route?.page === 'chat'
     const filesPanelAvailable = useSessionFilesPanelAvailable()
     const filesPanel = useSidebarResize(SESSION_FILES_PANEL_RESIZE)
     const closeFilesPanel = useCallback(() => {
@@ -1174,9 +1171,7 @@ function SessionDetailRoute() {
         )
     }
 
-    const filesPanelOpen = filesPanelAvailable && Boolean(
-        matchRoute({ to: '/sessions/$sessionId/files' }) || matchRoute({ to: '/sessions/$sessionId/file' })
-    )
+    const filesPanelOpen = filesPanelAvailable && route?.page === 'files'
 
     // Narrow viewports (and the terminal route) keep the full-pane behavior.
     if (!isChat && !filesPanelOpen) {
