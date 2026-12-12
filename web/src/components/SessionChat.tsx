@@ -1288,10 +1288,11 @@ function SessionChatInner(props: SessionChatProps) {
     const controlledByUser = props.session.agentState?.controlledByUser === true && !props.session.metadata?.capabilities?.concurrentClients
     const canSteer = props.session.active && props.session.thinking && !controlledByUser && hasActiveSteeringTurn(props.session)
     const codexCollaborationModeSupported = agentFlavor === 'codex' && !controlledByUser
+    const sessionMachineId = native ? null : props.session.metadata?.machineId ?? null
     const codexModelsState = useCodexModels({
         api: props.api,
         sessionId: props.session.id,
-        machineId: native ? null : props.session.metadata?.machineId ?? null,
+        machineId: sessionMachineId,
         preferSession: props.session.metadata?.capabilities?.concurrentClients === true,
         enabled: agentFlavor === 'codex' && props.session.active && !controlledByUser
     })
@@ -1400,7 +1401,6 @@ function SessionChatInner(props: SessionChatProps) {
         sessionId: props.session.id,
         enabled: agentFlavor === 'cursor' && props.session.active
     })
-    const sessionMachineId = props.session.metadata?.machineId ?? null
     const addToast = useOptionalAddToast()
     const inputTranslation = useSessionInputTranslation(props.api, props.session)
     const inputTranslationToggle = inputTranslation.toggle
