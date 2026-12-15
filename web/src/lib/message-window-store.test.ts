@@ -3061,7 +3061,30 @@ describe('V2 persistence boundary', () => {
 })
 
 
-describe('reasoning snapshot compaction', () => {
+describe('stream snapshot compaction', () => {
+    it('budgets a long answer once without evicting the prompt or a separate thought', () => {
+        const id = sessionId('long-answer')
+        const answer = Array.from({ length: VISIBLE_WINDOW_SIZE }, (_, index) => ({
+            ...makeReasoningMessage(`answer-${index}`, 'same', index + 3, index + 3),
+            content: { role: 'agent', content: { type: 'codex', data: {
+                type: 'message', id: 'same', message: 'a'.repeat(index + 1), streamSnapshot: true,
+                live: index < VISIBLE_WINDOW_SIZE - 1,
+            } } },
+        } as DecryptedMessage))
+        ingestIncomingMessages(id, [
+            makeUserMessage({ id: 'prompt', seq: 1, invokedAt: 1, createdAt: 1 }),
+            makeReasoningMessage('thought', 'same', 2, 2),
+            ...answer,
+        ])
+        expect(getMessageWindowState(id).messages.map(row => row.id))
+            .toEqual(['prompt', 'thought', answer.at(-1)?.id])
+        ingestIncomingMessages(id, [{
+            ...makeReasoningMessage('settled', 'same', VISIBLE_WINDOW_SIZE + 3, 3),
+            content: { role: 'agent', content: { type: 'codex', data: { type: 'message', id: 'same', message: 'full response' } } },
+        } as DecryptedMessage])
+        expect(getMessageWindowState(id).messages.map(row => row.id)).toEqual(['prompt', 'thought', 'settled'])
+    })
+
     it('keeps only the newest snapshot of each stream', () => {
         const id = sessionId('reasoning-compaction')
         const snapshots = Array.from({ length: 5 }, (_, index) =>
