@@ -25,6 +25,7 @@ export function nativeToolFailed(item: NativeItemEntry['item']): boolean {
 
 export function nativeItemFinished(entry: NativeItemEntry): boolean {
     return entry.itemStreamCompleted === true || entry.completedAtMs != null ||
+        (entry.item.type === 'commandExecution' && typeof entry.item.exitCode === 'number') ||
         nativeState(entry.item.status) === 'completed' || nativeToolFailed(entry.item)
 }
 

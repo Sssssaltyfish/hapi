@@ -128,6 +128,9 @@ export function projectNativeItems(
         const messageStart = messages.length
         const id = `native:${item.id}`
         const at = entry.startedAtMs ?? entry.observedAtMs ?? entry.completedAtMs ?? 0
+        // When the daemon omits both timestamps, use the two local observations
+        // together rather than reporting the start time as the completion.
+        const end = entry.completedAtMs ?? (entry.startedAtMs == null ? entry.observedCompletedAtMs : undefined)
         const savedPath = item.type === 'imageGeneration' && completed && item.status !== 'failed'
             && typeof item.savedPath === 'string' && item.savedPath.trim() ? item.savedPath : undefined
         const collaboration = item.type === 'collabAgentToolCall' ? nativeCollaborationTool(item) : null
@@ -178,7 +181,7 @@ export function projectNativeItems(
                     { answers },
                     !unanswered,
                     entry.turnId,
-                    entry.completedAtMs
+                    end
                 )
                 if (unanswered && canAnswerAsync)
                     pending[requestId] = {
@@ -220,7 +223,7 @@ export function projectNativeItems(
                 },
                 completed,
                 entry.turnId,
-                entry.completedAtMs
+                end
             )
         } else if (item.type === 'fileChange') {
             tool(
@@ -231,7 +234,7 @@ export function projectNativeItems(
                 { status: item.status, stdout: item.stdout, stderr: item.stderr, output: item.output, error: item.error },
                 completed,
                 entry.turnId,
-                entry.completedAtMs,
+                end,
                 nativeToolFailed(item)
             )
         } else if (item.type === 'mcpToolCall') {
@@ -243,7 +246,7 @@ export function projectNativeItems(
                 item.result ?? item.error,
                 completed,
                 entry.turnId,
-                entry.completedAtMs,
+                end,
                 nativeToolFailed(item)
             )
         } else if (item.type === 'subAgentActivity') {
@@ -253,10 +256,10 @@ export function projectNativeItems(
             }
         } else if (collaboration) {
             tool(id, at, collaboration.name, collaboration.input, collaboration.output,
-                completed, entry.turnId, entry.completedAtMs, nativeToolFailed(item))
+                completed, entry.turnId, end, nativeToolFailed(item))
         } else if (item.type === 'plan') {
             const text = nativeText(item.text)
-            if (text.trim()) tool(id, at, 'ExitPlanMode', { plan: text }, null, !planStreaming, entry.turnId, entry.completedAtMs)
+            if (text.trim()) tool(id, at, 'ExitPlanMode', { plan: text }, null, !planStreaming, entry.turnId, end)
         } else {
             tool(
                 id,
@@ -266,7 +269,7 @@ export function projectNativeItems(
                 item.result ?? item.output ?? item.error ?? item,
                 completed,
                 entry.turnId,
-                entry.completedAtMs,
+                end,
                 nativeToolFailed(item)
             )
         }

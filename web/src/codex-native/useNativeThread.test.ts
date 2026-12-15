@@ -13,6 +13,31 @@ const deferredPage = () => {
 }
 
 describe('native thread window', () => {
+    it('coalesces refreshes without losing the last update or rewinding a turn on attach', async () => {
+        const stale = deferredPage()
+        let emit!: (event: NativeEvent) => void
+        const api = {
+            getCodexNativeThread: async () => ({}),
+            getCodexNativeActiveTurn: async () => ({ activeTurn: null }),
+            getCodexNativeItems: vi.fn().mockReturnValueOnce(stale.promise)
+                .mockResolvedValue({ data: [entry('final')], nextCursor: null }),
+            streamCodexNativeEvents: (_: string, __: AbortSignal, next: typeof emit) => { emit = next; return new Promise<void>(() => {}) },
+        }
+        const { result, unmount } = renderHook(() => useNativeThread(api as unknown as ApiClient, 'late-attach'))
+        act(() => {
+            emit({ method: 'turn/started', params: { turn: { id: 'active', status: 'inProgress' } } })
+            emit({ method: 'hapi/ready', params: { thread: { status: 'idle' }, activeTurn: null } })
+        })
+        await act(async () => {
+            await Promise.all([result.current.latest(), result.current.latest()])
+            stale.resolve({ data: [entry('old')], nextCursor: null })
+        })
+        expect(result.current.detail.activeTurn).toMatchObject({ id: 'active' })
+        expect(result.current.items.map(value => value.item.id)).toEqual(['final'])
+        expect(api.getCodexNativeItems).toHaveBeenCalledTimes(2)
+        unmount()
+    })
+
     it('continues from the full history prefix when joining mid-answer', async () => {
         const history = deferredPage()
         let emit!: (event: NativeEvent) => void
@@ -338,12 +363,13 @@ describe('native thread window', () => {
     it('shares a slow prefetched page with boundary demand without publishing it early', async () => {
         const page = deferredPage()
         const nextPage = deferredPage()
+        let emit!: (event: NativeEvent) => void
         const api = {
             getCodexNativeThread: vi.fn().mockResolvedValue({ thread: { id: 'prefetch-native' } }),
-            getCodexNativeActiveTurn: vi.fn().mockResolvedValue({ activeTurn: null }),
+            getCodexNativeActiveTurn: vi.fn().mockResolvedValue({ activeTurn: { id: 'turn', status: 'inProgress' } }),
             getCodexNativeItems: vi.fn().mockResolvedValueOnce({ data: [entry('current')], nextCursor: 'opaque-neighbor' })
                 .mockReturnValueOnce(page.promise).mockReturnValue(nextPage.promise),
-            streamCodexNativeEvents: vi.fn(() => new Promise<void>(() => {})),
+            streamCodexNativeEvents: vi.fn((_id: string, _signal: AbortSignal, next: typeof emit) => { emit = next; return new Promise<void>(() => {}) }),
         }
         const { result, unmount } = renderHook(() => useNativeThread(api as unknown as ApiClient, 'prefetch-native'))
         await waitFor(() => expect(result.current.loading).toBe(false))
@@ -353,6 +379,7 @@ describe('native thread window', () => {
         expect(result.current.olderLoading).toBe(false)
         let demand!: ReturnType<typeof result.current.older>
         act(() => { demand = result.current.older() })
+        act(() => emit({ method: 'item/agentMessage/delta', params: { turnId: 'turn', itemId: 'answer', delta: 'First' } }))
         await act(async () => {
             page.resolve({ data: [entry('neighbor')], nextCursor: 'opaque-next-neighbor' })
             await speculative
@@ -360,14 +387,16 @@ describe('native thread window', () => {
         })
         expect(api.getCodexNativeItems).toHaveBeenCalledTimes(3)
         expect(api.getCodexNativeItems).toHaveBeenLastCalledWith('prefetch-native', 'opaque-next-neighbor', 'desc', expect.any(AbortSignal))
-        expect(result.current.items.map(value => value.item.id)).toEqual(['neighbor', 'current'])
+        expect(result.current.items.map(value => value.item.id)).toEqual(['neighbor', 'current', 'answer'])
+        act(() => emit({ method: 'item/agentMessage/delta', params: { turnId: 'turn', itemId: 'answer', delta: ' reply' } }))
         await act(async () => {
             const next = result.current.older()
             nextPage.resolve({ data: [entry('next-neighbor')], nextCursor: null })
             expect(await next).not.toBeNull()
         })
         expect(api.getCodexNativeItems).toHaveBeenCalledTimes(3)
-        expect(result.current.items.map(value => value.item.id)).toEqual(['next-neighbor', 'neighbor', 'current'])
+        expect(result.current.items.map(value => value.item.id)).toEqual(['next-neighbor', 'neighbor', 'current', 'answer'])
+        expect(result.current.items.at(-1)?.item.text).toBe('First reply')
         unmount()
     })
 

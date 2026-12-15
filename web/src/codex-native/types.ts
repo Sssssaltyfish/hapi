@@ -53,6 +53,7 @@ export type NativeItemEntry = NativeRecord & {
     startedAtMs?: number | null
     completedAtMs?: number | null
     observedAtMs?: number
+    observedCompletedAtMs?: number
     itemStreamRevision?: number
     itemStreamCompleted?: boolean
 }

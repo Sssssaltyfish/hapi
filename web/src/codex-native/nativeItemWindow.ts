@@ -1,0 +1,70 @@
+import type { NativeItemEntry } from './types'
+import { mergeNativeItems, nativeItemFinished } from './presentation'
+import { reconcileNativeReasoning } from './nativeReasoning'
+
+export function reconcileLiveItem(current: NativeItemEntry, incoming: NativeItemEntry): NativeItemEntry {
+    if (current.item.type !== incoming.item.type) return incoming
+    // A completion event can precede a stale read, even when the daemon
+    // doesn't include a status or timestamp for this item type.
+    if (nativeItemFinished(current) && !nativeItemFinished(incoming)) return current
+    const merged = {
+        ...current, ...incoming,
+        observedAtMs: current.observedAtMs ?? incoming.observedAtMs,
+        startedAtMs: incoming.startedAtMs ?? current.startedAtMs,
+        item: { ...current.item, ...incoming.item },
+    }
+    if (nativeItemFinished(incoming)) return merged
+    if (current.item.type === 'reasoning') return reconcileNativeReasoning(current, merged)
+    if (current.item.type !== 'agentMessage' && current.item.type !== 'plan') return merged
+    const live = current.item.text
+    const read = incoming.item.text
+    const keepLive = typeof live === 'string' && (typeof read !== 'string' || live.startsWith(read))
+    if (keepLive) merged.item.text = live
+    return merged
+}
+
+export function reconcileWindow(current: NativeItemEntry[], incoming: NativeItemEntry[]) {
+    const live = new Map(current
+        .filter(entry => entry.itemStreamRevision !== undefined || nativeItemFinished(entry) ||
+            ['agentMessage', 'reasoning', 'plan'].includes(entry.item.type))
+        .map(entry => [entry.item.id, entry]))
+    return incoming.map(entry => {
+        const prior = live.get(entry.item.id)
+        return prior ? reconcileLiveItem(prior, entry) : entry
+    })
+}
+
+// A page read starts with a snapshot of the window. Preserve new entries only
+// if the accepted page still reaches that same edge, never across a gap.
+export function prependHistory(current: NativeItemEntry[], page: NativeItemEntry[], originalEnd?: string) {
+    const items = reconcileWindow(current, page)
+    if (!originalEnd || items.at(-1)?.item.id !== originalEnd) return items
+    const end = current.findIndex(entry => entry.item.id === originalEnd)
+    if (end < 0 || end === current.length - 1) return items
+    return mergeNativeItems(items, current.slice(end + 1), 'latest')
+}
+
+export type TextDelta = {
+    id: string
+    type: string
+    turnId: string
+    text: string
+    revision: number
+    observedAtMs: number
+    canInsert: (items: NativeItemEntry[]) => boolean
+}
+
+export function appendTextDeltas(items: NativeItemEntry[], chunks: TextDelta[]) {
+    const byId = new Map(items.map(entry => [entry.item.id, entry]))
+    const updates: NativeItemEntry[] = []
+    for (const chunk of chunks) {
+        const entry = byId.get(chunk.id)
+        if (entry ? nativeItemFinished(entry) || entry.item.type !== chunk.type : !chunk.canInsert(items)) continue
+        const prefix = typeof entry?.item.text === 'string' ? entry.item.text : ''
+        updates.push({
+            observedAtMs: chunk.observedAtMs, ...entry, turnId: chunk.turnId, itemStreamRevision: chunk.revision,
+            item: { ...entry?.item, id: chunk.id, type: chunk.type, text: prefix + chunk.text },
+        })
+    }
+    return updates.length ? mergeNativeItems(items, updates, 'latest') : items
+}

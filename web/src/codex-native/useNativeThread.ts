@@ -5,7 +5,8 @@ import { mergeNativeItems, nativeItemFinished, record } from './presentation'
 import { clearConversationReadingPosition, getConversationReadingPosition } from '@/lib/conversation-reading-position'
 import { HISTORY_PREFETCH_MAX_PAGES, HistoryPageCache, type HistoryDirection } from '@/lib/history-page-cache'
 import { codexContextUsage, type ContextUsage } from '@/lib/contextUsage'
-import { nativeReasoningParts, reconcileNativeReasoning } from './nativeReasoning'
+import { nativeReasoningParts } from './nativeReasoning'
+import { appendTextDeltas, prependHistory, reconcileLiveItem, reconcileWindow, type TextDelta } from './nativeItemWindow'
 
 type NativeWindowSnapshot = { items: NativeItemEntry[]; cursor: string | null; newerCursor: string | null; hasNewer: boolean; browsingOlder: boolean; savedAt: number; contextUsage?: ContextUsage | null }
 type NativeWindow = { items: NativeItemEntry[]; historyDirection?: HistoryDirection }
@@ -16,31 +17,6 @@ const WINDOW_TTL_MS = 30 * 60 * 1000
 function inProgressTurnId(value: unknown): string | undefined {
     const turn = record(value)
     return turn.status === 'inProgress' && typeof turn.id === 'string' ? turn.id : undefined
-}
-
-function reconcileLiveItem(current: NativeItemEntry, incoming: NativeItemEntry): NativeItemEntry {
-    if (current.item.type !== incoming.item.type) return incoming
-    // A completion event can precede a stale read, even when the daemon
-    // doesn't include a status or timestamp for this item type.
-    if (nativeItemFinished(current) && !nativeItemFinished(incoming)) return current
-    const merged = { ...current, ...incoming, observedAtMs: current.observedAtMs ?? incoming.observedAtMs,
-        startedAtMs: incoming.startedAtMs ?? current.startedAtMs }
-    if (nativeItemFinished(incoming)) return merged
-    if (current.item.type === 'reasoning') return reconcileNativeReasoning(current, merged)
-    if (current.item.type !== 'agentMessage' && current.item.type !== 'plan') return merged
-    const live = current.item.text
-    const read = incoming.item.text
-    const keepLive = typeof live === 'string' && (typeof read !== 'string' || live.startsWith(read))
-    return { ...merged,
-        item: { ...current.item, ...incoming.item, text: keepLive ? live : read } }
-}
-
-function reconcileWindow(current: NativeItemEntry[], incoming: NativeItemEntry[]) {
-    const live = new Map(current.filter(entry => entry.itemStreamRevision !== undefined || entry.itemStreamCompleted).map(entry => [entry.item.id, entry]))
-    return incoming.map(entry => {
-        const prior = live.get(entry.item.id)
-        return prior ? reconcileLiveItem(prior, entry) : entry
-    })
 }
 
 function readCachedWindow(key?: string): NativeWindowSnapshot | null {
@@ -56,6 +32,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
     const cached = useRef(readCachedWindow(windowKey))
     const restoreHistory = useRef(preserveHistory).current
     const [detail, setDetail] = useState<NativeRecord>({})
+    const detailRevision = useRef(0)
     const settingsRevision = useRef(0)
     const statusRevision = useRef(0)
     const activeTurnRevision = useRef(0)
@@ -108,6 +85,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
     const olderPreviousBrowsing = useRef<boolean | null>(null)
     const alive = useRef(true)
     const refreshing = useRef<symbol | null>(null)
+    const refreshQueued = useRef(false)
     const seekController = useRef<AbortController | null>(null)
     const historyPages = useRef(new HistoryPageCache<NativePage<NativeItemEntry>>({ items: 900, bytes: 6 * 1024 * 1024 }))
     const tailRevision = useRef(0)
@@ -172,8 +150,11 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
     const refreshDetail = useCallback(async () => {
         const revision = settingsRevision.current
         const status = statusRevision.current
+        const request = ++detailRevision.current
+        const turnRevision = activeTurnRevision.current
         const response = await api.getCodexNativeThread(id)
-        if (alive.current) setDetail(current => ({ ...current, ...response,
+        if (alive.current && request === detailRevision.current) setDetail(current => ({ ...current, ...response,
+            ...(turnRevision !== activeTurnRevision.current ? { activeTurn: current.activeTurn } : {}),
             ...(status !== statusRevision.current && current.thread && response.thread
                 ? { thread: { ...record(response.thread), status: record(current.thread).status } } : {}),
             ...(revision !== settingsRevision.current ? { threadSettings: current.threadSettings } : {}) }))
@@ -188,8 +169,12 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         }
     }, [api, id])
 
-    const latest = useCallback(async (reset = false) => {
-        if (refreshing.current && !reset) return
+    const latest = useCallback(async function readLatest(reset = false): Promise<void> {
+        if (refreshing.current && !reset) {
+            refreshQueued.current = true
+            return
+        }
+        refreshQueued.current = false
         if (reset) {
             // Return to latest replaces the history window. An older page may
             // still arrive, but no longer owns this window or its loading state.
@@ -288,6 +273,9 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             if (isCurrent()) {
                 refreshing.current = null
                 setLoading(false)
+                // An invalidation while this request was pending can be the last
+                // event of a turn. Coalesce it, but don't lose the final read.
+                if (refreshQueued.current) void readLatest()
             }
         }
     }, [api, id, rememberPage, setItems, updateLiveTail])
@@ -337,7 +325,12 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             // The daemon can advance through pages with no renderable rows.
             // A retained projection is then behind this raw history edge.
             continuedHistoryEdge.current = pageCursor && pageCursor !== initialCursor ? direction : null
-            setWindow(current => ({ items: reconcileWindow(current.items, nextItems), historyDirection: direction }))
+            setWindow(current => ({
+                items: direction === 'older'
+                    ? prependHistory(current.items, nextItems, currentItems.at(-1)?.item.id)
+                    : reconcileWindow(current.items, nextItems),
+                historyDirection: direction,
+            }))
             const firstBoundary = boundaries.current.get(nextItems[0]?.item.id)
             const lastId = nextItems.at(-1)?.item.id
             const lastBoundary = lastId ? boundaries.current.get(lastId) : undefined
@@ -471,8 +464,9 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         let retry: ReturnType<typeof setTimeout> | undefined
         let refreshTimer: ReturnType<typeof setTimeout> | undefined
         let textTimer: ReturnType<typeof setTimeout> | undefined
-        const pendingText = new Map<string, { type: string; turnId: string; text: string; revision: number; observedAtMs: number }>()
+        const pendingText = new Map<string, Omit<TextDelta, 'id' | 'canInsert'>>()
         let revalidateHistory = Boolean(cached.current && restoreHistory)
+        let settingsAtConnect = settingsRevision.current
         const clearHistory = () => {
             pendingText.clear()
             continuedHistoryEdge.current = null
@@ -495,7 +489,14 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 } catch { /* The owning Desktop may have rewritten the retained neighborhood. */ }
                 if (controller.signal.aborted || historyGeneration.current !== generation) return
             }
-            clearHistory()
+            // Replace the window and its cursors together. A transient outage
+            // must not erase the only visible copy of an in-progress answer.
+            if (!browsingOlder.current) {
+                flushPendingText.current?.()
+                await latest(true)
+            } else {
+                clearHistory()
+            }
         }
         const invalidate = () => {
             if (refreshTimer) return
@@ -508,7 +509,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         }
         const liveInsertion = (turnId: unknown) => {
             const following = !browsingOlder.current
-            const attached = liveTailIncluded.current && !olderRequest.current &&
+            const attached = liveTailIncluded.current && !seekController.current &&
                 typeof turnId === 'string' && activeLiveTurn.current === turnId
             return (items: NativeItemEntry[]) => following || (attached && items.at(-1)?.turnId === turnId)
         }
@@ -519,23 +520,13 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             const chunks = [...pendingText].map(([id, chunk]) => ({ id, ...chunk, canInsert: liveInsertion(chunk.turnId) }))
             pendingText.clear()
             setWindow(window => {
-                const byId = new Map(window.items.map(entry => [entry.item.id, entry]))
-                const updates: NativeItemEntry[] = []
-                for (const chunk of chunks) {
-                    const entry = byId.get(chunk.id)
-                    if (entry ? nativeItemFinished(entry) || entry.item.type !== chunk.type
-                        : !chunk.canInsert(window.items)) continue
-                    // History or a restored window may have supplied a missing prefix.
-                    const prefix = typeof entry?.item.text === 'string' ? entry.item.text : ''
-                    updates.push({ observedAtMs: chunk.observedAtMs, ...entry, turnId: chunk.turnId, itemStreamRevision: chunk.revision,
-                        item: { ...entry?.item, id: chunk.id, type: chunk.type, text: prefix + chunk.text } })
-                }
-                return updates.length ? { ...window, items: mergeNativeItems(window.items, updates, 'latest') } : window
+                const items = appendTextDeltas(window.items, chunks)
+                return items === window.items ? window : { ...window, items }
             })
         }
         flushPendingText.current = flushText
         const onEvent = (event: NativeEvent) => {
-            if (!alive.current) return
+            if (!alive.current || controller.signal.aborted) return
             for (const listener of eventListeners.current) listener(event)
             if (event.method.startsWith('item/') || event.method === 'turn/started' || event.method === 'turn/completed') tailRevision.current += 1
             if (event.method === 'hapi/heartbeat' || event.method === 'thread/goal/updated' || event.method === 'thread/goal/cleared') return
@@ -546,13 +537,15 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             if (event.method === 'hapi/ready') {
                 setConnected(true)
                 setError('')
-                settingsRevision.current += 1
-                statusRevision.current += 1
-                if (Object.hasOwn(event.params, 'activeTurn')) {
-                    activeTurnRevision.current += 1
-                    activeLiveTurn.current = inProgressTurnId(event.params.activeTurn)
-                }
-                if (event.params.thread) setDetail(current => ({ ...current, ...event.params }))
+                // The Hub may reuse an older attach response. Only use it to
+                // seed missing fields, never to rewind newer events or reads.
+                const settings = event.params.threadSettings
+                const acceptSettings = settings != null && settingsRevision.current === settingsAtConnect
+                if (acceptSettings) settingsRevision.current += 1
+                if (event.params.thread || acceptSettings) setDetail(current => ({
+                    ...event.params, ...current,
+                    ...(acceptSettings ? { threadSettings: settings } : {}),
+                }))
                 if (Array.isArray(event.params.requests)) setRequests((event.params.requests as NativeRequest[]).map(request => ({ ...request, receivedAt: Date.now() })))
                 if (revalidateHistory) {
                     revalidateHistory = false
@@ -578,6 +571,10 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 setDetail(current => ({ ...current, thread: { ...record(current.thread), status: event.params.status } }))
                 return
             }
+            // Flush against the turn that owned the pending text. Once a turn
+            // closes, a reader in history mode can no longer insert its tail.
+            if (event.method === 'turn/started' || event.method === 'turn/completed' ||
+                event.method === 'item/started' || event.method === 'item/completed') flushText()
             if (event.method === 'turn/started') {
                 statusRevision.current += 1
                 activeTurnRevision.current += 1
@@ -640,12 +637,13 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 }
                 return
             }
-            if (event.method === 'item/started' || event.method === 'item/completed' || event.method === 'turn/completed') flushText()
             const nativeItem = record(event.params.item)
             if (typeof nativeItem.id === 'string' && typeof nativeItem.type === 'string') {
+                const observedAtMs = Date.now()
                 const entry: NativeItemEntry = {
                     ...event.params,
-                    observedAtMs: Date.now(),
+                    observedAtMs,
+                    ...(event.method === 'item/completed' ? { observedCompletedAtMs: observedAtMs } : {}),
                     item: nativeItem as NativeItemEntry['item'],
                     turnId: typeof event.params.turnId === 'string' ? event.params.turnId : undefined,
                 }
@@ -662,6 +660,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             else if (!event.method.startsWith('codex/event/') && !/delta$/i.test(event.method)) invalidate()
         }
         const connect = () => {
+            settingsAtConnect = settingsRevision.current
             void api.streamCodexNativeEvents(id, controller.signal, onEvent).catch(error => {
                 if (!controller.signal.aborted) setError(String(error))
             }).finally(() => {
@@ -677,6 +676,8 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         connect()
         return () => {
             alive.current = false
+            detailRevision.current += 1
+            activeTurnRevision.current += 1
             flushPendingText.current = null
             continuedHistoryEdge.current = null
             historyGeneration.current += 1
