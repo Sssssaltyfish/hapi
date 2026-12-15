@@ -461,6 +461,7 @@ type SourceAwareTextMessagePart = {
 
 type SourceAwareReasoningMessagePart = {
     type: 'reasoning'
+    reasoningBlockId: string
     text: string
     sourceMessageId?: string
     sourceMessageIds?: string[]
@@ -486,6 +487,7 @@ function createReasoningMessagePart(block: VisibleChatBlock, text: string): Sour
     const sourceMessageId = sourceMessageIds[0]
     return {
         type: 'reasoning',
+        reasoningBlockId: block.id,
         text,
         ...(sourceMessageId ? { sourceMessageId } : {}),
         ...(sourceMessageIds.length > 0 ? { sourceMessageIds } : {})

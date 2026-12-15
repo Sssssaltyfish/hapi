@@ -73,9 +73,16 @@ export const ReasoningGroup: FC<HappyReasoningGroupProps> = ({
     endIndex,
 }) => {
     const panelId = useId()
+    const liveReasoningId = useOptionalHappyChatContext()?.liveReasoningId
     const isStreaming = useAuiState((state) => {
         const parts = state.message.parts.slice(startIndex, endIndex === undefined ? undefined : endIndex + 1)
-        return parts.some((part) => part.type === 'reasoning' && part.status.type === 'running')
+        return parts.some(part => {
+            if (part.type !== 'reasoning') return false
+            if (liveReasoningId !== undefined && 'reasoningBlockId' in part) {
+                return part.reasoningBlockId === liveReasoningId
+            }
+            return part.status.type === 'running'
+        })
     })
     const defaultOpen = useReasoningOpen(isStreaming)
     const [isOpen, setIsOpen] = useState(defaultOpen)

@@ -549,17 +549,18 @@ describe('responsive settings pages', () => {
         expect(setToolGroupsCollapsed).toHaveBeenCalledWith(false)
     })
 
-    it('renders the collapse-reasoning switch with its streaming behavior', () => {
+    it('offers all three reasoning modes and defaults to opening while streaming', () => {
         renderPage(<SettingsChatPage />)
-        expect(screen.getByRole('checkbox', { name: 'Collapse reasoning by default' })).not.toBeChecked()
-        expect(screen.getByText('Keep AI reasoning messages collapsed, including while streaming.')).toBeInTheDocument()
+        expect(screen.getByRole('radio', { name: 'While streaming' })).toBeChecked()
+        expect(screen.getByRole('radio', { name: 'Collapsed' })).not.toBeChecked()
+        expect(screen.getByRole('radio', { name: 'Expanded' })).not.toBeChecked()
     })
 
     it('renders the updated collapse-reasoning copy in Chinese', () => {
         localStorage.setItem('hapi-lang', 'zh-CN')
         renderPage(<SettingsChatPage />)
-        expect(screen.getByRole('checkbox', { name: '思考默认折叠' })).not.toBeChecked()
-        expect(screen.getByText('AI 思考内容默认保持折叠，流式输出期间也不会自动展开。')).toBeInTheDocument()
+        expect(screen.getByRole('radiogroup', { name: '思考内容' })).toBeInTheDocument()
+        expect(screen.getByRole('radio', { name: '仅生成时展开' })).toBeChecked()
     })
 
     it('renders About metadata on its own route page', () => {
