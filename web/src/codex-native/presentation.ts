@@ -1,3 +1,4 @@
+import { codexToolFailed } from '@/chat/codexTools'
 import type { NativeItemEntry, NativeRecord, NativeThread } from './types'
 import { parseNativeQuestionReply } from '@/lib/nativeQuestionReply'
 import { appendBlockquote } from '@/lib/responseAnnotations'
@@ -18,15 +19,10 @@ export function nativeState(value: unknown): string {
     return typeof state.type === 'string' ? state.type : 'unknown'
 }
 
-export function nativeToolFailed(item: NativeItemEntry['item']): boolean {
-    return ['failed', 'declined', 'interrupted', 'cancelled', 'canceled'].includes(nativeState(item.status)) ||
-        Boolean(item.error) || item.success === false || record(item.result).isError === true
-}
-
 export function nativeItemFinished(entry: NativeItemEntry): boolean {
     return entry.itemStreamCompleted === true || entry.completedAtMs != null ||
-        (entry.item.type === 'commandExecution' && typeof entry.item.exitCode === 'number') ||
-        nativeState(entry.item.status) === 'completed' || nativeToolFailed(entry.item)
+        (entry.item.type === 'commandExecution' && typeof (entry.item.exitCode ?? entry.item.exit_code) === 'number') ||
+        nativeState(entry.item.status) === 'completed' || codexToolFailed(entry.item)
 }
 
 export function nativeText(value: unknown): string {

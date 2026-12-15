@@ -113,8 +113,9 @@ it('shows unsuccessful native tools as errors through the shared timeline', () =
 it('keeps native patch paths, diffs and failure output through the chat pipeline', () => {
     const path = 'src/app.ts'
     const change = { path, kind: { type: 'update', move_path: null }, diff: '@@ -1 +1 @@\n-old\n+new' }
+    const changes = [change, { ...change, diff: '@@ -1 +1 @@\n-new\n+final' }]
     const projected = projectNativeItems([
-        { item: { id: 'patch', type: 'fileChange', changes: [change], status: 'failed', stderr: 'Hunk did not match' } },
+        { item: { id: 'patch', type: 'fileChange', changes, status: 'failed', stderr: 'Hunk did not match' } },
     ], [])
     const normalized = projected.messages.map(normalizeDecryptedMessage).filter((message): message is NormalizedMessage => message !== null)
     const reduced = reduceChatBlocks(normalized, { requests: projected.requests })
@@ -123,7 +124,7 @@ it('keeps native patch paths, diffs and failure output through the chat pipeline
         tool: {
             name: 'CodexPatch',
             state: 'error',
-            input: { changes: { [path]: change } },
+            input: { changes },
             result: { status: 'failed', stderr: 'Hunk did not match' },
         },
     }])

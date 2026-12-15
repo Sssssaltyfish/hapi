@@ -1,5 +1,6 @@
 import type { DecryptedMessage, Session } from '@/types/api'
-import { nativeItemFinished, nativeQuestionReplies, nativeText, nativeToolFailed, record } from './presentation'
+import { nativeItemFinished, nativeQuestionReplies, nativeText, record } from './presentation'
+import { codexCommandInput, codexToolFailed } from '@/chat/codexTools'
 import type { NativeItemEntry, NativeRecord, NativeRequest } from './types'
 import { nativeCollaborationTool, nativeSubagentEvent } from './nativeCollaboration'
 import { nativeReasoningMessageId, nativeReasoningParts } from './nativeReasoning'
@@ -7,14 +8,6 @@ import { getInlineMediaMimeType } from '@/lib/generatedInlineMedia'
 import { projectNativeUserInput } from './userAttachments'
 import { COMPUTER_USE_APPROVAL, computerUseApproval } from './computerUseApproval'
 import { NATIVE_REQUEST_PREFIX } from '@/lib/native-response-groups'
-
-function nativePatchChanges(value: unknown): NativeRecord {
-    if (!Array.isArray(value)) return record(value)
-    return Object.fromEntries(value.flatMap((value) => {
-        const change = record(value)
-        return typeof change.path === 'string' && change.path ? [[change.path, change]] : []
-    }))
-}
 
 function latestActiveReasoning(entries: NativeItemEntry[], activeTurnId?: string) {
     if (!activeTurnId) return
@@ -208,47 +201,29 @@ export function projectNativeItems(
                 })
             })
         } else if (item.type === 'commandExecution') {
-            tool(
-                id,
-                at,
-                'CodexBash',
-                { command: item.command, cwd: item.cwd, call_id: item.id },
-                {
-                    type: 'exec_command_end',
-                    status: item.status,
-                    error: item.error,
-                    stdout: item.aggregatedOutput ?? item.output ?? '',
-                    exit_code: item.exitCode,
-                    duration_ms: item.durationMs,
-                },
-                completed,
-                entry.turnId,
-                end
-            )
+            const input = { ...codexCommandInput(item), call_id: item.id }
+            tool(id, at, 'CodexBash', input, {
+                ...input,
+                type: 'exec_command_end',
+                status: item.status,
+                error: item.error,
+                stdout: item.aggregatedOutput ?? item.aggregated_output ?? item.output ?? item.stdout ?? '',
+                stderr: item.stderr,
+                exit_code: item.exitCode ?? item.exit_code,
+                duration_ms: item.durationMs ?? item.duration_ms,
+            }, completed, entry.turnId, end, codexToolFailed(item))
         } else if (item.type === 'fileChange') {
-            tool(
-                id,
-                at,
-                'CodexPatch',
-                { changes: nativePatchChanges(item.changes) },
-                { status: item.status, stdout: item.stdout, stderr: item.stderr, output: item.output, error: item.error },
-                completed,
-                entry.turnId,
-                end,
-                nativeToolFailed(item)
-            )
+            // Keep ordered V2 changes, including multiple edits to the same path.
+            tool(id, at, 'CodexPatch', {
+                changes: item.changes ?? item.change ?? item.diff,
+                auto_approved: item.autoApproved ?? item.auto_approved,
+            }, {
+                status: item.status, success: item.success, stdout: item.stdout ?? item.output,
+                stderr: item.stderr, error: item.error,
+            }, completed, entry.turnId, end, codexToolFailed(item))
         } else if (item.type === 'mcpToolCall') {
-            tool(
-                id,
-                at,
-                `mcp__${String(item.server)}__${String(item.tool)}`,
-                item.arguments,
-                item.result ?? item.error,
-                completed,
-                entry.turnId,
-                end,
-                nativeToolFailed(item)
-            )
+            tool(id, at, `mcp__${item.server}__${item.tool}`, item.arguments ?? {}, item.error ?? item.result,
+                completed, entry.turnId, end, codexToolFailed(item))
         } else if (item.type === 'subAgentActivity') {
             const event = nativeSubagentEvent(item)
             if (event) {
@@ -256,7 +231,7 @@ export function projectNativeItems(
             }
         } else if (collaboration) {
             tool(id, at, collaboration.name, collaboration.input, collaboration.output,
-                completed, entry.turnId, end, nativeToolFailed(item))
+                completed, entry.turnId, end, codexToolFailed(item))
         } else if (item.type === 'plan') {
             const text = nativeText(item.text)
             if (text.trim()) tool(id, at, 'ExitPlanMode', { plan: text }, null, !planStreaming, entry.turnId, end)
@@ -270,7 +245,7 @@ export function projectNativeItems(
                 completed,
                 entry.turnId,
                 end,
-                nativeToolFailed(item)
+                codexToolFailed(item)
             )
         }
         entryCache?.set(entry, { messages: messages.slice(messageStart), activeReasoningId, planStreaming })

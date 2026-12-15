@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { normalizeDecryptedMessage } from './normalize'
+import { projectNativeItems } from '@/codex-native/projectNativeItems'
 import { reduceChatBlocks } from './reducer'
 import { toolDurationMs } from '@/components/ToolCard/toolDuration'
 import { getToolTimingDetails } from '@/components/ToolCard/ToolCard'
@@ -53,11 +54,35 @@ describe('late Codex command results', () => {
 
     it.each([false, true])('pairs a start loaded later and preserves native duration (result first: %s)', reverse => {
         const start = message({ type: 'tool-call', name: 'CodexBash', callId: 'command', input: { command, cwd: '/original' } }, 10_000)
-        const end = result({ exit_code: 0, duration_ms: 8_000 })
+        const end = result({ exit_code: 0, duration_ms: 8_000, cwd: '/other', command_source: 'userShell' })
         const tool = reduce(reverse ? [end, start] : [start, end])
         expect(tool).toMatchObject({ name: 'CodexBash', startedAt: 10_000, completedAt: 20_000, state: 'completed' })
-        expect(tool.input).toMatchObject({ cwd: '/original' })
+        expect(tool.input).toMatchObject({ cwd: '/original', command_source: 'userShell' })
         expect(toolDurationMs(tool)).toBe(8_000)
+    })
+
+    it('shows the same action, stderr and timing for Native and runner commands', () => {
+        const actions = [{ type: 'search', query: 'test' }]
+        const native = reduce(projectNativeItems([{ item: {
+            id: 'cmd', type: 'commandExecution', command, commandActions: actions, source: 'agent',
+            stderr: 'failed', exitCode: 1, durationMs: 42,
+        } }], []).messages)
+        const runner = reduce([result({ command_actions: actions, command_source: 'agent', stderr: 'failed', exit_code: 1, duration_ms: 42 })])
+        for (const tool of [native, runner]) {
+            expect(tool).toMatchObject({ name: 'CodexBash', state: 'error', executionDurationMs: 42,
+                input: { command, command_actions: actions, command_source: 'agent' }, result: { stderr: 'failed' } })
+        }
+    })
+
+    it('recognizes unflagged patch and MCP failures only for the matching tool', () => {
+        const output = { success: false, isError: true }
+        for (const name of ['CodexPatch', 'mcp__server__tool', 'other']) {
+            const start = message({ type: 'tool-call', name, callId: 'tool' }, 10_000)
+            const end = message({ type: 'tool-call-result', callId: 'tool', output })
+            for (const pair of [[start, end], [end, start]]) {
+                expect(reduce(pair).state).toBe(name === 'other' ? 'completed' : 'error')
+            }
+        }
     })
 
     it('does not interpret unrelated tool output as a Codex command result', () => {

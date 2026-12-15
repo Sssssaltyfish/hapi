@@ -1,3 +1,4 @@
+import { codexResultFailed, mergeCommandInput, normalizeAgentTool } from './codexTools'
 import type { AgentEventBlock, AgentReasoningBlock, AgentTextBlock, ChatBlock, CliOutputBlock, CodexReviewBlock, RoundSummary, ToolCallBlock, ToolPermission, UserTextBlock } from '@/chat/types'
 import type { TracedMessage } from '@/chat/tracer'
 import { createCliOutputBlock, isCliOutputText, mergeCliOutputBlocks } from '@/chat/reducerCliOutput'
@@ -304,38 +305,13 @@ function normalizeTraceMessage(
         } as TracedMessage]
     }
 
-    if (data.type === 'tool-call' && typeof data.callId === 'string') {
+    if ((data.type === 'tool-call' || data.type === 'tool-call-result') && typeof data.callId === 'string') {
         const callId = prefixAgentTraceId(agentId, 'call', data.callId)
         return [{
             ...base,
             id: traceId,
             role: 'agent',
-            content: [{
-                type: 'tool-call',
-                id: callId,
-                name: asString(data.name) ?? 'unknown',
-                input: data.input,
-                description: null,
-                uuid: traceId,
-                parentUUID: null
-            }]
-        } as TracedMessage]
-    }
-
-    if (data.type === 'tool-call-result' && typeof data.callId === 'string') {
-        const callId = prefixAgentTraceId(agentId, 'call', data.callId)
-        return [{
-            ...base,
-            id: traceId,
-            role: 'agent',
-            content: [{
-                type: 'tool-result',
-                tool_use_id: callId,
-                content: data.output,
-                is_error: Boolean(data.is_error),
-                uuid: traceId,
-                parentUUID: null
-            }]
+            content: [normalizeAgentTool(data, callId, traceId)]
         } as TracedMessage]
     }
 
@@ -1106,7 +1082,11 @@ export function reduceTimeline(
                         else if (permissionEntry && !isPlaceholderToolName(permissionEntry.toolName)) name = permissionEntry.toolName
                     }
                     const missingArgs = c.input == null || (isAgyPtcToolName(name) && isObject(c.input) && Object.keys(c.input).length === 0)
-                    const input = missingArgs ? permissionEntry?.input ?? c.input : c.input
+                    let input = missingArgs ? permissionEntry?.input ?? c.input : c.input
+                    const previous = toolBlocksById.get(c.id)?.tool
+                    if (name === 'CodexBash' && previous?.startUnavailable && isObject(previous.input)) {
+                        input = mergeCommandInput(input, previous.input)
+                    }
 
                     const block = ensureToolBlock(blocks, toolBlocksById, c.id, {
                         createdAt: msg.createdAt,
@@ -1132,6 +1112,8 @@ export function reduceTimeline(
 
                     if (block.tool.state === 'pending') {
                         block.tool = { ...block.tool, state: 'running' }
+                    } else if (block.tool.state === 'completed' && codexResultFailed(block.tool.name, block.tool.result)) {
+                        block.tool = { ...block.tool, state: 'error' }
                     }
                     // Backfill both the hub-clock start and the Claude exec start
                     // regardless of state (not just the pending→running
@@ -1198,6 +1180,7 @@ export function reduceTimeline(
                     })()
 
                     const existing = toolBlocksById.get(c.tool_use_id)
+                    const input = existing?.tool.input ?? permissionEntry?.input ?? null
                     const block = ensureToolBlock(blocks, toolBlocksById, c.tool_use_id, {
                         createdAt: msg.createdAt,
                         invokedAt: msg.invokedAt,
@@ -1208,7 +1191,7 @@ export function reduceTimeline(
                         name: existing && !isPlaceholderToolName(existing.tool.name)
                             ? existing.tool.name
                             : permissionEntry?.toolName ?? (c.commandExecution ? 'CodexBash' : 'Tool'),
-                        input: existing?.tool.input ?? permissionEntry?.input ?? c.commandExecution?.input ?? null,
+                        input: c.commandExecution ? mergeCommandInput(input, c.commandExecution.input) : input,
                         description: null,
                         permission
                         // NOTE: no agentTimestamp seed here. execStartedAt must
@@ -1232,7 +1215,7 @@ export function reduceTimeline(
                         // time — so toolDurationMs never subtracts two clocks.
                         // Null here leaves the tool on the hub-time fallback.
                         execCompletedAt: msg.agentTimestamp ?? null,
-                        state: c.is_error ? 'error' : 'completed'
+                        state: c.is_error || codexResultFailed(block.tool.name, c.content) ? 'error' : 'completed'
                     }
                     continue
                 }
