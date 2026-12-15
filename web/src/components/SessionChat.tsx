@@ -32,13 +32,12 @@ import { ResponseAnnotationSessionProvider } from '@/components/AssistantChat/Re
 import { reduceChatBlocks } from '@/chat/reducer'
 import { reconcileChatBlocks } from '@/chat/reconcile'
 import { buildConversationOutline } from '@/chat/outline'
-import { buildVisibleChatBlocks, isToolGroupBlock, type ToolGroupBlock, type VisibleChatBlock, visibleBlockRole } from '@/chat/toolGroups'
+import { buildVisibleChatBlocks, getLiveReasoningId, isToolGroupBlock, type ToolGroupBlock, type VisibleChatBlock, visibleBlockRole } from '@/chat/toolGroups'
 import { filterConciseChatBlocks } from '@/chat/conciseView'
 import { getAssistantResponseGroups, hasUnambiguousResponseOwner, responseBlockKey, responseBlockIdentity, responseGroupIdentity } from '@/chat/responseGroups'
 import { useUnseenBlockCount } from '@/hooks/useUnseenBlockCount'
 import { useToolGroupCollapse } from '@/hooks/useToolGroupCollapse'
 import { showInInvocationQueue } from '@/lib/messages'
-import { getLiveReasoningStreamId } from '@hapi/protocol/messages'
 import { sendVoiceMessage } from '@/lib/dictationSend'
 import { inactiveSessionBannerKey, inactiveSessionCanResume } from '@/lib/sessionResume'
 import {
@@ -1923,18 +1922,12 @@ function SessionChatInner(props: SessionChatProps) {
         [reduced.blocks]
     )
     const hasNewerMessages = props.hasNewerMessages ?? hasNewerMessagesOutsideWindow(props.session.id)
-    const tailBlock = reconciled.blocks.at(-1)
-    const liveRunnerReasoningId = useMemo(() => {
+    const liveReasoningId = useMemo(() => {
         if (!props.session.active || !props.session.thinking || props.isCatchingUpFromCache
-            || props.hasMoreNewerMessages || hasNewerMessages || tailBlock?.kind !== 'agent-reasoning') return null
-        // Group boundaries and virtualized rows can end on an older thought.
-        // Only the latest snapshot of the canonical tail can still be streaming.
-        const sourceId = tailBlock.sourceMessageIds?.at(-1)
-        const source = visibleMessages.findLast(message => message.id === sourceId)
-        if (!source || source.createdAt < (props.session.activeTurnStartedAt ?? 0)) return null
-        return getLiveReasoningStreamId(source.content)
+            || props.hasMoreNewerMessages || hasNewerMessages) return null
+        return getLiveReasoningId(reconciled.blocks, visibleMessages, props.session.activeTurnStartedAt ?? 0)
     }, [props.session.active, props.session.thinking, props.session.activeTurnStartedAt, props.isCatchingUpFromCache,
-        props.hasMoreNewerMessages, hasNewerMessages, tailBlock, visibleMessages])
+        props.hasMoreNewerMessages, hasNewerMessages, reconciled.blocks, visibleMessages])
     const sessionStatus = useMemo(
         () => buildSessionStatusData({
             goal: runnerControls.goalControlsAvailable ? null : reduced.latestGoal,
@@ -2651,7 +2644,7 @@ function SessionChatInner(props: SessionChatProps) {
                         key={`thread-${props.session.id}`}
                         api={props.api}
                         session={props.session}
-                        liveRunnerReasoningId={liveRunnerReasoningId}
+                        liveReasoningId={liveReasoningId}
                         serviceTier={effectiveCodexServiceTier}
                         sessionId={props.session.id}
                         metadata={props.session.metadata}

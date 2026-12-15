@@ -690,7 +690,7 @@ export function HappyThread(props: {
     api: ApiClient
     onSideQuestionSelection?: (text: string) => void
     session: Session
-    liveRunnerReasoningId?: string | null
+    liveReasoningId?: string | null
     serviceTier?: string | null
     sessionId: string
     metadata: SessionMetadataSummary | null
@@ -3175,7 +3175,7 @@ export function HappyThread(props: {
             api: props.api,
             sessionId: props.sessionId,
             metadata: props.metadata,
-            liveRunnerReasoningId: props.liveRunnerReasoningId,
+            liveReasoningId: props.liveReasoningId,
             terminalToolDisplayMode,
             showSessionSummaryInChat,
             inputTranslationEnabled: inputTranslation.enabled,

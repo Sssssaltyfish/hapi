@@ -329,7 +329,7 @@ export function HappyToolMessage(props: ToolCallMessagePartProps) {
     const artifact = props.artifact
 
     if (props.toolName === 'HapiNativeReasoning' && isAgentReasoningBlock(artifact)) {
-        return <NativeReasoning block={artifact} className="px-1 py-0.5" />
+        return <NativeReasoning block={artifact} active={ctx.liveReasoningId === artifact.id} className="px-1 py-0.5" />
     }
 
     if (isToolGroupBlock(artifact)) {

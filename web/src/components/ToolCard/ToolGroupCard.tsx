@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { getToolGroupEntries, getToolGroupEntryAnchor, isActiveNativeCodexReasoning, isNativeCodexReasoning, isPlanProposalTool, type ToolGroupBlock } from '@/chat/toolGroups'
+import { getToolGroupEntries, getToolGroupEntryAnchor, isPlanProposalTool, type ToolGroupBlock } from '@/chat/toolGroups'
 import type { ChatToolCall, ToolCallBlock } from '@/chat/types'
 import { getCodexCommandActions, type CodexCommandAction } from '@/chat/codexCommandPresentation'
 import type { SessionMetadataSummary } from '@/types/api'
@@ -283,9 +283,7 @@ export function ToolGroupCard(props: {
     const activityCount = entries.filter(entry => entry.kind === 'agent-event').length
     const browserCount = entries.filter(entry => entry.kind === 'agent-text').length
     const latestReasoning = entries.findLast(entry => entry.kind === 'agent-reasoning')
-    const reasoningActive = latestReasoning !== undefined && (isNativeCodexReasoning(latestReasoning)
-        ? isActiveNativeCodexReasoning(latestReasoning)
-        : ctx.liveRunnerReasoningId === latestReasoning.id)
+    const reasoningActive = latestReasoning !== undefined && ctx.liveReasoningId === latestReasoning.id
     const running = runningTool || reasoningActive
     const reasoningPreview = reasoningActive ? latestReasoning.text : undefined
     const primaryTitle = proposals.length === 1 && entries.length === 1 ? t('tool.plan.proposal')

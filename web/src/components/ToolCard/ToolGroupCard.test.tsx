@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ToolCallBlock } from '@/chat/types'
-import { buildVisibleChatBlocks, isToolGroupBlock, type ToolGroupBlock } from '@/chat/toolGroups'
+import { buildVisibleChatBlocks, getLiveReasoningId, getToolGroupEntries, isToolGroupBlock, type ToolGroupBlock } from '@/chat/toolGroups'
 import {
     HappyChatProvider,
     type OlderHistoryLoadResult
@@ -91,6 +91,7 @@ function renderCard(block: ToolGroupBlock, options?: {
                 sessionId,
                 metadata: { path: 'repo', host: 'local', ...(options?.codexPlan ? { flavor: 'codex' } : {}) },
                 codexPlanProposalId: options?.codexPlan?.id,
+                liveReasoningId: getLiveReasoningId(getToolGroupEntries(nextBlock), [], 0),
                 terminalToolDisplayMode: displayMode,
                 showSessionSummaryInChat: false,
                 disabled: false,

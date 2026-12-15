@@ -1,7 +1,7 @@
 import { memo, useId, useLayoutEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import type { AgentReasoningBlock } from '@/chat/types'
-import { getToolGroupEntryAnchor, isActiveNativeCodexReasoning } from '@/chat/toolGroups'
+import { getToolGroupEntryAnchor } from '@/chat/toolGroups'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { ReasoningScroll } from '@/components/assistant-ui/reasoning'
 import { useNativeReasoningExpansionState } from '@/components/AssistantChat/context'
@@ -20,7 +20,7 @@ export const NativeReasoningPreview = memo(function NativeReasoningPreview({ tex
     )
 })
 
-export const NativeReasoning = memo(function NativeReasoning({ block, active = isActiveNativeCodexReasoning(block), className }: { block: AgentReasoningBlock; active?: boolean; className?: string }) {
+export const NativeReasoning = memo(function NativeReasoning({ block, active, className }: { block: AgentReasoningBlock; active: boolean; className?: string }) {
     const { t } = useTranslation()
     const defaultOpen = useReasoningOpen(active)
     const expansion = useNativeReasoningExpansionState()

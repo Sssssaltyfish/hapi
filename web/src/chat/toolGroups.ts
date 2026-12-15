@@ -1,4 +1,6 @@
 import { isObject } from '@hapi/protocol'
+import { getLiveReasoningStreamId } from '@hapi/protocol/messages'
+import type { DecryptedMessage } from '@/types/api'
 import { isAgentActivityEvent, type AgentEventBlock, type AgentReasoningBlock, type AgentTextBlock, type ChatBlock, type RoundSummary, type ToolCallBlock } from '@/chat/types'
 import { getBrowserCompletionTitle } from '@/chat/browserCompletion'
 import { getCodexCommandActions, isCodexExplorationTool } from '@/chat/codexCommandPresentation'
@@ -366,6 +368,19 @@ export function isNativeCodexReasoning(block: AgentReasoningBlock): boolean {
 
 export function isActiveNativeCodexReasoning(block: AgentReasoningBlock): boolean {
     return blockMetadata(block)?.nativeReasoningActive === true
+}
+
+/** Resolve once against the entire timeline, never against the last row of a group. */
+export function getLiveReasoningId(blocks: readonly ChatBlock[], messages: readonly DecryptedMessage[], turnStartedAt: number) {
+    const latest = blocks.findLast(block => block.kind === 'agent-reasoning')
+    if (!latest) return null
+    // A daemon summary can still be active alongside parallel tools.
+    if (isNativeCodexReasoning(latest)) return isActiveNativeCodexReasoning(latest) ? latest.id : null
+    if (latest !== blocks.at(-1)) return null
+    const sourceId = latest.sourceMessageIds?.at(-1)
+    const source = messages.findLast(message => message.id === sourceId)
+    if (!source || source.createdAt < turnStartedAt) return null
+    return getLiveReasoningStreamId(source.content) === latest.id ? latest.id : null
 }
 
 function getGroupingEntry(block: ChatBlock, groupingMode: ToolGroupingMode | undefined, groupReasoning: boolean): ToolGroupEntry | null {
