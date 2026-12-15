@@ -99,6 +99,17 @@ it('feeds native text, tools, timestamps and idle asynchronous questions through
     expect(projected.requests['native-async:text'].tool).toBe('request_user_input')
 })
 
+it('shows unsuccessful native tools as errors through the shared timeline', () => {
+    const { messages } = projectNativeItems([
+        { item: { id: 'cmd', type: 'commandExecution', status: 'completed', exitCode: 1, command: 'false' } },
+        { item: { id: 'mcp', type: 'mcpToolCall', status: 'failed', error: { message: 'offline' } } },
+        { item: { id: 'denied', type: 'commandExecution', status: 'declined' } },
+    ], [])
+    const normalized = messages.map(normalizeDecryptedMessage).filter((message): message is NormalizedMessage => message !== null)
+    expect(reduceChatBlocks(normalized, null).blocks.map(block => block.kind === 'tool-call' && block.tool.state))
+        .toEqual(['error', 'error', 'error'])
+})
+
 it('keeps native patch paths, diffs and failure output through the chat pipeline', () => {
     const path = 'src/app.ts'
     const change = { path, kind: { type: 'update', move_path: null }, diff: '@@ -1 +1 @@\n-old\n+new' }
@@ -132,7 +143,7 @@ it('folds a streamed Native plan in place and retains the final Markdown without
     const draft = show(draftEntry, 'turn')
     expect(draft).toMatchObject([{ kind: 'tool-group', tools: [{ tool: { state: 'running' } }] }])
     expect(show(draftEntry)).toMatchObject([{ kind: 'tool-group', tools: [{ tool: { state: 'completed' } }] }])
-    const final = show({ ...draftEntry, textStreamCompleted: true, item: { ...plan, text: '# Final plan' } }, 'turn')
+    const final = show({ ...draftEntry, itemStreamCompleted: true, item: { ...plan, text: '# Final plan' } }, 'turn')
     expect(final).toMatchObject([{
         kind: 'tool-group', id: draft[0].id, defaultOpen: false,
         tools: [{ tool: { name: 'ExitPlanMode', state: 'completed', input: { plan: '# Final plan' } } }],

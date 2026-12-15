@@ -1,5 +1,5 @@
 import type { DecryptedMessage, Session } from '@/types/api'
-import { nativeQuestionReplies, nativeText, record } from './presentation'
+import { nativeItemFinished, nativeQuestionReplies, nativeText, nativeToolFailed, record } from './presentation'
 import type { NativeItemEntry, NativeRecord, NativeRequest } from './types'
 import { nativeCollaborationTool, nativeSubagentEvent } from './nativeCollaboration'
 import { nativeReasoningMessageId, nativeReasoningParts } from './nativeReasoning'
@@ -25,6 +25,7 @@ function latestActiveReasoning(entries: NativeItemEntry[], activeTurnId?: string
             (item.type === 'agentMessage' && (item.phase === 'commentary' || item.phase === 'final_answer' || nativeText(item.text).trim())) ||
             (item.type === 'plan' && nativeText(item.text).trim())) return
         if (item.type !== 'reasoning') continue
+        if (nativeItemFinished(entries[entryIndex])) return
         const parts = nativeReasoningParts(item.summary)
         for (let index = parts.length - 1; index >= 0; index--) {
             if (parts[index]?.trim()) return { entry: entries[entryIndex], id: nativeReasoningMessageId(item.id, index) }
@@ -113,11 +114,10 @@ export function projectNativeItems(
     for (const entry of entries) {
         const { item } = entry
         const activeReasoningId = activeReasoning?.entry === entry ? activeReasoning.id : undefined
-        const completed =
-            entry.completedAtMs != null || item.status === 'completed' || item.status === 'failed'
+        const completed = nativeItemFinished(entry)
         // Older plan items may have neither a status nor a timestamp.
         const planStreaming = item.type === 'plan' && activeTurnId !== undefined && entry.turnId === activeTurnId
-            && !completed && entry.textStreamCompleted !== true
+            && !completed
         // Question tools depend on replies and runtime state outside this entry.
         const entryCache = item.type === 'agentMessage' && Array.isArray(item.questions) ? undefined : cache
         const cached = entryCache?.get(entry)
@@ -127,7 +127,7 @@ export function projectNativeItems(
         }
         const messageStart = messages.length
         const id = `native:${item.id}`
-        const at = entry.startedAtMs ?? entry.completedAtMs ?? entry.observedAtMs ?? 0
+        const at = entry.startedAtMs ?? entry.observedAtMs ?? entry.completedAtMs ?? 0
         const savedPath = item.type === 'imageGeneration' && completed && item.status !== 'failed'
             && typeof item.savedPath === 'string' && item.savedPath.trim() ? item.savedPath : undefined
         const collaboration = item.type === 'collabAgentToolCall' ? nativeCollaborationTool(item) : null
@@ -211,6 +211,9 @@ export function projectNativeItems(
                 'CodexBash',
                 { command: item.command, cwd: item.cwd, call_id: item.id },
                 {
+                    type: 'exec_command_end',
+                    status: item.status,
+                    error: item.error,
                     stdout: item.aggregatedOutput ?? item.output ?? '',
                     exit_code: item.exitCode,
                     duration_ms: item.durationMs,
@@ -220,17 +223,16 @@ export function projectNativeItems(
                 entry.completedAtMs
             )
         } else if (item.type === 'fileChange') {
-            const failed = item.status === 'failed' || item.status === 'declined'
             tool(
                 id,
                 at,
                 'CodexPatch',
                 { changes: nativePatchChanges(item.changes) },
                 { status: item.status, stdout: item.stdout, stderr: item.stderr, output: item.output, error: item.error },
-                completed || failed,
+                completed,
                 entry.turnId,
                 entry.completedAtMs,
-                failed
+                nativeToolFailed(item)
             )
         } else if (item.type === 'mcpToolCall') {
             tool(
@@ -241,7 +243,8 @@ export function projectNativeItems(
                 item.result ?? item.error,
                 completed,
                 entry.turnId,
-                entry.completedAtMs
+                entry.completedAtMs,
+                nativeToolFailed(item)
             )
         } else if (item.type === 'subAgentActivity') {
             const event = nativeSubagentEvent(item)
@@ -250,8 +253,7 @@ export function projectNativeItems(
             }
         } else if (collaboration) {
             tool(id, at, collaboration.name, collaboration.input, collaboration.output,
-                completed || item.status === 'interrupted', entry.turnId, entry.completedAtMs,
-                item.status === 'failed' || Boolean(item.error))
+                completed, entry.turnId, entry.completedAtMs, nativeToolFailed(item))
         } else if (item.type === 'plan') {
             const text = nativeText(item.text)
             if (text.trim()) tool(id, at, 'ExitPlanMode', { plan: text }, null, !planStreaming, entry.turnId, entry.completedAtMs)
@@ -261,10 +263,11 @@ export function projectNativeItems(
                 at,
                 String(item.tool ?? item.type),
                 item.arguments ?? item,
-                item.result ?? item.output ?? item,
+                item.result ?? item.output ?? item.error ?? item,
                 completed,
                 entry.turnId,
-                entry.completedAtMs
+                entry.completedAtMs,
+                nativeToolFailed(item)
             )
         }
         entryCache?.set(entry, { messages: messages.slice(messageStart), activeReasoningId, planStreaming })

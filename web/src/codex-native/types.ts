@@ -53,6 +53,8 @@ export type NativeItemEntry = NativeRecord & {
     startedAtMs?: number | null
     completedAtMs?: number | null
     observedAtMs?: number
+    itemStreamRevision?: number
+    itemStreamCompleted?: boolean
 }
 export type NativeTurnContextPage = NativePage<NativeItemEntry> & {
     /** Actual global ascending request cursor retained for later tail reconciliation. */

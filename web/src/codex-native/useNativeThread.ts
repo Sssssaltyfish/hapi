@@ -1,7 +1,7 @@
 import { startTransition, useCallback, useEffect, useRef, useState } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { NativeEvent, NativeItemEntry, NativePage, NativeRecord, NativeRequest, NativeTurnContextPage } from './types'
-import { mergeNativeItems, record } from './presentation'
+import { mergeNativeItems, nativeItemFinished, record } from './presentation'
 import { clearConversationReadingPosition, getConversationReadingPosition } from '@/lib/conversation-reading-position'
 import { HISTORY_PREFETCH_MAX_PAGES, HistoryPageCache, type HistoryDirection } from '@/lib/history-page-cache'
 import { codexContextUsage, type ContextUsage } from '@/lib/contextUsage'
@@ -18,25 +18,25 @@ function inProgressTurnId(value: unknown): string | undefined {
     return turn.status === 'inProgress' && typeof turn.id === 'string' ? turn.id : undefined
 }
 
-function streamRevision(entry: NativeItemEntry): number | undefined {
-    const revision = entry.reasoningStreamRevision ?? entry.itemStreamRevision
-    return typeof revision === 'number' ? revision : undefined
-}
-
 function reconcileLiveItem(current: NativeItemEntry, incoming: NativeItemEntry): NativeItemEntry {
-    if (current.item.type === 'reasoning') return reconcileNativeReasoning(current, incoming)
-    if ((current.item.type !== 'agentMessage' && current.item.type !== 'plan') ||
-        current.item.type !== incoming.item.type || incoming.completedAtMs != null || incoming.textStreamCompleted) return incoming
+    if (current.item.type !== incoming.item.type) return incoming
+    // A completion event can precede a stale read, even when the daemon
+    // doesn't include a status or timestamp for this item type.
+    if (nativeItemFinished(current) && !nativeItemFinished(incoming)) return current
+    const merged = { ...current, ...incoming, observedAtMs: current.observedAtMs ?? incoming.observedAtMs,
+        startedAtMs: incoming.startedAtMs ?? current.startedAtMs }
+    if (nativeItemFinished(incoming)) return merged
+    if (current.item.type === 'reasoning') return reconcileNativeReasoning(current, merged)
+    if (current.item.type !== 'agentMessage' && current.item.type !== 'plan') return merged
     const live = current.item.text
     const read = incoming.item.text
-    const keepLive = typeof live === 'string' &&
-        (current.textStreamCompleted || typeof read !== 'string' || live.startsWith(read))
-    return { ...current, ...incoming, itemStreamRevision: incoming.itemStreamRevision ?? current.itemStreamRevision,
+    const keepLive = typeof live === 'string' && (typeof read !== 'string' || live.startsWith(read))
+    return { ...merged,
         item: { ...current.item, ...incoming.item, text: keepLive ? live : read } }
 }
 
 function reconcileWindow(current: NativeItemEntry[], incoming: NativeItemEntry[]) {
-    const live = new Map(current.filter(entry => streamRevision(entry) !== undefined).map(entry => [entry.item.id, entry]))
+    const live = new Map(current.filter(entry => entry.itemStreamRevision !== undefined || entry.itemStreamCompleted).map(entry => [entry.item.id, entry]))
     return incoming.map(entry => {
         const prior = live.get(entry.item.id)
         return prior ? reconcileLiveItem(prior, entry) : entry
@@ -159,7 +159,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         if (!windowKey || items.length === 0) return
         windowCache.delete(windowKey)
         // Stream revisions only order events against reads in this hook instance.
-        const cachedItems = items.slice(0, 300).map(({ reasoningStreamRevision, reasoningStreamCompleted, itemStreamRevision, textStreamCompleted, ...entry }) => entry)
+        const cachedItems = items.slice(0, 300).map(({ itemStreamRevision, ...entry }) => entry)
         windowCache.set(windowKey, { items: cachedItems, cursor, newerCursor, hasNewer, browsingOlder: browsingOlder.current, savedAt: Date.now(), contextUsage })
         while (windowCache.size > MAX_CACHED_WINDOWS) windowCache.delete(windowCache.keys().next().value!)
     }, [windowKey, items, cursor, newerCursor, hasNewer, contextUsage])
@@ -223,7 +223,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 const incomingIds = new Set(incoming.map(entry => entry.item.id))
                 const pageEnd = current.findIndex(entry => entry.item.id === incoming.at(-1)?.item.id)
                 const streamed = current.filter((entry, index) => {
-                    const version = streamRevision(entry)
+                    const version = entry.itemStreamRevision
                     return version !== undefined && !incomingIds.has(entry.item.id) && (version > revision ||
                         (!reset && (!incoming.length || (pageEnd !== -1 && index > pageEnd) ||
                             entry.turnId !== undefined && entry.turnId === activeLiveTurn.current)))
@@ -261,8 +261,11 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                     let changed = false
                     const updated = previous.map(entry => {
                         const read = updates.get(entry.item.id)
-                        if (!read || (typeof entry.itemStreamRevision === 'number' && entry.itemStreamRevision > revision &&
-                            entry.item.type !== 'agentMessage' && entry.item.type !== 'plan')) return entry
+                        if (!read) return entry
+                        // Text and summary deltas may have arrived without their prefix.
+                        // Let the same reconciler as the tail view fill it in.
+                        if ((entry.itemStreamRevision ?? 0) > revision &&
+                            !['agentMessage', 'plan', 'reasoning'].includes(entry.item.type)) return entry
                         changed = true
                         return reconcileLiveItem(entry, read)
                     })
@@ -520,7 +523,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 const updates: NativeItemEntry[] = []
                 for (const chunk of chunks) {
                     const entry = byId.get(chunk.id)
-                    if (entry ? entry.completedAtMs != null || entry.textStreamCompleted || entry.item.type !== chunk.type
+                    if (entry ? nativeItemFinished(entry) || entry.item.type !== chunk.type
                         : !chunk.canInsert(window.items)) continue
                     // History or a restored window may have supplied a missing prefix.
                     const prefix = typeof entry?.item.text === 'string' ? entry.item.text : ''
@@ -614,14 +617,13 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 setItems(current => {
                     const previous = current.find(entry => entry.item.id === itemId)
                     if (!previous && !canInsert(current)) return current
-                    if (previous && (previous.item.type !== 'reasoning' || previous.completedAtMs != null ||
-                        previous.reasoningStreamCompleted === true)) return current
+                    if (previous && (previous.item.type !== 'reasoning' || nativeItemFinished(previous))) return current
                     const summary = nativeReasoningParts(previous?.item.summary)
                     const prior = summary[summaryIndex]
                     if (partAdded && prior !== undefined) return current
                     summary[summaryIndex] = (prior ?? '') + (partAdded ? '' : text)
                     return mergeNativeItems(current, [{
-                        observedAtMs, ...previous, turnId, reasoningStreamRevision: revision,
+                        observedAtMs, ...previous, turnId, itemStreamRevision: revision,
                         item: { ...previous?.item, id: itemId, type: 'reasoning', summary },
                     }], 'latest')
                 })
@@ -652,16 +654,8 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 setItems(current => {
                     const previous = current.find(value => value.item.id === entry.item.id)
                     if (!previous && !canInsert(current)) return current
-                    if (entry.item.type !== 'reasoning') {
-                        const incoming = { ...entry, itemStreamRevision: revision,
-                            ...((entry.item.type === 'agentMessage' || entry.item.type === 'plan') &&
-                                event.method === 'item/completed' ? { textStreamCompleted: true } : {}) }
-                        return mergeNativeItems(current, [previous ? reconcileLiveItem(previous, incoming) : incoming], 'latest')
-                    }
-                    const completed = event.method === 'item/completed'
-                    const incoming = { ...entry, reasoningStreamRevision: revision, reasoningStreamCompleted: completed }
-                    const updated = previous ? reconcileNativeReasoning(previous, incoming) : incoming
-                    return mergeNativeItems(current, [{ ...updated, reasoningStreamRevision: revision }], 'latest')
+                    const incoming = { ...entry, itemStreamRevision: revision, itemStreamCompleted: event.method === 'item/completed' }
+                    return mergeNativeItems(current, [previous ? reconcileLiveItem(previous, incoming) : incoming], 'latest')
                 })
             }
             if (event.method.includes('request') || event.method.includes('approval')) invalidate()

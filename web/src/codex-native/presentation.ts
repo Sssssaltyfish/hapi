@@ -18,6 +18,16 @@ export function nativeState(value: unknown): string {
     return typeof state.type === 'string' ? state.type : 'unknown'
 }
 
+export function nativeToolFailed(item: NativeItemEntry['item']): boolean {
+    return ['failed', 'declined', 'interrupted', 'cancelled', 'canceled'].includes(nativeState(item.status)) ||
+        Boolean(item.error) || item.success === false || record(item.result).isError === true
+}
+
+export function nativeItemFinished(entry: NativeItemEntry): boolean {
+    return entry.itemStreamCompleted === true || entry.completedAtMs != null ||
+        nativeState(entry.item.status) === 'completed' || nativeToolFailed(entry.item)
+}
+
 export function nativeText(value: unknown): string {
     if (typeof value === 'string') return value
     if (Array.isArray(value))

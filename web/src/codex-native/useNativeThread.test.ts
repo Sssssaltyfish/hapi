@@ -7,8 +7,8 @@ import type { NativeEvent, NativeItemEntry, NativePage } from './types'
 
 const entry = (id: string) => ({ turnId: 'turn', item: { id, type: 'agentMessage', text: id }, startedAtMs: 1234 })
 const deferredPage = () => {
-    let resolve!: (page: { data: ReturnType<typeof entry>[]; nextCursor: string | null }) => void
-    const promise = new Promise<{ data: ReturnType<typeof entry>[]; nextCursor: string | null }>(done => { resolve = done })
+    let resolve!: (page: NativePage<NativeItemEntry>) => void
+    const promise = new Promise<NativePage<NativeItemEntry>>(done => { resolve = done })
     return { promise, resolve }
 }
 
@@ -211,8 +211,28 @@ describe('native thread window', () => {
         expect(result.current.cursor).toBe('opaque-older')
         expect(result.current.newerCursor).toBe('opaque-newer')
 
+        const read = deferredPage()
+        api.getCodexNativeItems.mockReturnValueOnce(read.promise)
+        const refresh = result.current.latest()
+        act(() => send('item/reasoning/summaryTextDelta', { itemId: 'latest', summaryIndex: 1, delta: '!' }))
+        await act(async () => {
+            read.resolve({ data: [{ turnId: 'turn', item: { id: 'latest', type: 'reasoning', summary: ['Beginning', 'Full Live heading!'] } }], nextCursor: null })
+            await refresh
+        })
+        expect(reasoning('turn')).toMatchObject({ content: { data: { message: 'Full Live heading!' } } })
         act(() => {
+            send('item/completed', { item: { id: 'latest', type: 'reasoning', summary: ['Beginning', 'Full Live heading!'] } })
             send('item/completed', { item: { id: 'command', type: 'commandExecution', command: 'pwd', status: 'completed' } })
+        })
+        expect(reasoning('turn')).toMatchObject({ meta: { nativeReasoningActive: false } })
+        api.getCodexNativeItems.mockResolvedValueOnce({
+            data: [{ turnId: 'turn', item: { id: 'command', type: 'commandExecution', status: 'inProgress' } }],
+            nextCursor: null,
+        })
+        await act(async () => result.current.latest())
+        expect(result.current.items.at(-1)?.item.status).toBe('completed')
+
+        act(() => {
             send('turn/completed', { turn: { id: 'turn', status: 'completed' } })
         })
         expect(result.current.detail.activeTurn).toBeNull()
