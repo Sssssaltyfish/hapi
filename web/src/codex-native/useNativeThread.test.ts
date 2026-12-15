@@ -13,6 +13,27 @@ const deferredPage = () => {
 }
 
 describe('native thread window', () => {
+    it('continues from the full history prefix when joining mid-answer', async () => {
+        const history = deferredPage()
+        let emit!: (event: NativeEvent) => void
+        const api = {
+            getCodexNativeThread: async () => ({}),
+            getCodexNativeActiveTurn: async () => ({ activeTurn: { id: 'turn', status: 'inProgress' } }),
+            getCodexNativeItems: () => history.promise,
+            streamCodexNativeEvents: (_: string, __: AbortSignal, next: typeof emit) => { emit = next; return new Promise<void>(() => {}) },
+        }
+        const { result, unmount } = renderHook(() => useNativeThread(api as unknown as ApiClient, 'mid-answer'))
+        const delta = (delta: string) => emit({ method: 'item/agentMessage/delta', params: { turnId: 'turn', itemId: 'm', delta } })
+        act(() => delta('middle'))
+        await waitFor(() => expect(result.current.items[0]?.item.text).toBe('middle'))
+        const message = entry('m')
+        message.item.text = 'beginning middle'
+        await act(async () => history.resolve({ data: [message], nextCursor: null }))
+        act(() => delta(' end'))
+        await waitFor(() => expect(result.current.items[0]?.item.text).toBe('beginning middle end'))
+        unmount()
+    })
+
     it('keeps growing the same answer through a missing start and a stale history read', async () => {
         let emit!: (event: NativeEvent) => void
         const api = {
