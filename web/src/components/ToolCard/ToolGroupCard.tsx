@@ -8,7 +8,7 @@ import { EventMessage } from '@/components/AssistantChat/messages/EventMessage'
 import { getBrowserCompletionTitle } from '@/chat/browserCompletion'
 import { BrowserCompletion } from '@/components/AssistantChat/messages/BrowserCompletion'
 import { useResponseAnnotationSession } from '@/components/AssistantChat/ResponseAnnotationSession'
-import { NativeReasoning, NativeReasoningPreview } from '@/components/AssistantChat/messages/NativeReasoning'
+import { ReasoningCard, ReasoningPreview } from '@/components/assistant-ui/ReasoningCard'
 import { CompactCodexAgentToolRow, getToolTimingDetails, ToolDetailDialogContent, ToolInlinePreview, ToolStatusIcon, ToolTimingSummary, toolStatusColorClass } from '@/components/ToolCard/ToolCard'
 import { getToolPresentation } from '@/components/ToolCard/knownTools'
 import { CodexPlanFooter } from '@/components/ToolCard/CodexPlanFooter'
@@ -343,7 +343,7 @@ export function ToolGroupCard(props: {
                                     reasoningPreview ? 'text-xs font-normal text-[var(--app-hint)]' : 'text-[var(--app-fg)]',
                                     !reasoningPreview && (minimal ? 'text-xs font-normal' : 'text-sm font-medium'))}
                                     title={!reasoningPreview ? primaryTitle : undefined}>
-                                    {reasoningPreview ? <NativeReasoningPreview text={reasoningPreview} /> : primaryTitle}
+                                    {reasoningPreview ? <ReasoningPreview text={reasoningPreview} /> : primaryTitle}
                                 </CardTitle>
                             </div>
                             {!minimal ? <GroupTimingSummary tools={props.block.tools} /> : null}
@@ -407,7 +407,7 @@ export function ToolGroupCard(props: {
                                     )
                                 }
                                 if (entry.kind === 'agent-reasoning') {
-                                    return <NativeReasoning key={entry.id} block={entry} active={entry === latestReasoning && reasoningActive} className="px-1" />
+                                    return <ReasoningCard key={entry.id} blockId={entry.id} text={entry.text} active={entry === latestReasoning && reasoningActive} className="px-1" />
                                 }
                                 if (entry.kind === 'agent-event') {
                                     const createdAt = new Date(entry.createdAt)

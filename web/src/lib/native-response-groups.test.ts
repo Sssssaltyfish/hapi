@@ -59,8 +59,7 @@ it('keeps the reasoning source as the live window grows into a group and trims i
     const initial = updateTimeline(timeline, materialize(entries.slice(0, 3)))
     const original = initial[0]
     expect(original.message.content).toEqual(expect.arrayContaining([expect.objectContaining({
-        type: 'tool-call', toolName: 'HapiNativeReasoning',
-        artifact: expect.objectContaining({ kind: 'agent-reasoning', id: 'native:reasoning' }),
+        type: 'reasoning', reasoningBlockId: 'native:reasoning', text: 'Reviewing the result',
     })]))
     const fullRows = materialize()
     const appended = updateTimeline(timeline, fullRows)

@@ -185,7 +185,7 @@ describe('ToolGroupCard', () => {
         const detail = await screen.findByRole('button', { name: 'Reasoning' })
         fireEvent.click(detail)
         expect(await screen.findByText('Check the earlier settings.')).toBeVisible()
-        const inline = view.container.querySelector('[data-hapi-native-reasoning="inline"]')
+        const inline = view.container.querySelector('[data-hapi-reasoning="inline"]')
         expect(inline).toHaveTextContent('Reviewing results')
         expect(inline?.parentElement?.parentElement).toHaveAttribute('data-hapi-scroll-anchor', 'agent-reasoning:current')
 

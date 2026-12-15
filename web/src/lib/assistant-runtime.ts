@@ -858,9 +858,7 @@ export function toThreadMessageLike(
             role: 'assistant',
             id: threadMessageId,
             createdAt: new Date(timestamp),
-            content: isNativeCodexReasoning(block)
-                ? [{ type: 'tool-call', toolCallId: block.id, toolName: 'HapiNativeReasoning', argsText: '', artifact: block }]
-                : [createReasoningMessagePart(block, block.text)],
+            content: [createReasoningMessagePart(block, block.text)],
             metadata: {
                 custom: {
                     kind: 'assistant',

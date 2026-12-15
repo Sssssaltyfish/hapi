@@ -8,7 +8,7 @@ const { mockMessage, onNestedScrollFollowChange } = vi.hoisted(() => ({
     mockMessage: {
         status: null as { type: string } | null,
         content: [] as { type: string }[],
-        parts: [] as { type: string; status: { type: string } }[],
+        parts: [] as { type: string; text?: string; reasoningBlockId?: string; status: { type: string } }[],
     },
     onNestedScrollFollowChange: vi.fn(),
 }))
@@ -39,7 +39,10 @@ vi.mock('@/components/assistant-ui/markdown-text', () => ({
 
 vi.mock('@/components/AssistantChat/context', () => ({
     useOptionalHappyChatContext: () => ({ onNestedScrollFollowChange }),
+    useReasoningExpansionState: () => null,
 }))
+
+vi.mock('@/lib/use-translation', () => ({ useTranslation: () => ({ t: () => 'Reasoning' }) }))
 
 import { Reasoning, ReasoningGroup } from './reasoning'
 
@@ -108,6 +111,18 @@ describe('ReasoningGroup', () => {
         fireEvent.click(container.querySelector('button')!)
         expect(isCollapsed(container)).toBe(false)
         expect(scroll.tabIndex).toBe(0)
+    })
+
+    it('keeps the same anchor when a short summary grows into a disclosure', () => {
+        setStreaming()
+        const part = { ...mockMessage.parts[0], reasoningBlockId: 'step', text: 'Checking' }
+        mockMessage.parts = [part]
+        const { container, rerender } = renderGroup()
+        const anchor = container.querySelector('[data-hapi-scroll-anchor="agent-reasoning:step"]')
+        expect(anchor).toHaveTextContent('Checking')
+        mockMessage.parts = [{ ...part, text: 'Checking\nMore details' }]
+        rerender(<ReasoningGroup>More details</ReasoningGroup>)
+        expect(anchor?.querySelector('button')).toHaveAttribute('aria-expanded', 'true')
     })
 
     it('auto-expands while streaming', () => {

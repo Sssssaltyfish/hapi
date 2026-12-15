@@ -87,13 +87,11 @@ function createToolGroupExpansionState() {
 
 const ToolGroupExpansionContext = createContext<ReturnType<typeof createToolGroupExpansionState> | null>(null)
 
-type NativeReasoningExpansion = { open: boolean; manual: boolean }
-
-function createNativeReasoningExpansionState() {
-    const entries = new Map<string, NativeReasoningExpansion>()
+function createReasoningExpansionState() {
+    const entries = new Map<string, boolean>()
     return {
         get: (id: string) => entries.get(id),
-        set(id: string, entry: NativeReasoningExpansion) {
+        set(id: string, entry: boolean) {
             entries.delete(id)
             entries.set(id, entry)
             if (entries.size > MAX_CARD_EXPANSION_ENTRIES) {
@@ -104,7 +102,7 @@ function createNativeReasoningExpansionState() {
     }
 }
 
-const NativeReasoningExpansionContext = createContext<ReturnType<typeof createNativeReasoningExpansionState> | null>(null)
+const ReasoningExpansionContext = createContext<ReturnType<typeof createReasoningExpansionState> | null>(null)
 
 export function HappyChatProvider(props: {
     value: HappyChatContextValue
@@ -113,7 +111,7 @@ export function HappyChatProvider(props: {
 }) {
     // Cards can remount when history changes the surrounding assistant response.
     const toolGroupExpansion = useMemo(createToolGroupExpansionState, [props.value.sessionId])
-    const nativeReasoningExpansion = useMemo(createNativeReasoningExpansionState, [props.value.sessionId])
+    const reasoningExpansion = useMemo(createReasoningExpansionState, [props.value.sessionId])
     // Keep dismissal outside virtualized cards so recycling cannot revive a menu.
     const [continued, setContinued] = useState<{ sessionId: string; ids: ReadonlySet<string> }>({
         sessionId: props.value.sessionId, ids: new Set()
@@ -132,9 +130,9 @@ export function HappyChatProvider(props: {
         <HappyChatContext.Provider value={value}>
             <ChatCodeWrapScrollContext.Provider value={props.codeWrapScroll}>
                 <ToolGroupExpansionContext.Provider value={toolGroupExpansion}>
-                    <NativeReasoningExpansionContext.Provider value={nativeReasoningExpansion}>
+                    <ReasoningExpansionContext.Provider value={reasoningExpansion}>
                         {props.children}
-                    </NativeReasoningExpansionContext.Provider>
+                    </ReasoningExpansionContext.Provider>
                 </ToolGroupExpansionContext.Provider>
             </ChatCodeWrapScrollContext.Provider>
         </HappyChatContext.Provider>
@@ -147,10 +145,8 @@ export function useToolGroupExpansionState() {
     return state
 }
 
-export function useNativeReasoningExpansionState() {
-    const state = useContext(NativeReasoningExpansionContext)
-    if (!state) throw new Error('HappyChatContext is missing')
-    return state
+export function useReasoningExpansionState() {
+    return useContext(ReasoningExpansionContext)
 }
 
 export function useOptionalHappyChatContext(): HappyChatContextValue | null {
