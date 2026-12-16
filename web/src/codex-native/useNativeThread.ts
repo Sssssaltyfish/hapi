@@ -1,7 +1,7 @@
 import { startTransition, useCallback, useEffect, useRef, useState } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { NativeEvent, NativeItemEntry, NativePage, NativeRecord, NativeRequest, NativeTurnContextPage } from './types'
-import { mergeNativeItems, nativeItemFinished, record } from './presentation'
+import { mergeNativeItems, nativeItemFinished, nativeState, record } from './presentation'
 import { clearConversationReadingPosition, getConversationReadingPosition } from '@/lib/conversation-reading-position'
 import { HISTORY_PREFETCH_MAX_PAGES, HistoryPageCache, type HistoryDirection } from '@/lib/history-page-cache'
 import { codexContextUsage, type ContextUsage } from '@/lib/contextUsage'
@@ -13,6 +13,7 @@ type NativeWindow = { items: NativeItemEntry[]; historyDirection?: HistoryDirect
 const windowCache = new Map<string, NativeWindowSnapshot>()
 const MAX_CACHED_WINDOWS = 12
 const WINDOW_TTL_MS = 30 * 60 * 1000
+const TEXT_STALL_MS = 3000
 
 function inProgressTurnId(value: unknown): string | undefined {
     const turn = record(value)
@@ -148,6 +149,36 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         settingsRevision.current += 1
         setDetail(current => ({ ...current, threadSettings: settings }))
     }, [])
+
+    // Heartbeats only prove that the transport is alive. If text stops
+    // without a completion, check that item once after the last live batch.
+    const tail = includesLiveTail && connected ? items.at(-1) : undefined
+    const stalledId = tail && !nativeItemFinished(tail) &&
+        (tail.item.type === 'agentMessage' || tail.item.type === 'plan') ? tail.item.id : undefined
+    const stalledTurn = tail?.turnId
+    const stalledRevision = tail?.itemStreamRevision
+    useEffect(() => {
+        if (!stalledId || !stalledTurn || stalledRevision === undefined) return
+        let controller: AbortController | undefined
+        const timer = setTimeout(async () => {
+            controller = new AbortController()
+            try {
+                const { entry } = await api.getCodexNativeItem(id, stalledTurn, stalledId, controller.signal)
+                if (controller.signal.aborted || entry.turnId !== stalledTurn || entry.item.id !== stalledId) return
+                setItems(current => {
+                    const last = current.at(-1)
+                    if (!last || last.item.id !== stalledId || last.turnId !== stalledTurn ||
+                        last.itemStreamRevision !== stalledRevision || nativeItemFinished(last)) return current
+                    if (!nativeItemFinished(entry) && last.item.text === entry.item.text) return current
+                    return [...current.slice(0, -1), reconcileLiveItem(last, entry)]
+                })
+            } catch { /* The daemon may not expose an unsaved item yet. */ }
+        }, TEXT_STALL_MS)
+        return () => {
+            clearTimeout(timer)
+            controller?.abort()
+        }
+    }, [api, id, setItems, stalledId, stalledTurn, stalledRevision])
 
     const refreshDetail = useCallback(async () => {
         const revision = settingsRevision.current
@@ -575,6 +606,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             if (event.method === 'thread/status/changed') {
                 statusRevision.current += 1
                 setDetail(current => ({ ...current, thread: { ...record(current.thread), status: event.params.status } }))
+                if (nativeState(event.params.status) === 'idle') invalidate()
                 return
             }
             // Flush against the turn that owned the pending text. Once a turn
