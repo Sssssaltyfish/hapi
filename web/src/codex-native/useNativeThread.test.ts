@@ -49,14 +49,38 @@ describe('native thread window', () => {
         }
         const { result, unmount } = renderHook(() => useNativeThread(api as unknown as ApiClient, 'mid-answer'))
         const delta = (delta: string) => emit({ method: 'item/agentMessage/delta', params: { turnId: 'turn', itemId: 'm', delta } })
-        act(() => delta('middle'))
-        await waitFor(() => expect(result.current.items[0]?.item.text).toBe('middle'))
+        act(() => delta('middle and more'))
+        await waitFor(() => expect(result.current.items[0]?.item.text).toBe('middle and more'))
         const message = entry('m')
         message.item.text = 'beginning middle'
         await act(async () => history.resolve({ data: [message], nextCursor: null }))
         act(() => delta(' end'))
-        await waitFor(() => expect(result.current.items[0]?.item.text).toBe('beginning middle end'))
+        await waitFor(() => expect(result.current.items[0]?.item.text).toBe('beginning middle and more end'))
         unmount()
+    })
+
+    it('keeps the live answer across return to latest and reopening before history catches up', async () => {
+        let emit!: (event: NativeEvent) => void
+        const api = {
+            getCodexNativeThread: async () => ({}),
+            getCodexNativeActiveTurn: async () => ({ activeTurn: { id: 'turn', status: 'inProgress' } }),
+            getCodexNativeItems: async () => ({ data: [entry('before')], nextCursor: null }),
+            streamCodexNativeEvents: (_: string, __: AbortSignal, next: typeof emit) => { emit = next; return new Promise<void>(() => {}) },
+        }
+        const open = () => renderHook(() => useNativeThread(api as unknown as ApiClient, 'live', true, 'live-tail'))
+        const delta = (delta: string) => emit({ method: 'item/agentMessage/delta', params: { turnId: 'turn', itemId: 'm', delta } })
+        const first = open()
+        await waitFor(() => expect(first.result.current.loading).toBe(false))
+        act(() => delta('first'))
+        await waitFor(() => expect(first.result.current.items.at(-1)?.item.text).toBe('first'))
+        await act(async () => first.result.current.latest(true))
+        expect(first.result.current.items.at(-1)?.item.text).toBe('first')
+        first.unmount()
+        const second = open()
+        await waitFor(() => expect(second.result.current.loading).toBe(false))
+        act(() => delta(' second'))
+        await waitFor(() => expect(second.result.current.items.map(x => x.item.text)).toEqual(['before', 'first second']))
+        second.unmount()
     })
 
     it('keeps growing the same answer through a missing start and a stale history read', async () => {

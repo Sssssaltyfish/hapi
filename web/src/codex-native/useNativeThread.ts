@@ -136,8 +136,10 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
     useEffect(() => {
         if (!windowKey || items.length === 0) return
         windowCache.delete(windowKey)
-        // Stream revisions only order events against reads in this hook instance.
-        const cachedItems = items.slice(0, 300).map(({ itemStreamRevision, ...entry }) => entry)
+        // Preserve stream ownership across a remount, but restart its local clock.
+        const cachedItems = items.slice(-300).map(entry =>
+            entry.itemStreamRevision === undefined ? entry :
+                { ...entry, itemStreamRevision: nativeItemFinished(entry) ? undefined : 0 })
         windowCache.set(windowKey, { items: cachedItems, cursor, newerCursor, hasNewer, browsingOlder: browsingOlder.current, savedAt: Date.now(), contextUsage })
         while (windowCache.size > MAX_CACHED_WINDOWS) windowCache.delete(windowCache.keys().next().value!)
     }, [windowKey, items, cursor, newerCursor, hasNewer, contextUsage])
@@ -203,15 +205,21 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             if (latestTailId.current !== page.data[0]?.item.id) tailRevision.current += 1
             latestTailId.current = page.data[0]?.item.id
             rememberPage(page, 'older')
+            const activeTurnId = activeLiveTurn.current
             const applyLatest = () => setWindow(({ items: current }) => {
                 const incoming = [...page.data].reverse()
                 const incomingIds = new Set(incoming.map(entry => entry.item.id))
                 const pageEnd = current.findIndex(entry => entry.item.id === incoming.at(-1)?.item.id)
                 const streamed = current.filter((entry, index) => {
                     const version = entry.itemStreamRevision
-                    return version !== undefined && !incomingIds.has(entry.item.id) && (version > revision ||
-                        (!reset && (!incoming.length || (pageEnd !== -1 && index > pageEnd) ||
-                            entry.turnId !== undefined && entry.turnId === activeLiveTurn.current)))
+                    if (version === undefined || incomingIds.has(entry.item.id)) return false
+                    if (version > revision) return true
+                    // Returning to latest resets cursors, but the daemon may
+                    // still be saving the answer following the last known item.
+                    if (pageEnd !== -1 && index > pageEnd) return true
+                    if (reset && nativeItemFinished(entry)) return false
+                    return !incoming.length ||
+                        (activeTurnId !== undefined && entry.turnId === activeTurnId)
                 })
                 const items = mergeNativeItems(reconcileWindow(current, incoming), streamed, 'latest')
                 return { items }
@@ -231,7 +239,6 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 const incomingEnd = incoming.at(-1)?.item.id
                 const overlap = incoming.findIndex(entry => entry.item.id === currentEnd)
                 const coversEnd = current.some(entry => entry.item.id === incomingEnd)
-                const activeTurnId = activeLiveTurn.current
                 // A background read can extend a retained live process. Ordinary
                 // newer history still arrives through the explicit forward cursor.
                 const canExtend = liveTailIncluded.current && overlap >= 0 && !olderRequest.current &&
@@ -465,10 +472,12 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         let refreshTimer: ReturnType<typeof setTimeout> | undefined
         let textTimer: ReturnType<typeof setTimeout> | undefined
         const pendingText = new Map<string, Omit<TextDelta, 'id' | 'canInsert'>>()
+        let lastTextItem: string | undefined
         let revalidateHistory = Boolean(cached.current && restoreHistory)
         let settingsAtConnect = settingsRevision.current
         const clearHistory = () => {
             pendingText.clear()
+            lastTextItem = undefined
             continuedHistoryEdge.current = null
             if (windowKey) windowCache.delete(windowKey)
             if (cacheKey) clearConversationReadingPosition(cacheKey)
@@ -491,12 +500,8 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             }
             // Replace the window and its cursors together. A transient outage
             // must not erase the only visible copy of an in-progress answer.
-            if (!browsingOlder.current) {
-                flushPendingText.current?.()
-                await latest(true)
-            } else {
-                clearHistory()
-            }
+            flushPendingText.current?.()
+            await latest(true)
         }
         const invalidate = () => {
             if (refreshTimer) return
@@ -529,7 +534,8 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             if (!alive.current || controller.signal.aborted) return
             for (const listener of eventListeners.current) listener(event)
             if (event.method.startsWith('item/') || event.method === 'turn/started' || event.method === 'turn/completed') tailRevision.current += 1
-            if (event.method === 'hapi/heartbeat' || event.method === 'thread/goal/updated' || event.method === 'thread/goal/cleared') return
+            if (event.method === 'hapi/heartbeat' || event.method === 'hapi/disconnected' ||
+                event.method === 'thread/goal/updated' || event.method === 'thread/goal/cleared') return
             if (event.method === 'thread/rolledBack') {
                 clearHistory()
                 return
@@ -632,13 +638,17 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                     const chunk = pendingText.get(itemId)
                     if (chunk) { chunk.text += delta; chunk.revision = tailRevision.current }
                     else pendingText.set(itemId, { turnId, type: event.method === 'item/plan/delta' ? 'plan' : 'agentMessage',
-                        text: delta, revision: tailRevision.current, observedAtMs: Date.now() })
+                        joining: lastTextItem !== itemId, text: delta, revision: tailRevision.current, observedAtMs: Date.now() })
+                    lastTextItem = itemId
                     textTimer ??= setTimeout(flushText, 50)
                 }
                 return
             }
             const nativeItem = record(event.params.item)
             if (typeof nativeItem.id === 'string' && typeof nativeItem.type === 'string') {
+                if (event.method === 'item/started' && (nativeItem.type === 'agentMessage' || nativeItem.type === 'plan')) {
+                    lastTextItem = nativeItem.id
+                }
                 const observedAtMs = Date.now()
                 const entry: NativeItemEntry = {
                     ...event.params,
@@ -660,12 +670,17 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             else if (!event.method.startsWith('codex/event/') && !/delta$/i.test(event.method)) invalidate()
         }
         const connect = () => {
+            lastTextItem = undefined
             settingsAtConnect = settingsRevision.current
             void api.streamCodexNativeEvents(id, controller.signal, onEvent).catch(error => {
                 if (!controller.signal.aborted) setError(String(error))
             }).finally(() => {
                 if (controller.signal.aborted) return
                 flushText()
+                // A read issued during the gap can run ahead of the new
+                // subscription. Revalidate on ready instead.
+                clearTimeout(refreshTimer)
+                refreshTimer = undefined
                 setConnected(false)
                 setRequests([])
                 revalidateHistory = true
