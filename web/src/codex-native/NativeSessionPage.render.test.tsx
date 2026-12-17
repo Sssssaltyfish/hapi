@@ -116,7 +116,11 @@ it('renders native content after the native model catalogue reaches the existing
     await waitFor(() => expect(screen.queryByText('Sending…')).not.toBeInTheDocument())
     const stream = (delta: string) => publish({ method: 'item/agentMessage/delta',
         params: { threadId: 'native-thread', turnId: 'live-turn', itemId: 'live-answer', delta } })
-    act(() => stream('Streaming answer'))
+    act(() => {
+        publish({ method: 'item/started', params: { threadId: 'native-thread', turnId: 'live-turn',
+            item: { type: 'agentMessage', id: 'live-answer', text: '' } } })
+        stream('Streaming answer')
+    })
     expect(await screen.findByText('Streaming answer')).toBeVisible()
     act(() => stream(' keeps growing'))
     expect(await screen.findByText('Streaming answer keeps growing')).toBeVisible()

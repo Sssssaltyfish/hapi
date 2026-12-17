@@ -388,6 +388,29 @@ describe('native bridge boundaries', () => {
         }
     })
 
+    test('replays only unfinished text including the part sent without a viewer', async () => {
+        const { service, clients } = fixture()
+        const release = await service.subscribe('thread', () => {})
+        const params = { threadId: 'thread', turnId: 't' }
+        const item = { type: 'agentMessage', id: 'a', phase: 'final_answer', text: 'start' }
+        clients[0].emit({ method: 'item/started', params: { ...params, item } })
+        release()
+        const delta = { method: 'item/agentMessage/delta', params: { ...params, itemId: 'a', delta: ' more' } }
+        clients[0].emit(delta)
+        const events: NativeEvent[] = []
+        const close = await service.subscribe('thread', event => events.push(event))
+        clients[0].emit(delta)
+        expect(events[0]).toMatchObject({ method: 'item/started', params: { ...params, item: { ...item, text: 'start more' } } })
+        expect(events.at(-1)).toEqual(delta)
+        clients[0].emit({ method: 'item/completed', params: { ...params, item } })
+        close()
+        const done: NativeEvent[] = []
+        const finish = await service.subscribe('thread', event => done.push(event))
+        expect(done.map(event => event.method)).toEqual(['hapi/ready'])
+        finish()
+        service.dispose()
+    })
+
     test('reentry publishes current settings instead of the original attach defaults', async () => {
         const { service, clients } = fixture()
         const release = await service.subscribe('thread', () => {})

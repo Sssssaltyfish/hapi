@@ -7,6 +7,7 @@ import { CodexGuardianDenials, codexRecap, codexSideQuestion, codexTitle, type C
 import { SideQuestions, type SideQuestionRequest } from '@hapi/protocol/sideQuestion'
 import { messageInput, mentionSuggestions } from './mentions'
 import { NativeConnection, record, text, type NativeEvent, type NativeRecord, type NativeReplyResult } from './transport'
+import { NativeLiveText } from './liveText'
 import { listDaemonProjects, projectMemberships } from './projects'
 import { DesktopWorkspaceLookup, type DesktopWorkspaceState } from './desktopWorkspaces'
 import { daemonDesktopState, mountedDesktopState } from './desktopState'
@@ -46,6 +47,7 @@ export function nativeConfig(): NativeConfig {
 }
 type Subscription = {
     client: NativeConnection
+    live: NativeLiveText
     users: number
     timer?: ReturnType<typeof setTimeout>
     attached: Promise<unknown>
@@ -287,7 +289,7 @@ export class NativeService {
         params: NativeRecord,
         initial?: { text: string; clientId: string }
     ): Promise<NativeRecord> {
-        if (this.subscriptions.size >= 32) throw new Error('Native subscription limit reached')
+        this.reserveSubscription()
         const client = this.connection()
         try {
             const response = record(await client.request('thread/start', params))
@@ -295,6 +297,7 @@ export class NativeService {
             if (!threadId) throw new Error('Native thread creation returned no ID')
             const entry: Subscription = {
                 client,
+                live: new NativeLiveText(),
                 users: 0,
                 attached: Promise.resolve(response),
                 creating: true,
@@ -307,7 +310,7 @@ export class NativeService {
             client.listeners.add((event) => {
                 const params = record(event.params)
                 entry.denials?.observe(threadId, event.method, params)
-                if (params.threadId === threadId) this.catalogEvents.observeThreadActivity(event)
+                if (params.threadId === threadId) this.observeActivity(threadId, entry, event, params)
                 this.observeFirstPrompt(threadId, entry, event.method, params)
                 if (event.method === 'turn/started' && params.threadId === threadId)
                     entry.empty = false
@@ -324,13 +327,7 @@ export class NativeService {
                     this.subscriptions.delete(threadId)
                 }
             })
-            entry.timer = setTimeout(() => {
-                if (entry.users === 0 && this.subscriptions.get(threadId) === entry) {
-                    this.subscriptions.delete(threadId)
-                    client.close()
-                }
-            }, 60_000)
-            entry.timer.unref()
+            this.scheduleRelease(threadId, entry, 60_000)
             if (initial) {
                 entry.empty = false
                 try {
@@ -591,13 +588,30 @@ export class NativeService {
             }))
         return { ...page, data, projects, membership: desktop.membership }
     }
+    private reserveSubscription(): void {
+        if (this.subscriptions.size < 32) return
+        for (const [id, entry] of this.subscriptions) {
+            if (entry.users || entry.empty || entry.client.requests.size) continue
+            this.detachDesktopThread(id)
+            return
+        }
+        throw new Error('Native subscription limit reached')
+    }
+    private observeActivity(threadId: string, entry: Subscription, event: NativeEvent, params: NativeRecord): void {
+        this.catalogEvents.observeThreadActivity(event)
+        const wasActive = entry.live.active
+        entry.live.observe(event.method, params)
+        if (!entry.users && !entry.empty && wasActive !== entry.live.active)
+            this.scheduleRelease(threadId, entry)
+    }
     private acquire(threadId: string): Subscription {
         let entry = this.subscriptions.get(threadId)
         if (!entry) {
-            if (this.subscriptions.size >= 32) throw new Error('Native subscription limit reached')
+            this.reserveSubscription()
             const client = this.connection()
             entry = {
                 client,
+                live: new NativeLiveText(),
                 users: 0,
                 attached: this.resumeThread(client, threadId),
             }
@@ -605,11 +619,12 @@ export class NativeService {
             current.denials = new CodexGuardianDenials()
             void current.attached.then(state => {
                 current.snapshot ??= settingsSnapshot(record(state))
+                current.live.active ??= record(record(record(state).thread).status).type === 'active'
             }).catch(() => {})
             client.listeners.add((event) => {
                 const params = record(event.params)
                 current.denials?.observe(threadId, event.method, params)
-                if (params.threadId === threadId) this.catalogEvents.observeThreadActivity(event)
+                if (params.threadId === threadId) this.observeActivity(threadId, current, event, params)
                 if (event.method === 'thread/settings/updated' && params.threadId === threadId) {
                     current.snapshot = { ...current.snapshot, ...record(params.threadSettings) }
                 }
@@ -648,8 +663,10 @@ export class NativeService {
             )
                 listener(event)
         }
-        entry.client.listeners.add(filtered)
         try {
+            // No await between the prefix and registration for subsequent deltas.
+            entry.live.replay(listener)
+            entry.client.listeners.add(filtered)
             const state = await entry.attached
             listener({
                 method: 'hapi/ready',
@@ -679,12 +696,16 @@ export class NativeService {
     private release(threadId: string, entry: Subscription): void {
         entry.users--
         if (entry.users > 0) return
+        this.scheduleRelease(threadId, entry)
+    }
+    private scheduleRelease(threadId: string, entry: Subscription, delay = entry.live.active ? 300_000 : 5000): void {
+        clearTimeout(entry.timer)
         entry.timer = setTimeout(() => {
-            if (entry.users === 0) {
-                if (this.subscriptions.get(threadId) === entry) this.subscriptions.delete(threadId)
+            if (entry.users === 0 && this.subscriptions.get(threadId) === entry) {
+                this.subscriptions.delete(threadId)
                 entry.client.close()
             }
-        }, 5000)
+        }, delay)
         entry.timer.unref()
     }
     async control(threadId: string, method: string, params: NativeRecord): Promise<unknown> {

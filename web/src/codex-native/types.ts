@@ -56,8 +56,6 @@ export type NativeItemEntry = NativeRecord & {
     observedCompletedAtMs?: number
     itemStreamRevision?: number
     itemStreamCompleted?: boolean
-    /** Start of the contiguous suffix received after joining a message in progress. */
-    textDeltaStart?: number
 }
 export type NativeTurnContextPage = NativePage<NativeItemEntry> & {
     /** Actual global ascending request cursor retained for later tail reconciliation. */

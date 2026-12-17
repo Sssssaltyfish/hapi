@@ -6,6 +6,9 @@ import { useNativeThread } from './useNativeThread'
 import type { NativeEvent, NativeItemEntry, NativePage } from './types'
 
 const entry = (id: string) => ({ turnId: 'turn', item: { id, type: 'agentMessage', text: id }, startedAtMs: 1234 })
+const start = (id: string, text = '', turnId = 'turn') => ({
+    method: 'item/started', params: { turnId, item: { id, type: 'agentMessage', text } },
+})
 const deferredPage = () => {
     let resolve!: (page: NativePage<NativeItemEntry>) => void
     const promise = new Promise<NativePage<NativeItemEntry>>(done => { resolve = done })
@@ -38,7 +41,7 @@ describe('native thread window', () => {
         unmount()
     })
 
-    it('continues from the full history prefix when joining mid-answer', async () => {
+    it('never renders an orphan suffix before receiving the whole answer', async () => {
         const history = deferredPage()
         let emit!: (event: NativeEvent) => void
         const api = {
@@ -50,12 +53,11 @@ describe('native thread window', () => {
         const { result, unmount } = renderHook(() => useNativeThread(api as unknown as ApiClient, 'mid-answer'))
         const delta = (delta: string) => emit({ method: 'item/agentMessage/delta', params: { turnId: 'turn', itemId: 'm', delta } })
         act(() => delta('middle and more'))
-        await waitFor(() => expect(result.current.items[0]?.item.text).toBe('middle and more'))
-        const message = entry('m')
-        message.item.text = 'beginning middle'
-        await act(async () => history.resolve({ data: [message], nextCursor: null }))
-        act(() => delta(' end'))
-        await waitFor(() => expect(result.current.items[0]?.item.text).toBe('beginning middle and more end'))
+        await act(async () => history.resolve({ data: [], nextCursor: null }))
+        expect(result.current.items).toEqual([])
+        const full = start('m', 'beginning middle and more end')
+        act(() => emit({ ...full, method: 'item/completed' }))
+        expect(result.current.items[0]?.item.text).toBe('beginning middle and more end')
         unmount()
     })
 
@@ -71,19 +73,19 @@ describe('native thread window', () => {
         const delta = (delta: string) => emit({ method: 'item/agentMessage/delta', params: { turnId: 'turn', itemId: 'm', delta } })
         const first = open()
         await waitFor(() => expect(first.result.current.loading).toBe(false))
-        act(() => delta('first'))
+        act(() => { emit(start('m')); delta('first') })
         await waitFor(() => expect(first.result.current.items.at(-1)?.item.text).toBe('first'))
         await act(async () => first.result.current.latest(true))
         expect(first.result.current.items.at(-1)?.item.text).toBe('first')
         first.unmount()
         const second = open()
         await waitFor(() => expect(second.result.current.loading).toBe(false))
-        act(() => delta(' second'))
-        await waitFor(() => expect(second.result.current.items.map(x => x.item.text)).toEqual(['before', 'first second']))
+        act(() => { emit(start('m', 'first missed')); delta(' second') })
+        await waitFor(() => expect(second.result.current.items.map(x => x.item.text)).toEqual(['before', 'first missed second']))
         second.unmount()
     })
 
-    it('keeps growing the same answer through a missing start and a stale history read', async () => {
+    it('keeps growing the same answer through a seek and a stale history read', async () => {
         let emit!: (event: NativeEvent) => void
         const api = {
             getCodexNativeThread: async () => ({}), getCodexNativeActiveTurn: async () => ({ activeTurn: { id: 't', status: 'inProgress' } }),
@@ -94,15 +96,19 @@ describe('native thread window', () => {
         const delta = (text: string) => emit({ method: 'item/agentMessage/delta', params: { turnId: 't', itemId: 'm', delta: text } })
         const text = () => result.current.items.map(entry => entry.item.text)
         await waitFor(() => expect(result.current.loading).toBe(false))
-        act(() => delta('first'))
+        act(() => { emit(start('m', '', 't')); delta('first') })
         await waitFor(() => expect(text()).toEqual(['first']))
-        await act(async () => result.current.latest())
-        expect(text()).toEqual(['first'])
+        api.getCodexNativeItems.mockResolvedValueOnce({ data: [entry('old')], nextCursor: null, backwardsCursor: 'newer' })
+        await act(async () => { expect(await result.current.seek(null, () => true)).toBe(true) })
+        act(() => delta(' while away'))
+        expect(text()).toEqual(['old'])
+        await act(async () => result.current.latest(true))
+        expect(text()).toEqual(['first while away'])
         act(() => delta(' second'))
-        await waitFor(() => expect(text()).toEqual(['first second']))
+        await waitFor(() => expect(text()).toEqual(['first while away second']))
         api.getCodexNativeItems.mockResolvedValue({ data: [{ turnId: 't', item: { id: 'm', type: 'agentMessage', text: 'first' } }], nextCursor: null })
         await act(async () => result.current.latest())
-        expect(text()).toEqual(['first second'])
+        expect(text()).toEqual(['first while away second'])
         act(() => { delta(' third'); emit({ method: 'item/completed', params: { turnId: 't', item: { id: 'm', type: 'agentMessage', text: 'final' } } }) })
         expect(text()).toEqual(['final'])
         unmount()
@@ -403,7 +409,7 @@ describe('native thread window', () => {
         expect(result.current.olderLoading).toBe(false)
         let demand!: ReturnType<typeof result.current.older>
         act(() => { demand = result.current.older() })
-        act(() => emit({ method: 'item/agentMessage/delta', params: { turnId: 'turn', itemId: 'answer', delta: 'First' } }))
+        act(() => { emit(start('answer')); emit({ method: 'item/agentMessage/delta', params: { turnId: 'turn', itemId: 'answer', delta: 'First' } }) })
         await act(async () => {
             page.resolve({ data: [entry('neighbor')], nextCursor: 'opaque-next-neighbor' })
             await speculative

@@ -6,7 +6,7 @@ import { clearConversationReadingPosition, getConversationReadingPosition } from
 import { HISTORY_PREFETCH_MAX_PAGES, HistoryPageCache, type HistoryDirection } from '@/lib/history-page-cache'
 import { codexContextUsage, type ContextUsage } from '@/lib/contextUsage'
 import { nativeReasoningParts } from './nativeReasoning'
-import { appendTextDeltas, prependHistory, reconcileLiveItem, reconcileWindow, type TextDelta } from './nativeItemWindow'
+import { prependHistory, reconcileLiveItem, reconcileWindow, withLiveText } from './nativeItemWindow'
 
 type NativeWindowSnapshot = { items: NativeItemEntry[]; cursor: string | null; newerCursor: string | null; hasNewer: boolean; browsingOlder: boolean; savedAt: number; contextUsage?: ContextUsage | null }
 type NativeWindow = { items: NativeItemEntry[]; historyDirection?: HistoryDirection }
@@ -57,6 +57,9 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
     const itemsRef = useRef(items)
     itemsRef.current = items
     const flushPendingText = useRef<(() => void) | null>(null)
+    // The current page can be replaced by a seek or evicted while reading
+    // history. Keep contiguous text from this subscription outside that page.
+    const liveText = useRef(new Map<string, NativeItemEntry>())
     const [cursor, setCursor] = useState<string | null>(cached.current?.cursor ?? null)
     const [newerCursor, setNewerCursor] = useState<string | null>(cached.current?.newerCursor ?? null)
     const [loading, setLoading] = useState(true)
@@ -237,6 +240,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             latestTailId.current = page.data[0]?.item.id
             rememberPage(page, 'older')
             const activeTurnId = activeLiveTurn.current
+            const live = [...liveText.current.values()]
             const applyLatest = () => setWindow(({ items: current }) => {
                 const incoming = [...page.data].reverse()
                 const incomingIds = new Set(incoming.map(entry => entry.item.id))
@@ -253,7 +257,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                         (activeTurnId !== undefined && entry.turnId === activeTurnId)
                 })
                 const items = mergeNativeItems(reconcileWindow(current, incoming), streamed, 'latest')
-                return { items }
+                return { items: withLiveText(items, live) }
             })
             if (reset) {
                 browsingOlder.current = false
@@ -285,17 +289,18 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                     const updated = previous.map(entry => {
                         const read = updates.get(entry.item.id)
                         if (!read) return entry
-                        // Text and summary deltas may have arrived without their prefix.
-                        // Let the same reconciler as the tail view fill it in.
                         if ((entry.itemStreamRevision ?? 0) > revision &&
                             !['agentMessage', 'plan', 'reasoning'].includes(entry.item.type)) return entry
                         changed = true
                         return reconcileLiveItem(entry, read)
                     })
-                    if (!canExtend) return changed ? updated : previous
-                    const end = incoming.findIndex(entry => entry.item.id === previous.at(-1)?.item.id)
-                    return end < 0 || end === incoming.length - 1
-                        ? (changed ? updated : previous) : mergeNativeItems(updated, incoming.slice(end + 1), 'latest')
+                    let result = changed ? updated : previous
+                    if (canExtend) {
+                        const end = incoming.findIndex(entry => entry.item.id === previous.at(-1)?.item.id)
+                        if (end >= 0 && end < incoming.length - 1)
+                            result = mergeNativeItems(result, incoming.slice(end + 1), 'latest')
+                    }
+                    return coversEnd || canExtend ? withLiveText(result, live) : result
                 })
             } else {
                 continuedHistoryEdge.current = null
@@ -363,16 +368,17 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             // The daemon can advance through pages with no renderable rows.
             // A retained projection is then behind this raw history edge.
             continuedHistoryEdge.current = pageCursor && pageCursor !== initialCursor ? direction : null
+            const hasMore = Boolean(pageCursor) || (direction === 'newer' && lastPage !== null && pageTailVersions.current.get(lastPage) !== tailRevision.current)
+            const live = !hasMore && direction === 'newer' ? [...liveText.current.values()] : []
             setWindow(current => ({
                 items: direction === 'older'
                     ? prependHistory(current.items, nextItems, currentItems.at(-1)?.item.id)
-                    : reconcileWindow(current.items, nextItems),
+                    : withLiveText(reconcileWindow(current.items, nextItems), live),
                 historyDirection: direction,
             }))
             const firstBoundary = boundaries.current.get(nextItems[0]?.item.id)
             const lastId = nextItems.at(-1)?.item.id
             const lastBoundary = lastId ? boundaries.current.get(lastId) : undefined
-            const hasMore = Boolean(pageCursor) || (direction === 'newer' && lastPage !== null && pageTailVersions.current.get(lastPage) !== tailRevision.current)
             if (direction === 'older') {
                 setCursor(pageCursor)
                 const previousEnd = currentItems.at(-1)?.item.id
@@ -449,7 +455,8 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             browsingOlder.current = true
             continuedHistoryEdge.current = null
             flushPendingText.current?.()
-            setWindow(current => ({ items: reconcileWindow(current.items, entries) }))
+            const live = page.backwardsCursor === null ? [...liveText.current.values()] : []
+            setWindow(current => ({ items: withLiveText(reconcileWindow(current.items, entries), live) }))
             setCursor(page.nextCursor)
             setNewerCursor(page.backwardsCursor ?? page.newerResumeCursor ?? null)
             setHasNewer(Boolean(page.backwardsCursor))
@@ -502,13 +509,11 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         let retry: ReturnType<typeof setTimeout> | undefined
         let refreshTimer: ReturnType<typeof setTimeout> | undefined
         let textTimer: ReturnType<typeof setTimeout> | undefined
-        const pendingText = new Map<string, Omit<TextDelta, 'id' | 'canInsert'>>()
-        let lastTextItem: string | undefined
+        const streams = liveText.current
         let revalidateHistory = Boolean(cached.current && restoreHistory)
         let settingsAtConnect = settingsRevision.current
         const clearHistory = () => {
-            pendingText.clear()
-            lastTextItem = undefined
+            streams.clear()
             continuedHistoryEdge.current = null
             if (windowKey) windowCache.delete(windowKey)
             if (cacheKey) clearConversationReadingPosition(cacheKey)
@@ -550,15 +555,12 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             return (items: NativeItemEntry[]) => following || (attached && items.at(-1)?.turnId === turnId)
         }
         const flushText = () => {
+            if (!textTimer) return
             clearTimeout(textTimer)
             textTimer = undefined
-            if (!pendingText.size) return
-            const chunks = [...pendingText].map(([id, chunk]) => ({ id, ...chunk, canInsert: liveInsertion(chunk.turnId) }))
-            pendingText.clear()
-            setWindow(window => {
-                const items = appendTextDeltas(window.items, chunks)
-                return items === window.items ? window : { ...window, items }
-            })
+            if (!streams.size || (browsingOlder.current && !liveTailIncluded.current)) return
+            const live = [...streams.values()]
+            setWindow(window => ({ ...window, items: withLiveText(window.items, live) }))
         }
         flushPendingText.current = flushText
         const onEvent = (event: NativeEvent) => {
@@ -614,6 +616,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             if (event.method === 'turn/started' || event.method === 'turn/completed' ||
                 event.method === 'item/started' || event.method === 'item/completed') flushText()
             if (event.method === 'turn/started') {
+                streams.clear()
                 statusRevision.current += 1
                 activeTurnRevision.current += 1
                 activeLiveTurn.current = inProgressTurnId(event.params.turn)
@@ -623,6 +626,9 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 statusRevision.current += 1
                 activeTurnRevision.current += 1
                 const turnId = record(event.params.turn).id
+                for (const [key, stream] of streams) {
+                    if (!turnId || stream.turnId === turnId) streams.delete(key)
+                }
                 if (!turnId || turnId === activeLiveTurn.current) activeLiveTurn.current = undefined
                 setDetail(current => {
                     const activeId = record(current.activeTurn).id
@@ -667,20 +673,18 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             if (event.method === 'item/agentMessage/delta' || event.method === 'item/plan/delta') {
                 const { itemId, turnId, delta } = event.params
                 if (typeof itemId === 'string' && typeof turnId === 'string' && typeof delta === 'string' && delta) {
-                    const chunk = pendingText.get(itemId)
-                    if (chunk) { chunk.text += delta; chunk.revision = tailRevision.current }
-                    else pendingText.set(itemId, { turnId, type: event.method === 'item/plan/delta' ? 'plan' : 'agentMessage',
-                        joining: lastTextItem !== itemId, text: delta, revision: tailRevision.current, observedAtMs: Date.now() })
-                    lastTextItem = itemId
+                    // There is no offset in a Codex delta. Without a start or
+                    // Hub replay, only item/completed can supply a safe answer.
+                    const stream = streams.get(itemId)
+                    if (!stream || stream.turnId !== turnId) return
+                    streams.set(itemId, { ...stream, itemStreamRevision: tailRevision.current,
+                        item: { ...stream.item, text: (stream.item.text ?? '') + delta } })
                     textTimer ??= setTimeout(flushText, 50)
                 }
                 return
             }
             const nativeItem = record(event.params.item)
             if (typeof nativeItem.id === 'string' && typeof nativeItem.type === 'string') {
-                if (event.method === 'item/started' && (nativeItem.type === 'agentMessage' || nativeItem.type === 'plan')) {
-                    lastTextItem = nativeItem.id
-                }
                 const observedAtMs = Date.now()
                 const entry: NativeItemEntry = {
                     ...event.params,
@@ -690,6 +694,10 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                     turnId: typeof event.params.turnId === 'string' ? event.params.turnId : undefined,
                 }
                 const revision = tailRevision.current
+                if (event.method === 'item/started' && (nativeItem.type === 'agentMessage' || nativeItem.type === 'plan')) {
+                    streams.set(nativeItem.id, { ...entry, itemStreamRevision: revision })
+                }
+                if (event.method === 'item/completed') streams.delete(nativeItem.id)
                 const canInsert = liveInsertion(entry.turnId)
                 setItems(current => {
                     const previous = current.find(value => value.item.id === entry.item.id)
@@ -702,7 +710,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             else if (!event.method.startsWith('codex/event/') && !/delta$/i.test(event.method)) invalidate()
         }
         const connect = () => {
-            lastTextItem = undefined
+            streams.clear()
             settingsAtConnect = settingsRevision.current
             void api.streamCodexNativeEvents(id, controller.signal, onEvent).catch(error => {
                 if (!controller.signal.aborted) setError(String(error))
@@ -726,6 +734,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             detailRevision.current += 1
             activeTurnRevision.current += 1
             flushPendingText.current = null
+            streams.clear()
             continuedHistoryEdge.current = null
             historyGeneration.current += 1
             seekController.current?.abort()
