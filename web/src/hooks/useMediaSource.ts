@@ -28,7 +28,31 @@ function rememberMediaAddress(key: string, address: MediaAddress) {
     }
 }
 
-export function useMediaSource(load: LoadMedia | null, cacheKey?: string) {
+type TicketRequest = { controller: AbortController; result: ReturnType<LoadMedia>; users: number }
+const pending = new Map<string, TicketRequest>()
+
+function requestMedia(load: LoadMedia, key: string | undefined, signal: AbortSignal) {
+    if (!key) return load(signal)
+    let request = pending.get(key)
+    if (!request) {
+        const controller = new AbortController()
+        const result = load(controller.signal).finally(() => {
+            if (pending.get(key)?.controller === controller) pending.delete(key)
+        })
+        request = { controller, result, users: 0 }
+        pending.set(key, request)
+    }
+    request.users++
+    const release = () => {
+        if (--request.users || pending.get(key) !== request) return
+        pending.delete(key)
+        request.controller.abort()
+    }
+    signal.addEventListener('abort', release, { once: true })
+    return request.result.finally(() => signal.removeEventListener('abort', release))
+}
+
+export function useMediaSource(load: LoadMedia | null, cacheKey?: string, defer = false) {
     const [revision, renew] = useReducer((value: number) => value + 1, 0)
     const [state, setState] = useState<{ load: LoadMedia; cacheKey?: string; revision: number; result: MediaResult }>()
     // The browser still owns the media bytes. Reuse an unexpired address immediately
@@ -38,13 +62,23 @@ export function useMediaSource(load: LoadMedia | null, cacheKey?: string) {
         return address?.expiresAt !== undefined && address.expiresAt > Date.now() ? address : undefined
     }, [cacheKey])
 
+    const [placeholder, observe] = useState<HTMLElement | null>(null)
+    const [near, setNear] = useState(false)
+    const enabled = !defer || !!cached || near || typeof IntersectionObserver === 'undefined'
     useEffect(() => {
-        if (!load) return
+        if (!placeholder || !defer || typeof IntersectionObserver === 'undefined') return
+        const observer = new IntersectionObserver(([entry]) => setNear(entry.isIntersecting), { rootMargin: '320px' })
+        observer.observe(placeholder)
+        return () => observer.disconnect()
+    }, [placeholder, defer])
+
+    useEffect(() => {
+        if (!load || !enabled) return
         const controller = new AbortController()
         let objectUrl: string | undefined
         const resolve = async () => {
             try {
-                const source = await load(controller.signal)
+                const source = await requestMedia(load, cacheKey, controller.signal)
                 if (controller.signal.aborted) return
                 const address = source instanceof Blob
                     ? { url: objectUrl = URL.createObjectURL(source) }
@@ -62,13 +96,14 @@ export function useMediaSource(load: LoadMedia | null, cacheKey?: string) {
             controller.abort()
             if (objectUrl) URL.revokeObjectURL(objectUrl)
         }
-    }, [load, cacheKey, revision])
+    }, [load, cacheKey, revision, enabled])
 
     // Keep the player mounted during ticket renewal so it can restore playback.
     const current = state?.load === load && state?.cacheKey === cacheKey ? state : undefined
     const result = current?.result
     const address = result ? result.address : load ? cached : undefined
     return {
+        observe,
         url: address?.url,
         size: address?.size,
         modified: address?.modified,
@@ -94,6 +129,7 @@ export function useSessionMediaSource(
     mimeType: string | null,
     native?: NativeSessionIdentity | null,
     publishedArtifact = false,
+    defer = false,
 ) {
     const source = useMemo(() => path && mimeType
         ? { path, mimeType, ...(publishedArtifact && { publishedArtifact: true as const }) }
@@ -101,5 +137,5 @@ export function useSessionMediaSource(
     const load = useCallback((signal: AbortSignal) => api!.createSessionMediaUrl(sessionId, source!, signal),
         [api, sessionId, source])
     const cacheKey = api && source ? mediaSourceCacheKey(api, sessionId, source, native) : undefined
-    return useMediaSource(api && source ? load : null, cacheKey)
+    return useMediaSource(api && source ? load : null, cacheKey, defer)
 }

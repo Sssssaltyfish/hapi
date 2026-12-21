@@ -32,6 +32,7 @@ import { decodeFilePathCandidateHref, decodeFilePathHref, remarkFilePathLinks } 
 import { resolveSessionMarkdownHref } from '@/lib/markdown-href-policy'
 import { isWindowsAbsolutePath } from '@/lib/file-path'
 import { useAppContext } from '@/lib/app-context'
+import { thumbnailProps } from '@/lib/mediaPreview'
 import { mediaSourceCacheKey, useMediaSource } from '@/hooks/useMediaSource'
 import { useSessionDirectory } from '@/hooks/queries/useSessionDirectory'
 import { queryKeys } from '@/lib/query-keys'
@@ -1025,7 +1026,7 @@ function NativeFileImage({ sessionId, path, ...props }: FileImageProps) {
         api.createSessionMediaUrl(sessionId, { path, mimeType: mimeType! }, signal), [api, sessionId, path, mimeType])
     const { url, onPlaybackError } = useMediaSource(mimeType ? load : null,
         mimeType ? mediaSourceCacheKey(api, sessionId, { path, mimeType }) : undefined)
-    return <img {...props} src={url} loading="lazy" onError={onPlaybackError} className={cn('aui-md-img my-3 max-w-full rounded-xl', props.className)} />
+    return <img {...props} {...(url && thumbnailProps(url))} src={url} loading="lazy" onError={onPlaybackError} className={cn('aui-md-img my-3 max-w-full rounded-xl', props.className)} />
 }
 
 function SessionFileImage({ sessionId, path, ...props }: FileImageProps) {

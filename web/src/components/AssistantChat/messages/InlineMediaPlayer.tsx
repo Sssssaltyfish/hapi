@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type SyntheticEvent } from 'react'
 import { ExpandIcon } from '@/components/icons'
+import { videoPoster } from '@/lib/mediaPreview'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { useTranslation } from '@/lib/use-translation'
 import { cn } from '@/lib/utils'
@@ -56,7 +57,7 @@ function MediaControls(props: PlayerProps & {
     } as const
 
     return props.video
-        ? <video {...mediaProps} playsInline
+        ? <video {...mediaProps} playsInline poster={videoPoster(props.src)}
             className={cn('max-h-[min(28rem,60vh)] max-w-full rounded-xl', props.className)} />
         : <audio {...mediaProps}
             className={cn('w-80 max-w-full', props.className)} />

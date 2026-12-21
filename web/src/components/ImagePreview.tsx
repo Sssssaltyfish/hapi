@@ -3,6 +3,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { useRouter } from '@tanstack/react-router'
 import { ArrowLeftIcon, ArrowRightIcon, CloseIcon, MinusIcon, PlusIcon } from '@/components/icons'
 import { formatFileSize } from '@/lib/file-metadata'
+import { thumbnailProps } from '@/lib/mediaPreview'
 
 const MIN_IMAGE_SCALE = 0.25
 const MAX_IMAGE_SCALE = 8
@@ -384,6 +385,7 @@ export function ImagePreview(props: {
                 title={props.disabled ? 'Loading image' : 'Click to zoom'}
             >
                 <img
+                    {...thumbnailProps(props.src)}
                     {...props.thumbnailProps}
                     key={props.sourceRevision}
                     src={props.src}

@@ -1,10 +1,13 @@
-import { expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ApiClient } from '@/api/client'
 import { HappyChatProvider, type HappyChatContextValue } from '@/components/AssistantChat/context'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { I18nProvider } from '@/lib/i18n-context'
 import { encodeBase64 } from '@/lib/utils'
+
+beforeEach(() => { vi.stubGlobal('IntersectionObserver', undefined) })
+afterEach(() => vi.unstubAllGlobals())
 
 vi.mock('@tanstack/react-router', async importOriginal => ({
     ...await importOriginal<typeof import('@tanstack/react-router')>(),

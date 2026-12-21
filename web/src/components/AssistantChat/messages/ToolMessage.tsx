@@ -85,7 +85,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
             ? { path: nativeFilePath, mimeType: mimeType ?? 'image/png' }
             : { generatedImageId: imageId }, metadata?.nativeCodex)
         : undefined
-    const { url: mediaUrl, error, retry, isFetching, onPlaybackError, sourceRevision } = useMediaSource(isFile && !loadMedia ? null : load, cacheKey)
+    const { url: mediaUrl, error, retry, isFetching, onPlaybackError, sourceRevision, observe } = useMediaSource(isFile && !loadMedia ? null : load, cacheKey, !isFile)
     const cardRef = useRef<HTMLDivElement>(null)
     const restoreFocusRef = useRef(false)
 
@@ -177,7 +177,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                     Prepare download
                 </button>
             ) : (
-                <div className="h-48 w-72 max-w-full animate-pulse rounded-xl bg-[var(--app-subtle-bg)]" />
+                <div ref={observe} className="h-48 w-72 max-w-full animate-pulse rounded-xl bg-[var(--app-subtle-bg)]" />
             )}
         </div>
     )

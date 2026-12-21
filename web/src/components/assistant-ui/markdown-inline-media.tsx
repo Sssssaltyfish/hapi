@@ -5,6 +5,7 @@ import { ImagePreview } from '@/components/ImagePreview'
 import { parseCodexNativeSessionId } from '@/codex-native/session-key'
 import { useSessionMediaSource } from '@/hooks/useMediaSource'
 import { formatReadFileError } from '@/lib/files-i18n'
+import { thumbnailProps } from '@/lib/mediaPreview'
 import { getInlineMediaMimeType, isInlineVideoMimeType } from '@/lib/generatedInlineMedia'
 import { resolveSessionMarkdownHref } from '@/lib/markdown-href-policy'
 import { useTranslation } from '@/lib/use-translation'
@@ -60,7 +61,7 @@ export function MediaPreview({ src, mimeType, label, imageProps, linkedImage, ga
     const { t } = useTranslation()
     if (mimeType.startsWith('image/')) {
         if (linkedImage) {
-            return <img key={sourceRevision} {...imageProps} src={src} alt={label} loading="lazy" referrerPolicy="no-referrer"
+            return <img key={sourceRevision} {...imageProps} {...thumbnailProps(src)} src={src} alt={label} loading="lazy" referrerPolicy="no-referrer"
                 onError={onError} className={cn('aui-md-img my-3 max-w-full rounded-xl', imageProps?.className)} />
         }
         const name = label || t('media.displayed.image')
@@ -86,13 +87,13 @@ function LocalMediaPreview({ source, ...preview }: PreviewProps) {
     const { api, sessionId, metadata } = useHappyChatContext()
     const { t } = useTranslation()
     const { src, mimeType } = source
-    const { url, error, onPlaybackError, sourceRevision } = useSessionMediaSource(api, sessionId, src, mimeType, metadata?.nativeCodex)
+    const { url, error, onPlaybackError, sourceRevision, observe } = useSessionMediaSource(api, sessionId, src, mimeType, metadata?.nativeCodex, false, true)
 
     if (url) return <MediaPreview {...preview} src={url} mimeType={mimeType} onError={onPlaybackError} sourceRevision={sourceRevision} />
     if (error !== undefined) return <span className="my-2 block text-sm text-[var(--app-hint)]" role="status">
         {preview.label ? `${preview.label} · ` : null}{formatReadFileError(error, t)}
     </span>
-    return <span className="my-2 block text-sm text-[var(--app-hint)]" role="status">{t('media.preview.loading', { name: preview.label })}</span>
+    return <span ref={observe} className="my-2 block text-sm text-[var(--app-hint)]" role="status">{t('media.preview.loading', { name: preview.label })}</span>
 }
 
 export function MarkdownMediaPreview({ source, ...preview }: Omit<PreviewProps, 'galleryId'>) {
