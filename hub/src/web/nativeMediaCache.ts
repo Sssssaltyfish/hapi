@@ -73,7 +73,8 @@ async function writeSnapshot(handle: FileHandle, encoded: string, size: number):
 export class NativeMediaCache {
     private readonly entries = new Map<string, Entry>()
     private readonly pending = new Map<string, Promise<Entry>>()
-    private readonly waiting: Array<() => void> = []
+    private readonly waiting: Array<{ large: boolean; start: () => void }> = []
+    private importingLarge = false
     private activeImports = 0
     // Reservations include writes in progress and retired snapshots until the last
     // reader releases them and the file handle has actually been closed.
@@ -115,21 +116,29 @@ export class NativeMediaCache {
         this.slots += 1
     }
 
-    private schedule(load: () => Promise<Entry>): Promise<Entry> {
+    private schedule(load: () => Promise<Entry>, size?: number): Promise<Entry> {
         const { nativeMaxConcurrentImports, nativeMaxPendingImports } = this.config
-        if (this.activeImports >= nativeMaxConcurrentImports && this.waiting.length >= nativeMaxPendingImports) {
+        if (size !== undefined && size > this.config.nativeCacheMaxBytes) {
+            throw new NativeMediaCacheError(413, 'Media exceeds the native cache capacity')
+        }
+        const large = size === undefined || size > 4 * 1024 * 1024
+        const wait = this.activeImports >= nativeMaxConcurrentImports || (large && this.importingLarge)
+        if (wait && this.waiting.length >= nativeMaxPendingImports) {
             throw new NativeMediaCacheError(503, 'Native media imports are busy')
         }
         return new Promise((resolve, reject) => {
             const start = () => {
                 this.activeImports += 1
+                if (large) this.importingLarge = true
                 void load().finally(() => {
                     this.activeImports -= 1
-                    this.waiting.shift()?.()
+                    if (large) this.importingLarge = false
+                    const index = this.waiting.findIndex(job => !job.large || !this.importingLarge)
+                    if (index >= 0) this.waiting.splice(index, 1)[0].start()
                 }).then(resolve, reject)
             }
-            if (this.activeImports < nativeMaxConcurrentImports) start()
-            else this.waiting.push(start)
+            if (wait) this.waiting.push({ large, start })
+            else start()
         })
     }
 
@@ -152,12 +161,12 @@ export class NativeMediaCache {
         }
     }
 
-    async acquire(key: string, load: () => Promise<string>) {
+    async acquire(key: string, load: () => Promise<string>, size?: number) {
         let entry = this.entries.get(key)
         if (!entry) {
             let pending = this.pending.get(key)
             if (!pending) {
-                pending = this.schedule(() => this.import(key, load))
+                pending = this.schedule(() => this.import(key, load), size)
                 this.pending.set(key, pending)
             }
             try { entry = await pending } finally {

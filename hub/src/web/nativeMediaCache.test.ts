@@ -13,7 +13,7 @@ it('reserves bytes before concurrent imports write and rejects a file larger tha
         await promise
         return bytes(4)()
     }
-    const results = await Promise.allSettled([cache.acquire('first', load), cache.acquire('second', load)])
+    const results = await Promise.allSettled([cache.acquire('first', load, 4), cache.acquire('second', load, 4)])
     const admitted = results.find((result) => result.status === 'fulfilled')
     const rejected = results.find((result) => result.status === 'rejected')
     expect(admitted?.value.size).toBe(4)

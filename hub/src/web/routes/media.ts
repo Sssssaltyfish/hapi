@@ -12,6 +12,7 @@ import type { WebAppEnv } from '../middleware/auth'
 import { ifNoneMatchMatches } from '../etag'
 import { NativeMediaCache, NativeMediaCacheError } from '../nativeMediaCache'
 import { localMediaReader, type MediaBytes } from '../localMedia'
+import { mediaVariant, MediaPreviews } from '../mediaPreviews'
 import { requireSession, requireSyncEngine } from './guards'
 
 const mediaMimeType = z.string().regex(/^(?:audio|video|image)\/[a-z0-9][a-z0-9.+_-]{0,63}$/)
@@ -109,6 +110,7 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
     const tickets = new Map<string, MediaTicket>()
     const nativeCache = new NativeMediaCache(config)
     const openLocal = localMediaReader()
+    const previews = new MediaPreviews()
     // The extra space covers the JSON-RPC envelope and initialize response on
     // this dedicated connection.
     const nativeMaxPayload = Math.min(Number.MAX_SAFE_INTEGER, 4 * Math.ceil(config.nativeCacheMaxBytes / 3) + 64 * 1024)
@@ -209,8 +211,11 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
             const remaining = Math.max(0, Math.floor((ticket.expiresAt - Date.now()) / 1000))
             return `private, max-age=${Math.min(config.browserMaxAgeSeconds, remaining)}, must-revalidate`
         }
-        const notModified = ifNoneMatchMatches(c.req.header('If-None-Match'), ticket.etag)
-        const conditionalResponse = () => c.body(null, 304, { 'Cache-Control': browserCacheControl(), ETag: ticket.etag })
+        const download = c.req.query('download') === '1'
+        const variant = download ? undefined : mediaVariant(ticket.mimeType, c.req.query('preview'))
+        const etag = variant ? `"${digest('preview', [key, variant])}"` : ticket.etag
+        const notModified = ifNoneMatchMatches(c.req.header('If-None-Match'), etag)
+        const conditionalResponse = () => c.body(null, 304, { 'Cache-Control': browserCacheControl(), ETag: etag })
         const expired = () => c.json({ error: 'Media ticket not found or expired' }, 404)
         let source: MediaBytes
         try {
@@ -251,7 +256,10 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
                 }
                 if (ticket.expiresAt <= Date.now()) return expired()
                 if (notModified) return conditionalResponse()
-                source = await openLocal(endpointConfig, path, metadata) ?? await nativeCache.acquire(ticket.nativeCacheKey!, async () => {
+                const local = await openLocal(endpointConfig, path, metadata)
+                // Never import an entire remote video just to display a poster.
+                if (!local && variant === 'poster') return c.body(null, 204)
+                source = local ?? await nativeCache.acquire(ticket.nativeCacheKey!, async () => {
                     if (ticket.expiresAt <= Date.now()) throw new Error('Media ticket expired')
                     const response = record(await service.call('fs/readFile', { path }, undefined, nativeMaxPayload))
                     const current = record(await service.call('fs/getMetadata', { path }))
@@ -260,7 +268,7 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
                         throw new Error('Media file unavailable')
                     }
                     return response.dataBase64
-                })
+                }, ticket.size)
             }
         } catch (error) {
             if (ticket.expiresAt <= Date.now()) return expired()
@@ -270,6 +278,18 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
                 return c.json({ error: 'Media exceeds the native cache capacity' }, 413)
             }
             return c.json({ error: 'Media file unavailable' }, 502)
+        }
+        let contentType = ticket.mimeType
+        if (variant) {
+            const bytes = await previews.preview(source, key, variant, c.req.raw.signal)
+            if (bytes) {
+                source.release?.()
+                contentType = 'image/webp'
+                source = { size: bytes.length, read: async (offset, length) => bytes.slice(offset, offset + length) }
+            } else if (variant === 'poster') {
+                source.release?.()
+                return c.body(null, 204)
+            }
         }
         if (ticket.expiresAt <= Date.now()) {
             source.release?.()
@@ -282,15 +302,15 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
             '%' + character.charCodeAt(0).toString(16).toUpperCase())
         const headers = {
             'Accept-Ranges': 'bytes',
-            'Content-Type': ticket.mimeType,
-            'Content-Disposition': c.req.query('download') === '1' ? `attachment; filename*=UTF-8''${attachmentName}` : 'inline',
+            'Content-Type': contentType,
+            'Content-Disposition': download ? `attachment; filename*=UTF-8''${attachmentName}` : 'inline',
             'X-Content-Type-Options': 'nosniff',
             'Content-Security-Policy': "sandbox; default-src 'none'",
-            ETag: ticket.etag,
+            ETag: etag,
         }
         const head = c.req.raw.method === 'HEAD'
         const ifRange = c.req.header('If-Range')
-        const value = !head && (ifRange === undefined || ifRange.trim() === ticket.etag) ? c.req.header('Range') : undefined
+        const value = !head && (ifRange === undefined || ifRange.trim() === etag) ? c.req.header('Range') : undefined
         const range = value === undefined ? undefined : byteRange(value, source.size)
         if (value !== undefined && !range) {
             source.release?.()
@@ -303,7 +323,10 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
         }
         const start = range?.start ?? 0
         const end = range?.end ?? source.size - 1
-        return c.body(streamBytes(source, start, end, c.req.raw.signal), range ? 206 : 200, {
+        const stream = range && !variant && !download && /^(video|audio)\//.test(contentType)
+            ? { ...source, read: (offset: number, length: number) => previews.block(source, key, offset, length) }
+            : source
+        return c.body(streamBytes(stream, start, end, c.req.raw.signal), range ? 206 : 200, {
             ...headers,
             'Content-Length': String(end - start + 1),
             ...(range ? { 'Content-Range': `bytes ${start}-${end}/${source.size}` } : {})
