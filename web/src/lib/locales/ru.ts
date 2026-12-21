@@ -174,6 +174,7 @@ export default {
   'suggestions.group.plugins': 'Плагины',
   'suggestions.showMore': 'Показать ещё {count}',
   'suggestions.threadLoading': 'Поиск чата…',
+  'suggestions.createdThread': 'Созданный чат',
   'suggestions.threadUnavailable': 'Этот чат недоступен через настроенные подключения Codex.',
   'message.scheduledTask': 'Задача по расписанию',
   'message.scheduledQuiet': 'Без уведомления',

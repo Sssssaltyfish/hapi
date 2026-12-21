@@ -183,6 +183,7 @@ export default {
   'suggestions.group.plugins': '插件',
   'suggestions.showMore': '再显示 {count} 项',
   'suggestions.threadLoading': '正在查找这段会话…',
+  'suggestions.createdThread': '已创建的会话',
   'suggestions.threadUnavailable': '已配置的 Codex 连接无法打开这段会话。',
   'message.scheduledTask': '定时任务',
   'message.scheduledQuiet': '无需通知',

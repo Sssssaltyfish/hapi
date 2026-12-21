@@ -43,7 +43,7 @@ import { remarkSessionPathLinks } from '@/lib/remark-session-path-links'
 import { buildSessionReferencePath, parseSessionPathHref } from '@/lib/sessionReference'
 import { UriConfirmDialog } from '@/components/UriConfirmDialog'
 import { DEFAULT_OPEN_EXTERNAL_LINKS_IN_NEW_TAB, useOpenExternalLinksInNewTab } from '@/hooks/useOpenExternalLinksInNewTab'
-import { parseResponseAnnotationHref, remarkResponseAnnotations } from '@/lib/remark-response-annotations'
+import { parseResponseAnnotationHref, remarkCodexReferences } from '@/lib/remark-response-annotations'
 import { ChatMarkdownImage } from '@/components/assistant-ui/markdown-image'
 import { classifyScheme, denyOnlyTransform, hasScheme, isDeniedScheme, isExternalHttpHref, normalizedScheme } from '@/lib/markdown-uri-policy'
 export { classifyScheme, denyOnlyTransform, isExternalHttpHref } from '@/lib/markdown-uri-policy'
@@ -70,7 +70,7 @@ export type MarkdownFileBaseValue = {
 export const MarkdownFileBaseContext = createContext<MarkdownFileBaseValue | null>(null)
 
 // ── Plugin array ────────────────────────────────────────────────────────────
-// Order: remarkGfm → remarkRepairTables → remarkLatexBracketMath → remarkResponseAnnotations → remarkNonHttpsAutolink → remarkStripCjkAutolink → remarkMath → remarkDisableIndentedCode → remarkSessionPathLinks → remarkFilePathLinks
+// Order: remarkGfm → remarkRepairTables → remarkLatexBracketMath → remarkCodexReferences → remarkNonHttpsAutolink → remarkStripCjkAutolink → remarkMath → remarkDisableIndentedCode → remarkSessionPathLinks → remarkFilePathLinks
 // remarkRepairTables must run immediately after remarkGfm — it reads file.value
 // (raw source) to pad short separator rows before remark-gfm parses the table.
 // remarkCjkFriendly is a parse-time micromark extension
@@ -89,7 +89,7 @@ export const MarkdownFileBaseContext = createContext<MarkdownFileBaseValue | nul
 // The delimiter transformer handles single dollars with currency-aware
 // boundaries. Leave display math to remarkMath.
 const MARKDOWN_PLUGIN_TAIL_HEAD = [
-    remarkResponseAnnotations,
+    remarkCodexReferences,
     remarkNonHttpsAutolink,
     remarkStripCjkAutolink,
     [remarkMath, { singleDollarTextMath: false }],
@@ -567,7 +567,8 @@ function NativeThreadAnchor(props: ComponentPropsWithoutRef<'a'> & { reference: 
     const chat = useOptionalHappyChatContext()
     const navigate = useNavigate()
     const { t } = useTranslation()
-    const { reference, ...anchor } = props
+    const { reference, children, ...anchor } = props
+    const label = children ?? t('suggestions.createdThread')
     const endpointId = chat?.metadata?.nativeCodex?.endpointId ?? parseCodexNativeSessionId(chat?.sessionId ?? '')?.endpointId
     const api = chat?.api
     const resolved = useQuery({
@@ -582,7 +583,7 @@ function NativeThreadAnchor(props: ComponentPropsWithoutRef<'a'> & { reference: 
     if (!resolved.data) return (
         <span className="aui-md-a-inert text-[var(--app-hint)]" aria-busy={Boolean(api) && resolved.isPending || undefined}
             title={t(api && resolved.isPending ? 'suggestions.threadLoading' : 'suggestions.threadUnavailable')}>
-            {props.children}
+            {label}
         </span>
     )
     const targetSessionId = resolved.data.sessionId
@@ -593,7 +594,7 @@ function NativeThreadAnchor(props: ComponentPropsWithoutRef<'a'> & { reference: 
             if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
             event.preventDefault()
             void navigate({ to: '/sessions/$sessionId', params: { sessionId: targetSessionId }, ...PRESERVE_SESSION_SIDEBAR_SCROLL })
-        }} />
+        }}>{label}</a>
 }
 
 /**

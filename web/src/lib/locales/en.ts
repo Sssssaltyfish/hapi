@@ -183,6 +183,7 @@ export default {
   'suggestions.group.plugins': 'Plugins',
   'suggestions.showMore': 'Show {count} more',
   'suggestions.threadLoading': 'Finding this chat…',
+  'suggestions.createdThread': 'Created chat',
   'suggestions.threadUnavailable': 'This chat is unavailable on the configured Codex connections.',
   'message.scheduledTask': 'Scheduled task',
   'message.scheduledQuiet': 'No notification',

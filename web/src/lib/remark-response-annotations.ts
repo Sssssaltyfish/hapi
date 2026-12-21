@@ -1,3 +1,5 @@
+import { buildNativeThreadHref } from '@hapi/protocol/sessionCitation'
+
 type MarkdownNode = {
     type?: string
     value?: string
@@ -13,7 +15,7 @@ export function parseResponseAnnotationHref(href: string | undefined) {
 }
 
 /** Interpret Codex's inline references only in prose, preserving code and links. */
-export function remarkResponseAnnotations() {
+export function remarkCodexReferences() {
     return (tree: MarkdownNode) => {
         const visit = (node: MarkdownNode) => {
             if (!node.children || ['code', 'inlineCode', 'link', 'linkReference'].includes(node.type ?? '')) return
@@ -22,14 +24,14 @@ export function remarkResponseAnnotations() {
                 const value = child.value ?? ''
                 const parts: MarkdownNode[] = []
                 let offset = 0
-                const directive = /:codex-annotation\{\s*index\s*=\s*(["'])([1-9]\d*)\1(?:\s+id\s*=\s*(["'])([\w-]+)\3)?\s*\}/g
+                const directive = /:codex-annotation\{\s*index\s*=\s*(["'])([1-9]\d*)\1(?:\s+id\s*=\s*(["'])([\w-]+)\3)?\s*\}|::created-thread\{threadId="([\w-]+)"\}/g
                 for (const match of value.matchAll(directive)) {
                     const start = match.index!
-                    const index = Number(match[2])
-                    if (value[start - 1] === ':' || !Number.isSafeInteger(index)) continue
+                    const threadId = match[5]
+                    if (value[start - 1] === ':' || (!threadId && !Number.isSafeInteger(Number(match[2])))) continue
                     if (start > offset) parts.push({ type: 'text', value: value.slice(offset, start) })
-                    const url = `hapi-annotation:${index}${match[4] ? '/' + match[4] : ''}`
-                    parts.push({ type: 'link', url, children: [{ type: 'text', value: match[0] }] })
+                    const url = threadId ? buildNativeThreadHref(threadId) : `hapi-annotation:${match[2]}${match[4] ? '/' + match[4] : ''}`
+                    parts.push({ type: 'link', url, children: threadId ? [] : [{ type: 'text', value: match[0] }] })
                     offset = start + match[0].length
                 }
                 if (!parts.length) return [child]
