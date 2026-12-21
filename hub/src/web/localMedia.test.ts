@@ -16,6 +16,9 @@ test.skipIf(process.platform !== 'linux')('only opens a matching host file and d
         expect(await open({ ...config, fileAccess: 'workspace' }, path, metadata)).toBeUndefined()
         expect(await open({ ...config, namespace: 'other' }, path, metadata)).toBeUndefined()
         expect(await open(config, path, { ...metadata, sizeBytes: 10 })).toBeUndefined()
+        const legacy = await open(config, path, { modifiedAtMs: metadata.modifiedAtMs })
+        expect(legacy?.size).toBe(8)
+        legacy?.release?.()
         const source = await open(config, path, metadata)
         try {
             expect((await source!.read(2, 3)).toString()).toBe('234')

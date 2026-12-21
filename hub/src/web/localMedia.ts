@@ -27,7 +27,7 @@ export function localMediaReader(value = process.env.HAPI_MEDIA_LOCAL_ENDPOINTS)
         path: string,
         metadata: Record<string, unknown>
     ): Promise<MediaBytes | undefined> {
-        if (config.fileAccess !== 'host' || metadata.isSymlink || !Number.isSafeInteger(metadata.sizeBytes)) return
+        if (config.fileAccess !== 'host' || metadata.isSymlink) return
         const mapping = endpoints.find(entry => entry.namespace === config.namespace &&
             entry.id === config.id && entry.endpoint === config.endpoint)
         if (!mapping || process.platform !== 'linux') return
@@ -47,7 +47,10 @@ export function localMediaReader(value = process.env.HAPI_MEDIA_LOCAL_ENDPOINTS)
             const stat = await file.stat()
             // Check the opened descriptor, including intermediate symlinks and
             // DrvFS redirects, before handing out bytes or a decoder handle.
-            if (!stat.isFile() || stat.size !== metadata.sizeBytes ||
+            // Older Unix daemons omit sizeBytes. On a shared Linux filesystem
+            // the opened file supplies it. Require both checks across a drive map.
+            if (!stat.isFile() || !Number.isSafeInteger(stat.size) ||
+                ((mapping.drives || metadata.sizeBytes !== undefined) && stat.size !== metadata.sizeBytes) ||
                 Math.trunc(stat.mtimeMs) !== metadata.modifiedAtMs ||
                 await realpath('/proc/self/fd/' + file.fd) !== local) return
             owned = true
