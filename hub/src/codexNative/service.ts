@@ -647,6 +647,22 @@ export class NativeService {
         entry.users++
         return entry
     }
+    async resumeQueuedThread(threadId: string): Promise<void> {
+        const existing = this.subscriptions.get(threadId)
+        const entry = this.acquire(threadId)
+        try {
+            await entry.attached
+            if (!existing) return
+            // The daemon can unload a thread while its subscription is cached.
+            // An attach that was still in flight may already have fixed it.
+            const state = record(await entry.client.request('thread/read', { threadId, includeTurns: false }))
+            if (record(record(state.thread).status).type === 'notLoaded') {
+                await this.resumeThread(entry.client, threadId)
+            }
+        } finally {
+            this.release(threadId, entry)
+        }
+    }
     async subscribe(threadId: string, listener: (event: NativeEvent) => void): Promise<() => void> {
         const entry = this.acquire(threadId)
         const filtered = (event: NativeEvent) => {

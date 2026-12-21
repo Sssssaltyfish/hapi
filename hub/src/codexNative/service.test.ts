@@ -553,8 +553,26 @@ describe('native bridge boundaries', () => {
             'thread/items/list',
             'thread/queue/list',
             'thread/queue/add',
+            'thread/read',
             'thread/turns/list',
         ])
+    })
+    test('queued input wakes an unloaded thread even if a cached subscription outlived it', async () => {
+        for (const cached of [false, true]) {
+            const { service, clients } = fixture(client => { client.runtimeStatus = 'notLoaded' })
+            const release = cached ? await service.subscribe('thread', () => {}) : undefined
+            const response = await routes(service, 'owner').request('/api/codex-native/threads/thread/messages', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ text: 'hello', clientId: 'stable' }),
+            })
+            expect(await response.json()).toEqual({ queuedSubmission: { id: 'queued' }, accepted: true })
+            const methods = clients.flatMap(client => client.calls.map(call => call.method))
+            expect(methods.filter(method => method === 'thread/resume')).toHaveLength(cached ? 2 : 1)
+            expect(methods).not.toContain('thread/queue/start')
+            release?.()
+            service.dispose()
+        }
     })
     test('interrupted native queue starts without an ID that may already have drained', async () => {
         const clients: FakeConnection[] = []

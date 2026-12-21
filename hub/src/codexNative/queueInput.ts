@@ -31,35 +31,56 @@ export async function queueNativeInput(
         throw new Error('Native input acceptance could not be confirmed')
     }
     if (creatingEmpty) return { ...queued, accepted: true }
+    return { ...queued, ...await scheduleQueuedInput(native, threadId) }
+}
+
+export async function scheduleQueuedInput(
+    native: NativeService,
+    threadId: string,
+    cachedClientId?: string
+): Promise<NativeRecord & { accepted: true }> {
     try {
+        // queue/add persists input even for unloaded threads. Only a loaded
+        // thread can drain it, and the browser's event stream may have gone away.
+        const state = record(await native.control(threadId, 'thread/read', { includeTurns: false }))
+        const runtime = record(record(state.thread).status).type
+        if (runtime === 'active') return { accepted: true }
+        if (cachedClientId) {
+            let queued = false
+            for await (const page of nativeQueuePages(native, threadId)) {
+                queued = page.some(row => row.clientUserMessageId === cachedClientId)
+                if (queued) break
+            }
+            if (!queued) return { accepted: true }
+        }
+        if (runtime === 'notLoaded') await native.resumeQueuedThread(threadId)
         const page = record(await native.control(threadId, 'thread/turns/list', {
             limit: 1,
             sortDirection: 'desc',
             itemsView: 'notLoaded'
         }))
         const latest = record(Array.isArray(page.data) ? page.data[0] : undefined)
-        if (latest.status !== 'interrupted') return { ...queued, accepted: true }
+        if (latest.status !== 'interrupted') return { accepted: true }
         const [metadata, pending] = await Promise.all([
             native.readThread(threadId).then(record),
             native.control(threadId, 'thread/queue/list', { limit: 1 }).then(record)
         ])
         if (record(record(metadata.thread).status).type === 'active'
             || (Array.isArray(pending.data) && pending.data.length === 0)) {
-            return { ...queued, accepted: true }
+            return { accepted: true }
         }
         let started: unknown
         try {
             started = await native.control(threadId, 'thread/queue/start', {})
         } catch (error) {
             if (error instanceof Error && error.message === 'queue is empty') {
-                return { ...queued, accepted: true }
+                return { accepted: true }
             }
             throw error
         }
-        return { ...queued, accepted: true, started }
+        return { accepted: true, started }
     } catch (error) {
         return {
-            ...queued,
             accepted: true,
             startError: error instanceof Error ? error.message : String(error)
         }

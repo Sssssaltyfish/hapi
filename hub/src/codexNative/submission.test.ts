@@ -4,7 +4,7 @@ import { submitNativeMessage } from './submission'
 import type { NativeRecord } from './transport'
 
 const input = [{ type: 'text', text: 'same text', text_elements: [] }]
-function fixture() {
+function fixture(runtime = 'idle') {
     const history: NativeRecord[] = []
     const queue: NativeRecord[] = []
     const writes: string[] = []
@@ -12,7 +12,9 @@ function fixture() {
     const native = {
         items: async () => ({ data: history }),
         isCreatingEmpty: () => false,
+        resumeQueuedThread: async () => { writes.push('resume') },
         control: async (_thread: string, method: string, params: NativeRecord) => {
+            if (method === 'thread/read') return { thread: { status: { type: runtime } } }
             if (method === 'thread/queue/list') return { data: queue }
             if (method === 'thread/turns/list') return { data: [{ status: 'completed' }] }
             writes.push(method)
@@ -44,6 +46,16 @@ test('fresh Hub recognizes accepted input and never resends a matching queued ro
     expect(writes).toEqual([])
     await submitNativeMessage(native, 'thread', input, 'other-id', 'running')
     expect(writes).toEqual(['turn/steer'])
+})
+
+test('reconciling a lost queue receipt wakes the thread without resending', async () => {
+    const { native, queue, writes, loseResponse } = fixture('notLoaded')
+    const send = () => submitNativeMessage(native, 'thread', input, 'lost')
+    loseResponse()
+    await expect(send()).rejects.toThrow('closed')
+    queue.push({ clientUserMessageId: 'lost', input })
+    expect(await send()).toEqual({ accepted: true })
+    expect(writes).toEqual(['thread/queue/add', 'resume'])
 })
 
 test('a pending steer in the initial snapshot is rechecked on the next replay', async () => {

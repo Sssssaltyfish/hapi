@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { NativeService } from './service'
-import { nativeQueuePages, queueNativeInput } from './queueInput'
+import { nativeQueuePages, queueNativeInput, scheduleQueuedInput } from './queueInput'
 import { record, type NativeRecord } from './transport'
 import { canonicalJson } from '../push-native/envelope'
 
@@ -21,7 +21,7 @@ const capacity = 1024
 
 export class NativeSubmissionConflict extends Error {}
 
-type Observed = { fingerprint: string; pending: boolean }
+type Observed = { fingerprint: string; status: 'queued' | 'pending' | 'accepted' }
 type Evidence = Map<string, Observed | 'conflict'>
 type ThreadRead = { expiresAt: number; read: Promise<Evidence> }
 const threadReads = new WeakMap<NativeService, Map<string, ThreadRead>>()
@@ -32,17 +32,17 @@ function digest(input: unknown): string {
 
 async function readEvidence(native: NativeService, threadId: string, includeQueue: boolean): Promise<Evidence> {
     const seen: Evidence = new Map()
-    const observe = (clientId: unknown, input: unknown, pending: boolean) => {
+    const observe = (clientId: unknown, input: unknown, status: Observed['status']) => {
         if (typeof clientId !== 'string' || !Array.isArray(input)) return
         const fingerprint = digest(input)
         const prior = seen.get(clientId)
         if (prior === 'conflict' || (prior && prior.fingerprint !== fingerprint)) seen.set(clientId, 'conflict')
-        else seen.set(clientId, { fingerprint, pending: pending && (prior?.pending ?? true) })
+        else if (!prior || status === 'accepted') seen.set(clientId, { fingerprint, status })
     }
     const readQueue = async () => {
         if (!includeQueue) return
         for await (const page of nativeQueuePages(native, threadId)) {
-            for (const row of page) observe(row.clientUserMessageId, row.input, false)
+            for (const row of page) observe(row.clientUserMessageId, row.input, 'queued')
         }
     }
     const [history] = await Promise.all([native.items(threadId, { limit: 16, sortDirection: 'desc' }), readQueue()])
@@ -51,7 +51,8 @@ async function readEvidence(native: NativeService, threadId: string, includeQueu
     for (const entry of entries) {
         const item = record(record(entry).item)
         if (item.type === 'userMessage' || (item.type === 'steeringUserMessage' && (item.status === 'accepted' || item.status === 'pending'))) {
-            observe(item.clientId ?? item.clientUserMessageId, item.content ?? item.input, item.status === 'pending')
+            observe(item.clientId ?? item.clientUserMessageId, item.content ?? item.input,
+                item.status === 'pending' ? 'pending' : 'accepted')
         }
     }
     return seen
@@ -104,8 +105,13 @@ export function submitNativeMessage(native: NativeService, threadId: string, inp
         if (found === 'conflict' || (found && found.fingerprint !== fingerprint)) {
             throw new NativeSubmissionConflict('The native message ID has different input')
         }
-        if (found && !found.pending) return { accepted: true }
-        if (found?.pending) {
+        if (found?.status === 'queued') {
+            // A lost queue/add reply can leave input persisted but unscheduled.
+            // Recheck cached evidence before waking a possibly unrelated queue.
+            return scheduleQueuedInput(native, threadId, current.attempted ? undefined : clientId)
+        }
+        if (found?.status === 'accepted') return { accepted: true }
+        if (found?.status === 'pending') {
             // Preserve the hold so the next attempt checks the daemon again.
             current.attempted = true
             throw new NativeSubmissionConflict('Native input is still unconfirmed')
