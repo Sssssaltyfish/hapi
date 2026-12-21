@@ -24,7 +24,7 @@ export async function findQueued(native: NativeService, threadId: string, id: st
 
 export async function steerNativeQueued(native: NativeService, threadId: string, queued: NativeRecord, expectedTurnId: string) {
     if (!Array.isArray(queued.input) || !text(queued.clientUserMessageId)) return undefined
-    const result = await submitNativeMessage(native, threadId, queued.input, String(queued.clientUserMessageId), expectedTurnId, true)
+    const result = await submitNativeMessage(native, threadId, queued.input, String(queued.clientUserMessageId), expectedTurnId, 'promote')
     try {
         await native.control(threadId, 'thread/queue/delete', { queuedSubmissionId: queued.id })
         return { ...result, accepted: true }

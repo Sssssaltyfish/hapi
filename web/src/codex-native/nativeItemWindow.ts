@@ -1,5 +1,5 @@
 import type { NativeItemEntry } from './types'
-import { mergeNativeItems, nativeItemFinished } from './presentation'
+import { mergeNativeItems, nativeItemFinished, record } from './presentation'
 import { reconcileNativeReasoning } from './nativeReasoning'
 
 export function reconcileLiveItem(current: NativeItemEntry, incoming: NativeItemEntry): NativeItemEntry {
@@ -48,4 +48,17 @@ export function prependHistory(current: NativeItemEntry[], page: NativeItemEntry
 
 export function withLiveText(items: NativeItemEntry[], live: NativeItemEntry[]) {
     return live.length ? mergeNativeItems(items, reconcileWindow(items, live), 'latest') : items
+}
+
+export function completeTurnReplies(items: NativeItemEntry[], turnId: string, summary: unknown[], revision: number, canAppend: boolean) {
+    const replies: NativeItemEntry[] = []
+    for (const value of summary) {
+        const item = record(value)
+        if (item.type !== 'agentMessage' || typeof item.id !== 'string' || typeof item.text !== 'string' || !item.text) continue
+        const previous = items.find(entry => entry.item.id === item.id)
+        if (previous ? nativeItemFinished(previous) : !canAppend) continue
+        replies.push({ ...previous, turnId, item: { ...previous?.item, ...item, type: item.type, id: item.id },
+            itemStreamRevision: revision, itemStreamCompleted: true })
+    }
+    return replies.length ? mergeNativeItems(items, replies, 'latest') : items
 }

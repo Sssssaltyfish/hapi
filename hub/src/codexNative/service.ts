@@ -113,6 +113,7 @@ export class NativeService {
         this.catalogEvents.dispose()
         for (const entry of this.subscriptions.values()) clearTimeout(entry.timer)
         this.subscriptions.clear()
+        this.recentUsage.clear()
         for (const client of [...this.connections])
             client.close('Native machine connection changed')
         this.connections.clear()
@@ -124,6 +125,9 @@ export class NativeService {
         return mentionSuggestions(this, threadId, query)
     }
     private subscriptions = new Map<string, Subscription>()
+    // Metadata-only resume does not replay tokenUsage. Keep the last report
+    // across short-lived subscriptions, scoped to this daemon and namespace.
+    private recentUsage = new Map<string, { value: NativeRecord; at: number }>()
     private desktopAccess?: (threadId: string) => Promise<boolean>
     setDesktopAccess(access: (threadId: string) => Promise<boolean>): void {
         this.desktopAccess = access
@@ -598,6 +602,19 @@ export class NativeService {
         throw new Error('Native subscription limit reached')
     }
     private observeActivity(threadId: string, entry: Subscription, event: NativeEvent, params: NativeRecord): void {
+        if (event.method === 'thread/closed') {
+            // A WebSocket can outlive the thread it was watching. End the SSE
+            // stream too, so the next viewer acquires a fresh subscription.
+            entry.client.close('Native thread closed')
+            return
+        }
+        if (event.method === 'thread/tokenUsage/updated' && params.tokenUsage) {
+            this.recentUsage.delete(threadId)
+            this.recentUsage.set(threadId, { value: record(params.tokenUsage), at: Date.now() })
+            if (this.recentUsage.size > 128) this.recentUsage.delete(this.recentUsage.keys().next().value!)
+        } else if (['thread/rolledBack', 'thread/reverted', 'thread/deleted'].includes(event.method)) {
+            this.recentUsage.delete(threadId)
+        }
         this.catalogEvents.observeThreadActivity(event)
         const wasActive = entry.live.active
         entry.live.observe(event.method, params)
@@ -684,10 +701,12 @@ export class NativeService {
             entry.live.replay(listener)
             entry.client.listeners.add(filtered)
             const state = await entry.attached
+            const usage = this.recentUsage.get(threadId)
             listener({
                 method: 'hapi/ready',
                 params: {
                     ...record(state),
+                    ...(usage && Date.now() - usage.at < 30 * 60_000 ? { tokenUsage: usage.value } : {}),
                     // The attach response is retained for the subscription lifetime.
                     // Other clients may have changed settings since it resolved.
                     threadSettings: entry.snapshot ?? settingsSnapshot(record(state)),

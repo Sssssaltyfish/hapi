@@ -32,6 +32,7 @@ const messageSchema = z
         attachments: z.array(z.object({ path: z.string() }).passthrough()).optional(),
         clientId: z.string().min(1).max(200),
         expectedTurnId: z.string().min(1).optional(),
+        queueIfTurnEnded: z.boolean().optional(),
     })
     .strict()
     .refine((value) => value.text.length > 0 || Boolean(value.attachments?.length))
@@ -370,7 +371,8 @@ export function createCodexNativeRoutes(
                 (parsed.data.attachments ?? []).map((attachment) => attachment.path)
             ))
         )
-        return c.json(await submitNativeMessage(endpoint.service, c.req.param('id'), input, clientId, expectedTurnId))
+        return c.json(await submitNativeMessage(endpoint.service, c.req.param('id'), input, clientId, expectedTurnId,
+            parsed.data.queueIfTurnEnded ? 'followUp' : 'strict'))
     })
     app.post('/codex-native/threads/:id/interrupt', async (c) => {
         const parsed = interruptSchema.safeParse(await c.req.json())

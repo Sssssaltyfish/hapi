@@ -41,6 +41,32 @@ describe('native thread window', () => {
         unmount()
     })
 
+    it('recovers a missed start after submission and commits the final summary before history catches up', async () => {
+        let emit!: (event: NativeEvent) => void
+        const turn = { id: 'turn', status: 'inProgress' }
+        const api = {
+            getCodexNativeThread: async () => ({}),
+            getCodexNativeActiveTurn: vi.fn().mockResolvedValueOnce({ activeTurn: null }).mockResolvedValue({ activeTurn: turn }),
+            getCodexNativeItems: async () => ({ data: [entry('old')], nextCursor: null }),
+            streamCodexNativeEvents: (_: string, __: AbortSignal, next: typeof emit) => { emit = next; return new Promise<void>(() => {}) },
+        }
+        const { result, unmount } = renderHook(() => useNativeThread(api as unknown as ApiClient, 'boundaries'))
+        await waitFor(() => expect(result.current.detail.activeTurn).toBeNull())
+        act(() => emit({ method: 'hapi/ready', params: { tokenUsage: { last: { totalTokens: 400 }, modelContextWindow: 2000 } } }))
+        expect(result.current.contextUsage).toMatchObject({ used: 400, max: 2000 })
+        await act(async () => result.current.refreshAfterSend())
+        expect(result.current.detail.activeTurn).toEqual(turn)
+        act(() => {
+            emit(start('reply', 'part'))
+            emit({ method: 'turn/completed', params: { turn: { ...turn, status: 'completed',
+                items: [{ id: 'reply', type: 'agentMessage', text: 'part two' }] } } })
+        })
+        expect(result.current.detail.activeTurn).toBeNull()
+        await act(async () => result.current.latest())
+        expect(result.current.items.map(entry => entry.item.text)).toEqual(['old', 'part two'])
+        unmount()
+    })
+
     it('never renders an orphan suffix before receiving the whole answer', async () => {
         const history = deferredPage()
         let emit!: (event: NativeEvent) => void

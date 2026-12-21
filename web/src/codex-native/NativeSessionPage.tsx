@@ -364,10 +364,10 @@ function NativeSessionChat({
                 if (command && unconfirmedPlan.current === text) { commands.reportError(t('nativeCommands.unconfirmed')); return false }
                 if (!preview.begin(optimisticUserMessage({ localId: attemptId, createdAt: Date.now(), text,
                     attachments, deliveryMode: deliveryMode ?? 'queue' }))) return false
-                if (!thread.includesLiveTail) { setViewMode('tail'); void thread.latest(true) }
+                if (viewMode !== 'tail' || !thread.includesLiveTail) { setViewMode('tail'); void thread.latest(true) }
                 let commandPosted = false
                 const accept = () => {
-                    preview.accept(attemptId, Promise.allSettled([thread.latest(), queue.refresh()]))
+                    preview.accept(attemptId, Promise.allSettled([thread.refreshAfterSend(), queue.refresh()]))
                     return { attemptId }
                 }
                 setSending(true)
@@ -388,12 +388,16 @@ function NativeSessionChat({
                         }).catch(() => null)
                         deliveryMode = settings?.followUpDefault ?? 'queue'
                     }
-                    const expectedTurnId = deliveryMode === 'steer' ? steerTarget : undefined
+                    const message = await nativeThreadReferenceMessage(api, native, text)
+                    // Resolving mentions and the default delivery mode can outlive the turn.
+                    const expectedTurnId = deliveryMode === 'steer' && steerTarget &&
+                        nativeAsyncReplyTurn(committedAdapterState.current.thread.detail.activeTurn) === steerTarget
+                        ? steerTarget : undefined
                     const result = await api.codexNativeAction(native.threadId, 'messages', {
-                        text: await nativeThreadReferenceMessage(api, native, text),
+                        text: message,
                         clientId: attemptId,
                         ...(attachments?.length ? { attachments } : {}),
-                        ...(expectedTurnId ? { expectedTurnId } : {}),
+                        ...(expectedTurnId ? { expectedTurnId, queueIfTurnEnded: true } : {}),
                     })
                     if (result.startError)
                         setSendError({

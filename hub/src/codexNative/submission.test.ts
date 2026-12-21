@@ -42,10 +42,26 @@ test('fresh Hub recognizes accepted input and never resends a matching queued ro
     history.push({ turnId: 'running', item: old })
     queue.push({ id: 'queued-id', clientUserMessageId: 'one', input })
     await submitNativeMessage(native, 'thread', input, 'one')
-    await submitNativeMessage(native, 'thread', input, 'one', 'running', true)
+    await submitNativeMessage(native, 'thread', input, 'one', 'running', 'promote')
     expect(writes).toEqual([])
     await submitNativeMessage(native, 'thread', input, 'other-id', 'running')
     expect(writes).toEqual(['turn/steer'])
+})
+
+test('only a rejected follow-up can start a new turn, with the original client ID', async () => {
+    const { native, writes } = fixture()
+    const control = native.control.bind(native)
+    native.control = async (thread, method, params) => {
+        if (method === 'turn/steer') throw Object.assign(new Error('no active turn to steer'), { code: -32600 })
+        if (method === 'thread/queue/add') expect(params.clientUserMessageId).toBe('draft')
+        return control(thread, method, params)
+    }
+    const send = () => submitNativeMessage(native, 'thread', input, 'draft', 'done', 'followUp')
+    await send()
+    await send()
+    await expect(submitNativeMessage(native, 'thread', input, 'question', 'done')).rejects.toThrow('no active turn')
+    await expect(submitNativeMessage(native, 'thread', input, 'queued', 'done', 'promote')).rejects.toThrow('no active turn')
+    expect(writes).toEqual(['thread/queue/add'])
 })
 
 test('reconciling a lost queue receipt wakes the thread without resending', async () => {

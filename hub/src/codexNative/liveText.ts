@@ -10,7 +10,7 @@ export class NativeLiveText {
     active?: boolean
 
     observe(method: string, params: NativeRecord): void {
-        if (method === 'turn/started' || method === 'thread/rolledBack') {
+        if (method === 'turn/started' || method === 'thread/rolledBack' || method === 'thread/reverted') {
             this.items.clear()
             this.active = method === 'turn/started'
         } else if (method === 'turn/completed') {

@@ -15,7 +15,7 @@ type ChatProps = ComponentProps<typeof SessionChat>
 const { ui, thread, queue } = vi.hoisted(() => ({
     ui: { props: null as ChatProps | null },
     thread: { items: [] as NativeItemEntry[], includesLiveTail: true, requests: [], connected: true, detail: { activeTurn: { id: 'active-turn', status: 'inProgress' } },
-        subscribeEvents: () => () => {}, latest: vi.fn(), refreshDetail: vi.fn(), applySettings: vi.fn(), historyResetRevision: 0 },
+        subscribeEvents: () => () => {}, latest: vi.fn(), refreshAfterSend: vi.fn(), refreshDetail: vi.fn(), applySettings: vi.fn(), historyResetRevision: 0 },
     queue: { items: [], refresh: vi.fn() },
 }))
 vi.mock('@/components/SessionChat', () => ({ SessionChat: (props: ChatProps) => { ui.props = props; return null } }))

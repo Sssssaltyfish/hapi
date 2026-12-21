@@ -76,7 +76,8 @@ function initialEvidence(native: NativeService, threadId: string): Promise<Evide
 /** Coalesce replays of a submitted client ID. Explicitly promoting a queued row
  * is a separate action: a queue receipt alone cannot confirm active-turn delivery. */
 export function submitNativeMessage(native: NativeService, threadId: string, input: NativeRecord[], clientId: string,
-    expectedTurnId?: string, promote = false): Promise<NativeRecord> {
+    expectedTurnId?: string, mode: 'strict' | 'promote' | 'followUp' = 'strict'): Promise<NativeRecord> {
+    const promote = mode === 'promote'
     let saved = receipts.get(native)
     if (!saved) receipts.set(native, saved = new Map())
     const key = JSON.stringify([threadId, clientId, promote])
@@ -120,8 +121,17 @@ export function submitNativeMessage(native: NativeService, threadId: string, inp
         current.attempted = true
         try {
             if (!expectedTurnId) return await queueNativeInput(native, threadId, input, clientId)
-            const result = record(await native.control(threadId, 'turn/steer', { input, clientUserMessageId: clientId, expectedTurnId }))
-            return { ...result, accepted: true }
+            try {
+                const result = record(await native.control(threadId, 'turn/steer', { input, clientUserMessageId: clientId, expectedTurnId }))
+                return { ...result, accepted: true }
+            } catch (error) {
+                // Only a definitive turn mismatch permits redelivery. Promotion
+                // already has a queued row, and an async question is turn-bound.
+                const message = record(error).message
+                if (mode !== 'followUp' || record(error).code !== -32600 || typeof message !== 'string' ||
+                    !(message === 'no active turn to steer' || message.startsWith('expected active turn id `'))) throw error
+                return await queueNativeInput(native, threadId, input, clientId)
+            }
         } catch (error) {
             if (typeof record(error).code === 'number') current.attempted = false
             throw error
