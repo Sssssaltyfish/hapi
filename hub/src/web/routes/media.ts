@@ -11,6 +11,7 @@ import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { ifNoneMatchMatches } from '../etag'
 import { NativeMediaCache, NativeMediaCacheError } from '../nativeMediaCache'
+import { localMediaReader, type MediaBytes } from '../localMedia'
 import { requireSession, requireSyncEngine } from './guards'
 
 const mediaMimeType = z.string().regex(/^(?:audio|video|image)\/[a-z0-9][a-z0-9.+_-]{0,63}$/)
@@ -30,15 +31,9 @@ type MediaTarget = {
     modified?: number
 } & (
     | { kind: 'runner'; source: MediaSource; version: string; size: number }
-    | { kind: 'native'; binding: NativeBinding; requested: string; path: string; version: string }
+    | { kind: 'native'; binding: NativeBinding; requested: string; path: string; version: string; size?: number }
 )
 type MediaTicket = MediaTarget & { expiresAt: number; etag: string; nativeCacheKey?: string }
-
-type ByteSource = {
-    size: number
-    read(offset: number, length: number): Promise<Uint8Array<ArrayBuffer>>
-    release?: () => void
-}
 
 function byteRange(value: string, size: number): { start: number; end: number } | undefined {
     const match = /^bytes=(\d*)-(\d*)$/i.exec(value.trim())
@@ -54,7 +49,7 @@ function byteRange(value: string, size: number): { start: number; end: number } 
     return { start, end }
 }
 
-function streamBytes(source: ByteSource, start: number, end: number, signal: AbortSignal) {
+function streamBytes(source: MediaBytes, start: number, end: number, signal: AbortSignal) {
     let offset = start
     let finished = false
     let abort: () => void
@@ -99,7 +94,7 @@ function nativeVersion(metadata: Record<string, unknown>): string {
     if (!Number.isSafeInteger(metadata.createdAtMs) || !Number.isSafeInteger(metadata.modifiedAtMs)) {
         throw new Error('Native media has no file version')
     }
-    return `${metadata.createdAtMs}:${metadata.modifiedAtMs}`
+    return `${metadata.createdAtMs}:${metadata.modifiedAtMs}:${metadata.sizeBytes ?? ''}`
 }
 
 function sameNativeBinding(a: NativeBinding, b: NativeBinding): boolean {
@@ -113,6 +108,7 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
     const authenticatedRoutes = new Hono<WebAppEnv>()
     const tickets = new Map<string, MediaTicket>()
     const nativeCache = new NativeMediaCache(config)
+    const openLocal = localMediaReader()
     // The extra space covers the JSON-RPC envelope and initialize response on
     // this dedicated connection.
     const nativeMaxPayload = Math.min(Number.MAX_SAFE_INTEGER, 4 * Math.ceil(config.nativeCacheMaxBytes / 3) + 64 * 1024)
@@ -143,7 +139,7 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
         }
         const expiresAt = now + config.ticketTtlSeconds * 1000
         tickets.set(key, { ...ticket, expiresAt, nativeCacheKey, etag: `"${digest('etag', representation)}"` })
-        return { ticket: key, expiresAt, size: ticket.kind === 'runner' ? ticket.size : undefined, modified: ticket.modified }
+        return { ticket: key, expiresAt, size: ticket.size, modified: ticket.modified }
     }
 
     authenticatedRoutes.post('/media/tickets', async (c) => {
@@ -167,6 +163,7 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
                 return c.json(issue({
                     kind: 'native', namespace, sessionId: input.sessionId, mimeType: input.mimeType,
                     binding, requested: input.path, path, version: nativeVersion(metadata),
+                    size: Number.isSafeInteger(metadata.sizeBytes) ? Number(metadata.sizeBytes) : undefined,
                     modified: Number(metadata.modifiedAtMs)
                 }))
             }
@@ -215,7 +212,7 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
         const notModified = ifNoneMatchMatches(c.req.header('If-None-Match'), ticket.etag)
         const conditionalResponse = () => c.body(null, 304, { 'Cache-Control': browserCacheControl(), ETag: ticket.etag })
         const expired = () => c.json({ error: 'Media ticket not found or expired' }, 404)
-        let source: ByteSource
+        let source: MediaBytes
         try {
             const engine = getEngine()
             if (ticket.kind === 'runner') {
@@ -254,7 +251,7 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
                 }
                 if (ticket.expiresAt <= Date.now()) return expired()
                 if (notModified) return conditionalResponse()
-                source = await nativeCache.acquire(ticket.nativeCacheKey!, async () => {
+                source = await openLocal(endpointConfig, path, metadata) ?? await nativeCache.acquire(ticket.nativeCacheKey!, async () => {
                     if (ticket.expiresAt <= Date.now()) throw new Error('Media ticket expired')
                     const response = record(await service.call('fs/readFile', { path }, undefined, nativeMaxPayload))
                     const current = record(await service.call('fs/getMetadata', { path }))
