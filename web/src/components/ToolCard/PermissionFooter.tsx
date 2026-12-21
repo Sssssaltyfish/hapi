@@ -9,7 +9,7 @@ import { getPermissionReplyStyle } from '@hapi/protocol'
 import { getInputStringAny } from '@/lib/toolInputUtils'
 import { useTranslation } from '@/lib/use-translation'
 import { isAsyncRequestUserInput } from '@/components/ToolCard/requestUserInput'
-import { COMPUTER_USE_APPROVAL, computerUseScopes, type ComputerUsePersist } from '@/codex-native/computerUseApproval'
+import { BROWSER_USE_APPROVAL, COMPUTER_USE_APPROVAL, computerUseScopes, type ComputerUsePersist } from '@/codex-native/computerUseApproval'
 import type { NativeSessionApiAdapter } from '@/codex-native/nativeSessionApiAdapter'
 
 function isToolAllowedForSession(toolName: string, toolInput: unknown, allowedTools: string[] | undefined): boolean {
@@ -156,7 +156,8 @@ export function PermissionFooter(props: {
         () => getPermissionReplyStyle(props.metadata?.flavor, props.tool.name),
         [props.metadata, props.tool.name]
     )
-    const computerUse = props.tool.name === COMPUTER_USE_APPROVAL
+    const browserUse = props.tool.name === BROWSER_USE_APPROVAL
+    const computerUse = browserUse || props.tool.name === COMPUTER_USE_APPROVAL
     const approveComputerUse = computerUse ? props.api.approveComputerUse : undefined
     const scopes = approveComputerUse ? computerUseScopes(props.tool.input) : []
     const decision = replyStyle === 'decision' && !computerUse
@@ -267,8 +268,12 @@ export function PermissionFooter(props: {
         <div className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-bg)] p-3">
             <div className="text-xs font-medium text-[var(--app-hint)]">{summary}</div>
             {computerUse ? <div className="mt-2 break-words text-sm">
-                <div>{getInputStringAny(props.tool.input, ['message'])}</div>
-                <div className="text-xs text-[var(--app-hint)]">{getInputStringAny(props.tool.input, ['app'])}</div>
+                {browserUse ? (
+                    <bdi className="break-all font-medium" dir="ltr">{getInputStringAny(props.tool.input, ['origin'])}</bdi>
+                ) : <>
+                    <div>{getInputStringAny(props.tool.input, ['message'])}</div>
+                    <div className="text-xs text-[var(--app-hint)]">{getInputStringAny(props.tool.input, ['app'])}</div>
+                </>}
             </div> : null}
 
             {error ? (

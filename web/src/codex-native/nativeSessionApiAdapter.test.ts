@@ -95,6 +95,33 @@ it('projects a Computer Use consent form and answers only the scope offered by t
     expect(codexNativeAction).toHaveBeenCalledTimes(4)
 })
 
+it('projects browser consent for the precise origin and honors only offered scopes', async () => {
+    const request = { id: 9, method: 'mcpServer/elicitation/request', receivedAt: 100, params: {
+        serverName: 'cua_repl', mode: 'form', message: 'Allow Browser use to access https://example.com?',
+        _meta: { connector_id: 'browser-use', codex_approval_kind: 'mcp_tool_call', tool_name: 'access_browser_origin',
+            origin: 'https://example.com', tool_params: { origin: 'https://example.com' }, persist: 'always' },
+        requestedSchema: { type: 'object', properties: {} },
+    } }
+    const state = () => projectNativeItems([], [request]).requests
+    expect(state()['9']).toMatchObject({ tool: 'Browser Use', arguments: { origin: 'https://example.com', persist: ['always'] } })
+    const codexNativeAction = vi.fn().mockResolvedValue({ resolved: true })
+    const adapter = createNativeSessionApiAdapter({ codexNativeAction } as unknown as ApiClient, {
+        sessionId: 'session', threadId: 'thread', setSettingsError: vi.fn(),
+        getState: () => ({ model: null, projectedRequests: state(), thread: {
+            requests: [request], detail: {}, refreshDetail: vi.fn(), applySettings: vi.fn(),
+        } }),
+    })
+    await adapter.approvePermission('session', '9')
+    expect(codexNativeAction).toHaveBeenCalledExactlyOnceWith('thread', 'requests/9', { result: { action: 'accept', content: {} } })
+    await expect(adapter.approveComputerUse('9', 'session')).rejects.toThrow()
+    request.params._meta.tool_name = 'other_action'
+    expect(state()['9']).toBeUndefined()
+    request.params._meta.tool_name = 'access_browser_origin'
+    request.params._meta.origin = 'https://other.example'
+    expect(state()['9']).toBeUndefined()
+    await expect(adapter.approvePermission('session', '9')).rejects.toThrow()
+})
+
 it('dismisses a Native async question with an empty reply and lets the current turn continue', async () => {
     const questionItem = { item: { id: 'question', type: 'agentMessage', questions: [{ title: 'Continue?', options: ['Yes'] }] } }
     const projected = projectNativeItems([questionItem], [])

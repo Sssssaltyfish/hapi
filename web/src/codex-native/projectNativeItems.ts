@@ -6,7 +6,7 @@ import { nativeCollaborationTool, nativeSubagentEvent } from './nativeCollaborat
 import { nativeReasoningMessageId, nativeReasoningParts } from './nativeReasoning'
 import { getInlineMediaMimeType } from '@/lib/generatedInlineMedia'
 import { projectNativeUserInput } from './userAttachments'
-import { COMPUTER_USE_APPROVAL, computerUseApproval } from './computerUseApproval'
+import { BROWSER_USE_APPROVAL, COMPUTER_USE_APPROVAL, computerUseApproval } from './computerUseApproval'
 import { NATIVE_REQUEST_PREFIX } from '@/lib/native-response-groups'
 
 function latestActiveReasoning(entries: NativeItemEntry[], activeTurnId?: string) {
@@ -267,7 +267,7 @@ export function projectNativeItems(
                   ? 'CodexBash'
                   : request.method === 'item/fileChange/requestApproval'
                     ? 'CodexPatch'
-                    : appApproval ? COMPUTER_USE_APPROVAL : 'native_request_unsupported'
+                    : appApproval ? (appApproval.origin ? BROWSER_USE_APPROVAL : COMPUTER_USE_APPROVAL) : 'native_request_unsupported'
         const toolId = source ? `native:${source.item.id}` : name === 'native_request_unsupported' ? id : NATIVE_REQUEST_PREFIX + id
         const args = appApproval ?? request.params
         if (!source && at !== undefined)

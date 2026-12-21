@@ -61,6 +61,15 @@ function buttonLabels(): string[] {
 }
 
 describe('PermissionFooter', () => {
+    it('shows the browser origin and requests a single grant by default', () => {
+        const { approvePermission } = renderFooter({
+            flavor: 'codex', name: 'Browser Use', input: { origin: 'https://example.com' }
+        })
+        expect(screen.getByText('https://example.com')).toBeTruthy()
+        fireEvent.click(screen.getByText('tool.allowOnce'))
+        expect(approvePermission).toHaveBeenCalledWith('session-1', 'permission-1')
+    })
+
     describe('buttons by session flavor', () => {
         it.each(['codex', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode'])(
             '%s offers yes / yes-for-session / abort',
