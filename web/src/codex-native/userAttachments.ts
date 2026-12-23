@@ -8,8 +8,15 @@ import { projectNativeUserText } from './skillReferences'
 const sentFile = /[\\/]attachments[\\/]hapi[\\/][a-f0-9]{64}[\\/]sent[\\/]([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})[\\/]([^\\/\x00-\x1f]+)$/i
 const fileText = /^File ("(?:[^"\\\r\n]|\\.)*"): ("(?:[^"\\\r\n]|\\.)*")$/u
 
-function uploadedFile(input: unknown): MessageAttachment | undefined {
+function uploadedFile(input: unknown, index: number): MessageAttachment | undefined {
     const part = record(input)
+    if (part.type === 'image' && typeof part.url === 'string') {
+        const match = /^data:(image\/(jpeg|png|webp|gif|avif));base64,/i.exec(part.url)
+        if (!match) return
+        const filename = `image-${index + 1}.${match[2].toLowerCase()}`
+        return { id: `inline-${index}`, filename, path: '', mimeType: match[1].toLowerCase(),
+            previewUrl: part.url, nativeUpload: true }
+    }
     let path = part.path
     let label: unknown
     if (part.type === 'text' && typeof part.text === 'string') {
@@ -30,7 +37,7 @@ export function projectNativeUserInput(input: unknown) {
     const attachments: MessageAttachment[] = []
     if (!Array.isArray(input)) return { text: projectNativeUserText(input), attachments }
     const remaining = input.filter(part => {
-        const attachment = uploadedFile(part)
+        const attachment = uploadedFile(part, attachments.length)
         if (attachment) attachments.push(attachment)
         return !attachment
     })

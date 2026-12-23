@@ -12,17 +12,19 @@ it('retains sent attachment cards after confirmation and when rebuilding daemon 
     const folder = 'attachments/hapi/' + 'a'.repeat(64) + '/sent/00000000-0000-4000-8000-000000000001/'
     const file = ('C:/data/' + folder + '带 空格.pdf').replaceAll('/', '\\')
     const image = '/data/' + folder + 'image.png'
+    const previewUrl = 'data:image/jpeg;base64,/9j/2Q=='
     const plain = 'File "manual.pdf": "/workspace/manual.pdf"'
     const { messages } = projectNativeItems([
         { item: { id: 'doc', type: 'userMessage', content: [
             { type: 'text', text: plain },
             { type: 'text', text: 'File "带 空格.pdf": ' + JSON.stringify(file) },
+            { type: 'image', url: previewUrl },
         ] } },
         { item: { id: 'pic', type: 'steeringUserMessage', status: 'accepted', input: [{ type: 'localImage', path: image }] } },
     ], [])
     const { blocks } = reduceChatBlocks(messages.map(normalizeDecryptedMessage).filter((m): m is NormalizedMessage => m !== null), null)
     expect(blocks).toMatchObject([
-        { kind: 'user-text', text: plain, attachments: [{ filename: '带 空格.pdf', path: file }] },
+        { kind: 'user-text', text: plain, attachments: [{ filename: '带 空格.pdf', path: file }, { mimeType: 'image/jpeg', previewUrl }] },
         { kind: 'user-text', text: '', attachments: [{ filename: 'image.png', mimeType: 'image/png', path: image }] },
     ])
 })
