@@ -28,6 +28,21 @@ function messageBytes(raw: RawData | string): number {
     return raw.byteLength
 }
 
+// Codex accepts messages larger than its 16 MiB WebSocket frame limit.
+// Queue all fragments together so another RPC cannot interrupt the text message.
+const frameBytes = 4 * 1024 * 1024
+function sendMessage(socket: NativeSocket, message: string, callback: (error?: Error) => void) {
+    if (!(socket instanceof WebSocket) || Buffer.byteLength(message) <= frameBytes) {
+        socket.send(message, callback)
+        return
+    }
+    const bytes = Buffer.from(message)
+    for (let offset = 0; offset < bytes.length; offset += frameBytes) {
+        const fin = offset + frameBytes >= bytes.length
+        socket.send(bytes.subarray(offset, offset + frameBytes), { binary: false, fin }, fin ? callback : undefined)
+    }
+}
+
 /** A detachable client of an existing daemon. Never launches Codex or persists history. */
 export class NativeConnection {
     private socket?: NativeSocket
@@ -170,7 +185,7 @@ export class NativeConnection {
                 reject(new Error('Native request timed out; mutation outcome may be unknown'))
             }, 20_000)
             this.pending.set(id, { resolve, reject, timer })
-            this.socket!.send(JSON.stringify({ id, method, params }), (error) => {
+            sendMessage(this.socket!, JSON.stringify({ id, method, params }), (error) => {
                 if (!error) return
                 const pending = this.pending.get(id)
                 this.pending.delete(id)
@@ -199,7 +214,7 @@ export class NativeConnection {
                 new Error('Native reply was not confirmed; refresh before retrying')), 20_000)
             this.pendingReplies.set(id, { resolve, reject, timer })
             try {
-                this.socket!.send(JSON.stringify({ id: request.id, ...response }), error => {
+                sendMessage(this.socket!, JSON.stringify({ id: request.id, ...response }), error => {
                     if (error) this.finishReply(id, error)
                 })
             } catch (error) {
