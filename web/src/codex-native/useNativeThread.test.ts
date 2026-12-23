@@ -16,6 +16,33 @@ const deferredPage = () => {
 }
 
 describe('native thread window', () => {
+    it('does not replay the beginning of a long turn when the latest page advances or the turn ends', async () => {
+        let emit!: (event: NativeEvent) => void
+        const turn = { id: 'turn', status: 'inProgress' }
+        const page = [entry('first'), entry('second')]
+        const api = {
+            getCodexNativeThread: async () => ({}),
+            getCodexNativeActiveTurn: async () => ({ activeTurn: turn }),
+            getCodexNativeItems: async () => ({ data: [...page].reverse(), nextCursor: 'older' }),
+            streamCodexNativeEvents: (_: string, __: AbortSignal, next: typeof emit) => { emit = next; return new Promise<void>(() => {}) },
+        }
+        const { result, unmount } = renderHook(() => useNativeThread(api as unknown as ApiClient, 'long-turn'))
+        await waitFor(() => expect(result.current.loading).toBe(false))
+        act(() => {
+            emit({ ...start('first', 'first'), method: 'item/completed' })
+            emit(start('tail', 'partial'))
+        })
+        page.shift()
+        page.push(entry('third'))
+        await act(async () => result.current.latest())
+        const ids = () => result.current.items.map(e => e.item.id)
+        expect(ids()).toEqual(['second', 'third', 'tail'])
+        act(() => emit({ method: 'turn/completed', params: { turn: { ...turn, status: 'completed',
+            items: ['first', 'second', 'third', 'tail', 'final'].map(id => entry(id).item) } } }))
+        expect(ids()).toEqual(['second', 'third', 'tail', 'final'])
+        unmount()
+    })
+
     it('coalesces refreshes without losing the last update or rewinding a turn on attach', async () => {
         const stale = deferredPage()
         let emit!: (event: NativeEvent) => void

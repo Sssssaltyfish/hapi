@@ -71,16 +71,29 @@ function flattenGroups(blocks: readonly VisibleChatBlock[]): ChatBlock[] {
     return blocks.flatMap<ChatBlock>(block => block.kind === 'tool-group' ? getToolGroupEntries(block) : [block])
 }
 
-function mergeOrderedKeys(previous: readonly string[], incoming: readonly string[]): string[] {
+// A snapshot can correct the order of both rows and blocks within a row.
+// Only move shared keys, leaving positions outside the current page intact.
+function reorderShared(order: string[], known: Set<string>, visible: Set<string>) {
+    const observed = [...visible].filter(id => known.has(id))
+    let next = 0
+    for (let index = 0; index < order.length; index++) {
+        if (visible.has(order[index])) order[index] = observed[next++]
+    }
+}
+
+function mergeOrderedKeys(previous: readonly string[], incoming: readonly string[], fromCache = false): string[] {
     const order = [...previous]
+    const known = new Set(previous)
+    if (!fromCache) reorderShared(order, known, new Set(incoming))
     for (let index = 0; index < incoming.length; index++) {
         const id = incoming[index]
-        if (order.includes(id)) continue
-        const following = incoming.slice(index + 1).find(candidate => order.includes(candidate))
-        const preceding = incoming.slice(0, index).findLast(candidate => order.includes(candidate))
+        if (known.has(id)) continue
+        const following = incoming.slice(index + 1).find(candidate => known.has(candidate))
+        const preceding = incoming.slice(0, index).findLast(candidate => known.has(candidate))
         if (following) order.splice(order.indexOf(following), 0, id)
         else if (preceding) order.splice(order.indexOf(preceding) + 1, 0, id)
         else order.push(id)
+        known.add(id)
     }
     return order
 }
@@ -301,7 +314,7 @@ export class StableChatTimeline {
                 if (payload) mergedPayloads.push(payload)
                 for (const alias of merged.sourceIds) { row.sourceIds.add(alias); this.aliases.set(alias, row.id) }
                 for (const key of merged.requiredKeys) row.requiredKeys.add(key)
-                row.sourceOrder = mergeOrderedKeys(row.sourceOrder, merged.sourceOrder)
+                row.sourceOrder = mergeOrderedKeys(row.sourceOrder, merged.sourceOrder, true)
                 for (const [key, locator] of merged.locators) row.locators.set(key, locator)
                 this.aliases.set(mergedId, row.id)
                 this.known.delete(mergedId)
@@ -386,11 +399,7 @@ export class StableChatTimeline {
         // already on screen. Use the reducer's order in their existing slots,
         // keeping off-window history and stable row identities in place.
         const indexed = new Set(this.order)
-        const observed = current.filter(id => indexed.has(id))
-        let nextObserved = 0
-        for (let index = 0; index < this.order.length; index++) {
-            if (pinned.has(this.order[index])) this.order[index] = observed[nextObserved++]
-        }
+        reorderShared(this.order, indexed, pinned)
 
         // Place new rows beside their observed neighbors.
         for (let index = 0; index < current.length; index++) {

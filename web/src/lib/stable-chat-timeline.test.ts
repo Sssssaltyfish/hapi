@@ -26,6 +26,16 @@ describe('stable logical chat timeline', () => {
         expect(rows.map(row => row.message.id)).toEqual(['user-text:earlier', 'user-text:prompt', 'agent-text:working'])
     })
 
+    it('corrects commentary order within a cached row without losing its earlier page', () => {
+        const timeline = new StableChatTimeline()
+        const prefix = text('prefix', 1)
+        const first = text('first', 2)
+        const second = text('second', 3)
+        timeline.update(buildMaterializedTimelineRows([prefix, second, first]))
+        const [row] = timeline.update(buildMaterializedTimelineRows([first, second]))
+        expect(contents(row.message)).toEqual(['prefix', 'first', 'second'])
+    })
+
     it('moves a live item out of the work row when Codex identifies the final answer', () => {
         const meta = { nativeCodexRecord: true, codexTurnId: 'turn', nativeCodexMessagePhase: 'commentary' }
         const work = text('work', 1, { meta })

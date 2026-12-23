@@ -52,11 +52,18 @@ export function withLiveText(items: NativeItemEntry[], live: NativeItemEntry[]) 
 
 export function completeTurnReplies(items: NativeItemEntry[], turnId: string, summary: unknown[], revision: number, canAppend: boolean) {
     const replies: NativeItemEntry[] = []
-    for (const value of summary) {
+    // A completed turn may include earlier commentary outside the loaded
+    // page. Only unseen replies after the last shared item belong at the tail.
+    const known = new Map(items.map(entry => [entry.item.id, entry]))
+    const overlap = summary.findLastIndex(value => {
+        const id = record(value).id
+        return typeof id === 'string' && known.has(id)
+    })
+    for (const [index, value] of summary.entries()) {
         const item = record(value)
         if (item.type !== 'agentMessage' || typeof item.id !== 'string' || typeof item.text !== 'string' || !item.text) continue
-        const previous = items.find(entry => entry.item.id === item.id)
-        if (previous ? nativeItemFinished(previous) : !canAppend) continue
+        const previous = known.get(item.id)
+        if (previous ? nativeItemFinished(previous) : !canAppend || index <= overlap) continue
         replies.push({ ...previous, turnId, item: { ...previous?.item, ...item, type: item.type, id: item.id },
             itemStreamRevision: revision, itemStreamCompleted: true })
     }

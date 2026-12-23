@@ -248,15 +248,18 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             const applyLatest = () => setWindow(({ items: current }) => {
                 const incoming = [...page.data].reverse()
                 const incomingIds = new Set(incoming.map(entry => entry.item.id))
-                const pageEnd = current.findIndex(entry => entry.item.id === incoming.at(-1)?.item.id)
+                // A long active turn can span many pages. Items before the last
+                // shared ID have scrolled out of history, even if they came via SSE.
+                const overlap = current.findLastIndex(entry => incomingIds.has(entry.item.id))
+                const coversEnd = overlap >= 0 && current[overlap].item.id === incoming.at(-1)?.item.id
                 const streamed = current.filter((entry, index) => {
                     const version = entry.itemStreamRevision
-                    if (version === undefined || incomingIds.has(entry.item.id)) return false
+                    if (version === undefined || index <= overlap) return false
                     if (version > revision) return true
                     // Returning to latest resets cursors, but the daemon may
                     // still be saving the answer following the last known item.
-                    if (pageEnd !== -1 && index > pageEnd) return true
-                    if (reset && nativeItemFinished(entry)) return false
+                    if (coversEnd) return true
+                    if ((reset || (overlap < 0 && page.nextCursor)) && nativeItemFinished(entry)) return false
                     return !incoming.length ||
                         (activeTurnId !== undefined && entry.turnId === activeTurnId)
                 })
