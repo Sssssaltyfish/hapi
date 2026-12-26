@@ -11,6 +11,7 @@ import { parseScheduledMessage } from '@/lib/scheduledMessage'
 import { ScheduledMessageCard } from './ScheduledMessageCard'
 import { getBrowserCompletionTitle } from '@/chat/browserCompletion'
 import { BrowserCompletion } from './BrowserCompletion'
+import { WritingBlocks } from './WritingBlocks'
 
 type SummaryStatusPresentation = {
     labelKey: string
@@ -174,24 +175,28 @@ export const NotifySummaryText: TextMessagePartComponent = (props) => {
         completedTextRef.current = null
     }
 
+    const renderText = (value: string) => value.includes(':::writing')
+        ? <WritingBlocks text={value} />
+        : value === text
+            ? <MarkdownText smooth={smooth} inlineMedia inlineVisualizations />
+            : <MarkdownRenderer content={value} inlineMedia inlineVisualizations />
+
     if (!showInChat) {
         const stripped = stripNotifySummaryFooter(text)
         if (!stripped) return null
-        if (stripped === text) return withSearchSourceMarker(searchSource, <MarkdownText smooth={smooth} inlineMedia inlineVisualizations />)
-        return withSearchSourceMarker(searchSource, <MarkdownRenderer content={stripped} inlineMedia inlineVisualizations />)
+        return withSearchSourceMarker(searchSource, renderText(stripped))
     }
 
     if (status.type !== 'complete' && !(status.type === 'running' && completedTextRef.current === text)) {
-        return withSearchSourceMarker(searchSource, <MarkdownText smooth={smooth} inlineMedia inlineVisualizations />)
+        return withSearchSourceMarker(searchSource, renderText(text))
     }
 
     const display = splitNotifySummary(text)
     if (!display) {
         // No summary to show, but a near-miss footer still has to be hidden.
         const stripped = stripNotifySummaryFooter(text)
-        if (stripped === text) return withSearchSourceMarker(searchSource, <MarkdownText smooth={smooth} inlineMedia inlineVisualizations />)
         if (!stripped) return null
-        return withSearchSourceMarker(searchSource, <MarkdownRenderer content={stripped} inlineMedia inlineVisualizations />)
+        return withSearchSourceMarker(searchSource, renderText(stripped))
     }
 
     const hasDisplayableSummary = Boolean(
@@ -201,12 +206,12 @@ export const NotifySummaryText: TextMessagePartComponent = (props) => {
     )
     if (!hasDisplayableSummary) {
         if (!display.visibleText) return null
-        return withSearchSourceMarker(searchSource, <MarkdownRenderer content={display.visibleText} inlineMedia inlineVisualizations />)
+        return withSearchSourceMarker(searchSource, renderText(display.visibleText))
     }
 
     return withSearchSourceMarker(searchSource, (
         <>
-            {display.visibleText ? <div data-hapi-quote-body="true"><MarkdownRenderer content={display.visibleText} inlineMedia inlineVisualizations /></div> : null}
+            {display.visibleText ? <div data-hapi-quote-body="true">{renderText(display.visibleText)}</div> : null}
             <NotifySummaryFooter summary={display.summary} />
         </>
     ), false)

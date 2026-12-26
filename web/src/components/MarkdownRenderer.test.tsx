@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { I18nProvider } from '@/lib/i18n-context'
 import { serializeResponseAnnotations, splitResponseAnnotations } from '@/lib/responseAnnotations'
 import { MarkdownRenderer } from './MarkdownRenderer'
+import { WritingBlocks } from './AssistantChat/messages/WritingBlocks'
 import { ResponseAnnotationsProvider } from './AssistantChat/ResponseAnnotationReference'
 
 describe('MarkdownRenderer', () => {
@@ -60,6 +61,19 @@ describe('MarkdownRenderer', () => {
         expect(viewportScroll).toHaveBeenCalledOnce()
         expect(shellScroll).not.toHaveBeenCalled()
         expect(window.location.href).toBe(href)
+    })
+
+    it('renders a streamed message draft with line breaks, leaving example actions inert and code literal', () => {
+        const draft = ':::writing{variant="chat_message" id="42"}\nSource  A\nAccount  B\n\n[ Approve ] [ Reject ]'
+        const view = (text: string) => <I18nProvider><WritingBlocks text={text} /></I18nProvider>
+        const { container, rerender } = render(view(draft))
+        expect(container.querySelector('section br')).toBeTruthy()
+        rerender(view(draft + '\n:::\n\nAfter\n\n~~~text\n' + draft + '\n:::\n~~~'))
+        expect(container.querySelectorAll('section')).toHaveLength(1)
+        expect(container.querySelector('section')?.textContent).toContain('[ Approve ] [ Reject ]')
+        expect(container.querySelectorAll('section button')).toHaveLength(1)
+        expect(screen.getByText('After')).toBeTruthy()
+        expect(container.textContent).toContain(':::writing')
     })
 
     it('renders reply annotation references and opens the matching quote and note', async () => {
