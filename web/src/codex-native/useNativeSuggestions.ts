@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from 'react'
+import type { QueryClient } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import type { Suggestion, SuggestionRequestContext } from '@/hooks/useActiveSuggestions'
 import type { SessionSummary } from '@/types/api'
@@ -12,19 +13,20 @@ import { mappedNativeEndpoints } from './nativeThreadReferences'
 /** Reuse the existing suggestion UI and quoted path grammar. Superseded searches
  * cannot publish stale suggestions when a user types or changes conversations. */
 export function useNativeSuggestions(api: ApiClient, threadId: string, context?: {
+    queryClient: QueryClient
+    cwd?: string
     endpointId: string
     sessions: readonly SessionSummary[]
     endpoints: readonly NativeEndpoint[]
     commands?: readonly { name: string; description: string }[]
 }) {
-    const deferred = useMemo(createDeferredSuggestions, [api, threadId, context?.endpointId])
+    const deferred = useMemo(createDeferredSuggestions, [api, threadId, context?.endpointId, context?.cwd])
     return useCallback(
         async (query: string, request: SuggestionRequestContext): Promise<Suggestion[]> => {
             if (query.startsWith('/')) return (context?.commands ?? []).filter(command => command.name.startsWith(query.slice(1).toLowerCase()))
                 .map(command => ({ key: `/${command.name}`, text: `/${command.name}`, label: `/${command.name}`, description: command.description, source: 'builtin', invokeOnSelect: true }))
             if (!query.startsWith('@') && !query.startsWith('$')) return []
-            const load = async () => (await api.getCodexNativeSuggestions(threadId, query, request.signal)).suggestions
-            if (!query.startsWith('@')) return load()
+            if (!query.startsWith('@')) return (await api.getCodexNativeSuggestions(threadId, query, request.signal, 'catalog')).suggestions
             let threads: Suggestion[] = []
             if (context) {
                 const mapped = mappedNativeEndpoints(context.endpoints)
@@ -44,8 +46,35 @@ export function useNativeSuggestions(api: ApiClient, threadId: string, context?:
                     }
                 })
             }
-            return deferred(query, threads, load, request)
+            // A catalog belongs to the chat, not to a keystroke. Keep discovery
+            // alive across edits, but only publish to the current query.
+            const key = ['native-mentions', api.getConversationCacheScope().key, context?.endpointId, threadId, context?.cwd]
+            const search = query.slice(1).toLowerCase()
+            const matches = (items: Suggestion[]) => items.filter(item => item.label.slice(1).toLowerCase().includes(search))
+            const cached = context?.queryClient.getQueryData<Suggestion[]>(key)
+            let catalog = matches(cached ?? [])
+            const combined = () => [...threads, ...catalog, ...files]
+            let files = deferred(query, [], async () => {
+                const response = await api.getCodexNativeSuggestions(threadId, query, request.signal, 'files')
+                return response.suggestions.filter(item => item.group === 'files' || item.group === 'folders')
+            }, { signal: request.signal, publish: rows => {
+                files = rows
+                request.publish(combined())
+            } })
+            void context?.queryClient.fetchQuery({
+                queryKey: key,
+                queryFn: async ({ signal }) => {
+                    const response = await api.getCodexNativeSuggestions(threadId, '@', signal, 'catalog')
+                    return response.suggestions.filter(item => item.group === 'skills' || item.group === 'plugins' || item.group === 'apps')
+                },
+                staleTime: 60_000, retry: false,
+            }).then(items => {
+                if (items === cached || request.signal.aborted) return
+                catalog = matches(items)
+                request.publish(combined())
+            }, () => { /* Files and the last known catalog remain usable. */ })
+            return combined()
         },
-        [api, threadId, deferred, context?.endpointId, context?.sessions, context?.endpoints, context?.commands]
+        [api, threadId, deferred, context?.queryClient, context?.cwd, context?.endpointId, context?.sessions, context?.endpoints, context?.commands]
     )
 }

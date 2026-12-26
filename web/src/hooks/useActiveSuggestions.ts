@@ -137,7 +137,7 @@ export function useActiveSuggestions(
             || latestInput.autoSelectFirst !== autoSelectFirst
             || latestInput.allowEmptyQuery !== allowEmptyQuery
         ) {
-            if (latestInput.query !== query || latestInput.handler !== handler) expandedGroups.current.clear()
+            if (latestInput.query !== query) expandedGroups.current.clear()
             latestInputRef.current = {
                 query,
                 handler,
@@ -166,7 +166,11 @@ export function useActiveSuggestions(
         input: null
     })
 
+    // Only explicit navigation should scroll the picker. Refreshes can move
+    // the selected item to another index while the user is scrolling by hand.
+    const navigation = useRef(0)
     const moveUp = useCallback(() => {
+        navigation.current++
         setState((prev) => {
             if (prev.suggestions.length === 0) return prev
 
@@ -184,6 +188,7 @@ export function useActiveSuggestions(
     }, [wrapAround])
 
     const moveDown = useCallback(() => {
+        navigation.current++
         setState((prev) => {
             if (prev.suggestions.length === 0) return prev
 
@@ -320,9 +325,9 @@ export function useActiveSuggestions(
     // A new query always hides previous results. A catalog refresh for the same
     // query can leave its current rows visible until the replacement arrives.
     if (query === null || (!allowEmptyQuery && query === '') || !stateMatchesInput) {
-        return [[], -1, moveUp, moveDown, clear, expandGroup] as const
+        return [[], -1, moveUp, moveDown, clear, expandGroup, navigation.current] as const
     }
 
     // Return state suggestions
-    return [state.suggestions, state.selected, moveUp, moveDown, clear, expandGroup] as const
+    return [state.suggestions, state.selected, moveUp, moveDown, clear, expandGroup, navigation.current] as const
 }

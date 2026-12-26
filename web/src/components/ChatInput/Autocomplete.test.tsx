@@ -56,11 +56,12 @@ describe('Autocomplete', () => {
         )
     })
 
-    it('does not re-scroll when suggestions only change identity', () => {
+    it('scrolls on keyboard movement but not when a refresh inserts rows above the selection', () => {
         const { rerender } = render(
             <Autocomplete
                 suggestions={[suggestion('first'), suggestion('second')]}
                 selectedIndex={0}
+                navigation={0}
                 onSelect={vi.fn()}
             />,
             { wrapper: I18nProvider }
@@ -70,13 +71,17 @@ describe('Autocomplete', () => {
         scrollIntoView.mockClear()
         rerender(
             <Autocomplete
-                suggestions={[suggestion('first'), suggestion('second')]}
-                selectedIndex={0}
+                suggestions={[suggestion('new'), suggestion('first'), suggestion('second')]}
+                selectedIndex={1}
+                navigation={0}
                 onSelect={vi.fn()}
             />
         )
 
         expect(scrollIntoView).not.toHaveBeenCalled()
+        rerender(<Autocomplete suggestions={[suggestion('new'), suggestion('first'), suggestion('second')]}
+            selectedIndex={2} navigation={1} onSelect={vi.fn()} />)
+        expect(scrollIntoView).toHaveBeenCalledOnce()
     })
 
     it('exposes the inactive group control and keeps the selected index', () => {

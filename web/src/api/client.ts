@@ -564,10 +564,11 @@ export class ApiClient {
     async getCodexNativeSuggestions(
         threadId: string,
         query: string,
-        signal?: AbortSignal
+        signal?: AbortSignal,
+        scope?: 'files' | 'catalog'
     ): Promise<{ suggestions: Suggestion[] }> {
         return await this.request(
-            `/api/codex-native/threads/${encodeURIComponent(threadId)}/suggestions?${new URLSearchParams({ query })}`,
+            `/api/codex-native/threads/${encodeURIComponent(threadId)}/suggestions?${new URLSearchParams({ query, ...(scope && { scope }) })}`,
             { signal }
         )
     }

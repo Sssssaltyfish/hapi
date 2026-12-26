@@ -101,6 +101,7 @@ function NativeSessionChat({
     const { sessions: mentionSessions } = useSessions(api)
     const nativeEndpoints = useQuery({ queryKey: ['codex-native', 'endpoints'], queryFn: () => api.getCodexNativeEndpoints(), staleTime: 30_000, retry: false })
     const autocompleteSuggestions = useNativeSuggestions(api, native.threadId, {
+        queryClient, cwd: session.metadata?.path,
         endpointId: native.endpointId, sessions: mentionSessions, endpoints: nativeEndpoints.data?.endpoints ?? [],
         commands: commandMenu,
     })

@@ -121,8 +121,8 @@ export class NativeService {
     messageInput(threadId: string, message: string) {
         return messageInput(this, threadId, message)
     }
-    suggestions(threadId: string, query: string) {
-        return mentionSuggestions(this, threadId, query)
+    suggestions(threadId: string, query: string, scope?: 'files' | 'catalog') {
+        return mentionSuggestions(this, threadId, query, scope)
     }
     private subscriptions = new Map<string, Subscription>()
     // Metadata-only resume does not replay tokenUsage. Keep the last report

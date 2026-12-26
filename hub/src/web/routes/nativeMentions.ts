@@ -41,6 +41,10 @@ export function createNativeMentionsRoutes(registry: NativeRegistry): Hono<WebAp
     app.get('/codex-native/threads/:id/suggestions', async (c) => {
         const endpoint = registry.get(c.get('namespace'), c.req.query('endpointId'))
         if (!endpoint) return c.json({ error: 'Native endpoint not found' }, 404)
+        const scope = c.req.query('scope')
+        if (scope === 'files' || scope === 'catalog') {
+            return c.json({ suggestions: await endpoint.service.suggestions(c.req.param('id'), c.req.query('query') ?? '', scope) })
+        }
         const [suggestions, canReferenceThreads] = await Promise.all([endpoint.service.suggestions(
             c.req.param('id'),
             c.req.query('query') ?? ''

@@ -20,11 +20,11 @@ test('the current query receives a plugin that finishes discovery after file sea
             }),
     } as unknown as NativeService
     let settled = false
-    const current = mentionSuggestions(service, 'thread', '@late').then((value) => {
+    const current = mentionSuggestions(service, 'thread', '@late', 'catalog').then((value) => {
         settled = true
         return value
     })
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(await mentionSuggestions(service, 'thread', '@late', 'files')).toEqual([])
     expect(settled).toBe(false)
     finish({
         marketplaces: [

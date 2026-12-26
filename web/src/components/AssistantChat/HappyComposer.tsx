@@ -1011,10 +1011,10 @@ export function HappyComposer(props: {
     const activeWord = useActiveWord(inputState.text, inputState.selection, autocompletePrefixes, autocompleteSkillNames)
     const skillAfterText = props.skillAutocompleteLeadingOnly && activeWord?.startsWith('$')
         && inputState.text.slice(0, inputState.selection.start - activeWord.length).trim().length > 0
-    const [suggestions, selectedIndex, moveUp, moveDown, clearSuggestions, expandSuggestionGroup] = useActiveSuggestions(
+    const [suggestions, selectedIndex, moveUp, moveDown, clearSuggestions, expandSuggestionGroup, navigation] = useActiveSuggestions(
         isComposing || skillAfterText ? null : activeWord,
         autocompleteSuggestions,
-        { clampSelection: true, wrapAround: true, keepResultsOnHandlerChange: activeWord?.startsWith('/') }
+        { clampSelection: true, wrapAround: true, keepResultsOnHandlerChange: true }
     )
 
     const haptic = useCallback((type: 'light' | 'success' | 'error' = 'light') => {
@@ -2509,6 +2509,7 @@ export function HappyComposer(props: {
                         <Autocomplete
                             suggestions={suggestions}
                             selectedIndex={selectedIndex}
+                            navigation={navigation}
                             onSelect={(index) => handleSuggestionSelect(index)}
                         />
                     </FloatingOverlay>
@@ -2551,6 +2552,7 @@ export function HappyComposer(props: {
         fastModeOptions,
         suggestions,
         selectedIndex,
+        navigation,
         controlsDisabled,
         collaborationMode,
         permissionMode,

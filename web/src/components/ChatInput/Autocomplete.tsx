@@ -5,6 +5,7 @@ import { useTranslation } from '@/lib/use-translation'
 interface AutocompleteProps {
     suggestions: readonly Suggestion[]
     selectedIndex: number
+    navigation?: number
     onSelect: (index: number) => void
 }
 
@@ -24,7 +25,7 @@ export const Autocomplete = memo(function Autocomplete(props: AutocompleteProps)
             `[data-suggestion-index="${selectedIndex}"]`
         )
         selectedEl?.scrollIntoView({ block: 'nearest' })
-    }, [selectedIndex, suggestions.length])
+    }, [props.navigation ?? selectedIndex])
 
     if (suggestions.length === 0) {
         return null

@@ -9,6 +9,7 @@ export type NativeSuggestion = {
 }
 type Skill = { name: string; path: string; enabled: boolean }
 type Catalog = {
+    cwd: string
     expires: number
     skills?: Skill[]
     targets: NativeSuggestion[]
@@ -127,9 +128,9 @@ function catalogFor(service: NativeService, threadId: string, cwd: string): Cata
         catalogs.set(service, cache)
     }
     const previous = cache.get(threadId)
-    if (previous && previous.expires > Date.now()) return previous
+    if (previous && previous.cwd === cwd && previous.expires > Date.now()) return previous
     if (cache.size >= 64) cache.delete(cache.keys().next().value!)
-    const catalog: Catalog = { expires: Date.now() + 60_000, targets: [] }
+    const catalog: Catalog = { cwd, expires: Date.now() + 60_000, targets: [] }
     cache.set(threadId, catalog)
     // First-query discovery is bounded and shared by concurrent keystrokes. Apps
     // have their own shorter deadline and cannot cancel a slower plugin lookup.
@@ -212,11 +213,13 @@ export async function messageInput(
 export async function mentionSuggestions(
     service: NativeService,
     threadId: string,
-    query: string
+    query: string,
+    scope?: 'files' | 'catalog'
 ): Promise<NativeSuggestion[]> {
     if (!query.startsWith('@') && !query.startsWith('$')) return []
     const cwd = text(record(record(await service.readThread(threadId)).thread).cwd)
     if (!cwd) return []
+    if (scope === 'files' && query.startsWith('@')) return fileSuggestions(service, cwd, query)
     const catalog = catalogFor(service, threadId, cwd)
     const search = query.slice(1).toLowerCase()
     if (query.startsWith('$')) {
@@ -231,7 +234,18 @@ export async function mentionSuggestions(
                 group: 'skills' as const,
             }))
     }
+    const files = scope === 'catalog' ? [] : await fileSuggestions(service, cwd, query)
     await catalog.loading
+    return [
+        ...files,
+        ...(catalog.skills ?? []).filter(skill => skill.enabled && skill.name.toLowerCase().includes(search)).map(skill => ({
+            key: `skill:${skill.path}`, text: `$${skill.name}`, label: `$${skill.name}`, description: skill.path, group: 'skills' as const,
+        })),
+        ...catalog.targets.filter((target) => target.label.toLowerCase().includes(search)),
+    ]
+}
+
+async function fileSuggestions(service: NativeService, cwd: string, query: string): Promise<NativeSuggestion[]> {
     const paths = /^[A-Za-z]:[\\/]/.test(cwd) || cwd.startsWith('\\\\') ? win32 : posix
     const response = record(
         query.length === 1
@@ -255,7 +269,7 @@ export async function mentionSuggestions(
             : Array.isArray(response.files)
               ? response.files
               : []
-    const files = matches.flatMap((value) => {
+    return matches.flatMap((value) => {
         const file = record(value)
         if (
             typeof file.path !== 'string' ||
@@ -280,11 +294,4 @@ export async function mentionSuggestions(
             },
         ]
     })
-    return [
-        ...files,
-        ...(catalog.skills ?? []).filter(skill => skill.enabled && skill.name.toLowerCase().includes(search)).map(skill => ({
-            key: `skill:${skill.path}`, text: `$${skill.name}`, label: `$${skill.name}`, description: skill.path, group: 'skills' as const,
-        })),
-        ...catalog.targets.filter((target) => target.label.toLowerCase().includes(search)),
-    ]
 }
