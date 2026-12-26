@@ -538,10 +538,6 @@ export class ApiClient {
         return this.request(`/api/codex-native/thread-reference?${params}`, { signal })
     }
 
-    async getCodexNativeReferenceCapabilities(threadId: string, signal?: AbortSignal): Promise<{ readThread: boolean }> {
-        return this.request(`/api/codex-native/threads/${encodeURIComponent(threadId)}/reference-capabilities`, { signal })
-    }
-
     async createCodexNativeEndpoint(payload: {
         address: string
         displayName?: string
@@ -569,7 +565,7 @@ export class ApiClient {
         threadId: string,
         query: string,
         signal?: AbortSignal
-    ): Promise<{ suggestions: Suggestion[]; canReferenceThreads?: boolean }> {
+    ): Promise<{ suggestions: Suggestion[] }> {
         return await this.request(
             `/api/codex-native/threads/${encodeURIComponent(threadId)}/suggestions?${new URLSearchParams({ query })}`,
             { signal }

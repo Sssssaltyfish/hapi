@@ -102,7 +102,6 @@ const GLOBAL_OPERATIONS = [
     'withCodexNativeEndpoint',
     'getCodexNativeEndpoints',
     'resolveCodexNativeThreadReference',
-    'getCodexNativeReferenceCapabilities',
     'createCodexNativeThread',
     'readCodexNativeFile',
     'createSessionMediaUrl',

@@ -374,7 +374,7 @@ function NativeSessionChat({
                 setSendError(null)
                 try {
                     if (command?.command === 'plan' && command.prompt) {
-                        const prompt = await nativeThreadReferenceMessage(api, native, serializeResponseAnnotations(command.prompt, annotated.annotations))
+                        const prompt = await nativeThreadReferenceMessage(api, native, serializeResponseAnnotations(command.prompt, annotated.annotations), nativeEndpoints.data?.endpoints)
                         commandPosted = true
                         await commands.execute({ command: { ...command, prompt }, clientId: attemptId,
                             ...(attachments?.length ? { attachments: attachments.map(({ path }) => ({ path })) } : {}) })
@@ -388,7 +388,7 @@ function NativeSessionChat({
                         }).catch(() => null)
                         deliveryMode = settings?.followUpDefault ?? 'queue'
                     }
-                    const message = await nativeThreadReferenceMessage(api, native, text)
+                    const message = await nativeThreadReferenceMessage(api, native, text, nativeEndpoints.data?.endpoints)
                     // Resolving mentions and the default delivery mode can outlive the turn.
                     const expectedTurnId = deliveryMode === 'steer' && steerTarget &&
                         nativeAsyncReplyTurn(committedAdapterState.current.thread.detail.activeTurn) === steerTarget

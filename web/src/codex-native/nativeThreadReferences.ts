@@ -7,12 +7,24 @@ import {
 import { serializeResponseAnnotations } from '@/lib/responseAnnotations'
 import { splitCodexInputContext } from '@hapi/protocol/codexInputContext'
 import { parseCodexNativeSessionId } from './session-key'
+import type { NativeEndpoint } from './types'
 
-/** Translate HAPI's existing composer chips to Desktop's verified host-scoped references. */
+export function mappedNativeEndpoints(endpoints: readonly NativeEndpoint[]) {
+    const hosts = new Map<string, number>()
+    for (const { desktopHostId: host } of endpoints) {
+        if (host) hosts.set(host, (hosts.get(host) ?? 0) + 1)
+    }
+    return new Map(endpoints.filter(endpoint => endpoint.desktopHostId
+        && /^[a-zA-Z0-9._:-]+$/.test(endpoint.desktopHostId) && hosts.get(endpoint.desktopHostId) === 1)
+        .map(endpoint => [endpoint.id, endpoint]))
+}
+
+/** Resolve routing locally. The daemon checks access when the agent reads the chat. */
 export async function nativeThreadReferenceMessage(
     api: ApiClient,
     current: { endpointId: string; threadId: string },
     message: string,
+    endpoints?: readonly NativeEndpoint[],
 ): Promise<string> {
     const parsed = splitCodexInputContext(message)
     const targets = extractSessionCitationIds(parsed.body).flatMap(sessionId => {
@@ -22,20 +34,17 @@ export async function nativeThreadReferenceMessage(
     })
     if (!targets.length) return message
     if (targets.length > 32) throw new Error('Select at most 32 referenced Codex chats per message')
-    const capabilities = await api.getCodexNativeReferenceCapabilities(current.threadId)
-    if (!capabilities.readThread) throw new Error('This Codex chat cannot read referenced chats right now. Reconnect or remove the reference before sending.')
-    const resolved = await Promise.all(targets.map(async target => {
-        const reference = await api.resolveCodexNativeThreadReference({ threadId: target.threadId, targetEndpointId: target.endpointId })
-        if (!reference.hostId) throw new Error('The selected Codex connection has no Desktop host mapping')
-        return { sessionId: target.sessionId, reference: { hostId: reference.hostId, threadId: reference.threadId } }
-    }))
+    const mapped = mappedNativeEndpoints(endpoints ?? (await api.getCodexNativeEndpoints()).endpoints)
     const references: NativeThreadReference[] = [...parsed.references]
     const hrefs = new Map<string, string>()
     const seen = new Set(parsed.references.map(reference => JSON.stringify([reference.hostId, reference.threadId])))
-    for (const entry of resolved) {
-        hrefs.set(entry.sessionId, buildNativeThreadHref(entry.reference.threadId, entry.reference.hostId))
-        const key = JSON.stringify([entry.reference.hostId, entry.reference.threadId])
-        if (!seen.has(key)) { seen.add(key); references.push(entry.reference) }
+    for (const { sessionId, endpointId, threadId } of targets) {
+        const hostId = mapped.get(endpointId)?.desktopHostId
+        if (!hostId) throw new Error('The selected Codex connection has no unique Desktop host mapping')
+        if (!/^[a-zA-Z0-9_-]{1,500}$/.test(threadId)) throw new Error('Invalid Codex thread reference')
+        hrefs.set(sessionId, buildNativeThreadHref(threadId, hostId))
+        const key = JSON.stringify([hostId, threadId])
+        if (!seen.has(key)) { seen.add(key); references.push({ hostId, threadId }) }
     }
     let body = parsed.body.replace(/(^|[\s("'=])((?:https?:\/\/[^/\s)\]"']+)?(?:\/[\w.-]+)*\/sessions\/([^/?#\s)\]"']+)(?:[?#][^\s)\]"']*)?)/g, (whole, prefix: string, _href: string, encoded: string) => {
         try {
