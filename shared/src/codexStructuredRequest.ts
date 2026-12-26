@@ -114,10 +114,17 @@ export async function codexStructuredRequest<T>(
         const currentProfile = string(record(settings.activePermissionProfile).id)
         const customProfile = currentProfile && !currentProfile.startsWith(':') ? currentProfile : undefined
         const overrides: RecordValue = Object.fromEntries(DISABLED_FEATURES.map(feature => [`features.${feature}`, false]))
+        // Plugin-provided servers can disappear when features.plugins is off.
+        // Codex validates transport even for disabled entries, before starting any MCP.
+        const servers = Object.entries(record(config.mcp_servers)).map(([name, value]) => {
+            const { command, url } = record(value)
+            const transport = string(command) ? { command } : { url }
+            return [name, { ...transport, enabled: false }]
+        })
         Object.assign(overrides, {
             'cloud.skills.enabled': false, 'skills.include_instructions': false,
             'tools.experimental_request_user_input.enabled': false, 'tools.update_plan.enabled': false,
-            web_search: 'disabled', mcp_servers: Object.fromEntries(Object.keys(record(config.mcp_servers)).map(name => [name, { enabled: false }])),
+            web_search: 'disabled', mcp_servers: Object.fromEntries(servers),
             ...(!customProfile ? { default_permissions: ':read-only' } : {}),
         })
         const started = record(await request('thread/start', {

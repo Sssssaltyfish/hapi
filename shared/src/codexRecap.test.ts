@@ -19,7 +19,10 @@ function fixture() {
                 { type: 'agentMessage', text: '迁移已完成，测试通过。', phase: 'final_answer' },
             ] }] }
         }
-        if (method === 'config/read') return { config: { mcp_servers: { hapi: { enabled: true }, external: { enabled: true } } } }
+        if (method === 'config/read') return { config: { mcp_servers: {
+            hapi: { command: 'node', args: ['server.js'], env: { TOKEN: 'private' } },
+            external: { url: 'https://example.org/mcp', http_headers: { Authorization: 'private' } },
+        } } }
         if (method === 'thread/start') return { thread: { id: 'helper', ephemeral: true }, sandbox: { type: 'readOnly' } }
         if (method === 'turn/start') {
             // Events deliberately arrive before the turn/start response.
@@ -47,7 +50,10 @@ describe('Codex ephemeral conversation recap', () => {
             threadSource: 'system', sandbox: 'read-only', runtimeWorkspaceRoots: [], environments: [], dynamicTools: [], selectedCapabilityRoots: [],
             config: { 'features.hooks': false, 'features.memories': false, 'features.plugins': false, 'features.shell_tool': false,
                 'skills.include_instructions': false, 'cloud.skills.enabled': false, web_search: 'disabled', default_permissions: ':read-only',
-                mcp_servers: { hapi: { enabled: false }, external: { enabled: false } } } })
+            } })
+        expect((start.config as Value).mcp_servers).toEqual({
+            hapi: { enabled: false, command: 'node' }, external: { enabled: false, url: 'https://example.org/mcp' },
+        })
         const turn = calls.find(call => call.method === 'turn/start')!.params
         expect(turn.threadId).toBe('helper')
         expect(turn.outputSchema).toMatchObject({ required: ['summary', 'next_action'], additionalProperties: false })
