@@ -1,13 +1,20 @@
 import { describe, expect, it } from 'bun:test'
 import { SSEManager } from './sseManager'
 import type { SyncEvent } from '../sync/syncEngine'
+import { VisibilityTracker } from '../visibility/visibilityTracker'
 
 it('closes a stalled subscriber once pending writes reach the bound', () => {
     const manager = new SSEManager(0, new VisibilityTracker())
     let closed = 0
+    let writes = 0
     manager.subscribe({ id: 'slow', namespace: 'default', all: true,
-        send: () => new Promise<void>(() => {}), sendHeartbeat: () => {}, close: () => { closed++ } })
+        send: () => {
+            writes++
+            return new Promise<void>(() => {})
+        },
+        sendHeartbeat: () => {}, close: () => { closed++ } })
     for (let i = 0; i < 4200; i++) manager.broadcast({ type: 'session-updated', sessionId: 's', namespace: 'default' })
+    expect(writes).toBe(1)
     expect(closed).toBe(1)
     expect(manager.hasSubscription('slow')).toBe(false)
 })
@@ -21,7 +28,26 @@ it('also bounds stalled subscriber writes by bytes', () => {
     expect(closed).toBe(1)
     expect(manager.hasSubscription('slow-bytes')).toBe(false)
 })
-import { VisibilityTracker } from '../visibility/visibilityTracker'
+
+it('isolates a slow write and preserves each cursor when its backlog catches up', async () => {
+    const manager = new SSEManager(0, new VisibilityTracker())
+    const fast: string[] = [], slow: string[] = []
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    const base = { all: true, namespace: 'n', sendHeartbeat: () => {} }
+    manager.subscribe({ ...base, id: 'fast', send: (_, id) => { fast.push(id!) } })
+    manager.subscribe({
+        ...base, id: 'slow',
+        send: (_, id) => { slow.push(id!); return blocked },
+        sendBatch: async items => { slow.push(...items.map(i => i.eventId)) }
+    })
+    for (let i = 0; i < 100; i++) manager.broadcast({ type: 'session-updated', sessionId: String(i), namespace: 'n' })
+    expect(fast).toHaveLength(100)
+    expect(slow).toEqual(fast.slice(0, 1))
+    release()
+    await blocked
+    expect(slow).toEqual(fast)
+})
 
 describe('SSEManager namespace filtering', () => {
     it('routes events to matching namespace', () => {
@@ -259,8 +285,7 @@ describe('SSEManager reconnect replay', () => {
     it('reports a gap when the cursor has been evicted from the ring', () => {
         const manager = new SSEManager(0, new VisibilityTracker())
         const { sent } = subscribeCollecting(manager, 'a')
-        // Overflow the 256-entry ring so the first event is evicted
-        for (let i = 0; i < 300; i++) {
+        for (let i = 0; i < 2100; i++) {
             manager.broadcast({ type: 'session-updated', sessionId: `s${i}`, namespace: 'alpha' })
         }
         manager.unsubscribe('a')
@@ -268,10 +293,11 @@ describe('SSEManager reconnect replay', () => {
         const stale = subscribeCollecting(manager, 'b', { resumeFrom: sent[0]?.eventId })
         expect(stale.resume).toBe('gap')
 
-        const fresh = subscribeCollecting(manager, 'c', { resumeFrom: sent[298]?.eventId })
+        const fresh = subscribeCollecting(manager, 'c', { resumeFrom: sent[1099]?.eventId })
         expect(fresh.resume).toBe('ok')
-        expect(fresh.replay).toHaveLength(1)
-        expect(fresh.replay[0]?.event).toMatchObject({ sessionId: 's299' })
+        expect(fresh.replay).toHaveLength(1000)
+        expect(fresh.replay[0]?.event).toMatchObject({ sessionId: 's1100' })
+        expect(fresh.replay.at(-1)?.event).toMatchObject({ sessionId: 's2099' })
     })
 
     it('queues live broadcasts during replay and drains them in order', async () => {

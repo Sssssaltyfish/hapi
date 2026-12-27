@@ -13,6 +13,7 @@ export type SSESubscription = {
 }
 
 type SSEPayload = { event: SyncEvent; serialized: string }
+type Delivery = SSEPayload & { eventId: string }
 type BufferedEvent = SSEPayload & { seq: number; bytes: number; scheduledNotice?: SSEPayload }
 
 // The global list needs a refresh after a scheduled send, even for
@@ -33,25 +34,23 @@ type SSEConnection = SSESubscription & {
     send: (event: SyncEvent, eventId?: string, serializedEvent?: string) => void | Promise<void>
     sendHeartbeat: () => void | Promise<void>
     close?: () => void
-    inflight: number
-    inflightBytes: number
+    sendBatch?: (events: Delivery[]) => Promise<void>
+    writing: boolean
+    pendingCount: number
     pendingBytes: number
-    /**
-     * Non-null while a resumed connection is still writing its replay: live
-     * broadcasts land here instead of on the wire so replayed events keep
-     * their original order. `drainPending` flushes and clears it.
-     */
-    pending: Array<{ event: SyncEvent; eventId: string; serialized: string }> | null
+    pending: Delivery[]
 }
 
 export type SSEResumeResult = {
     /** 'ok': `replay` holds every missed event; client may skip its resync. */
     resume: 'ok' | 'gap'
-    replay: Array<{ event: SyncEvent; eventId: string; serialized: string }>
+    replay: Delivery[]
 }
 
 /** How many broadcast events are kept for reconnect replay. */
-const EVENT_BUFFER_CAPACITY = 256
+const EVENT_BUFFER_CAPACITY = 2048
+const MAX_PENDING_EVENTS = 4096
+const MAX_PENDING_BYTES = 4 * 1024 * 1024
 /**
  * Byte budget for the replay buffer (sum of JSON-encoded events). Bounds
  * memory when large message payloads flow; evicting early just means older
@@ -94,6 +93,9 @@ export class SSEManager {
         visibility?: VisibilityState
         /** Last event id the client saw; enables replay instead of resync. */
         resumeFrom?: string | null
+        /** Hold live traffic until the caller writes the handshake and calls drainPending. */
+        bufferUntilReady?: boolean
+        sendBatch?: SSEConnection['sendBatch']
         send: (event: SyncEvent, eventId?: string, serializedEvent?: string) => void | Promise<void>
         sendHeartbeat: () => void | Promise<void>
         close?: () => void
@@ -108,17 +110,18 @@ export class SSEManager {
             send: options.send,
             sendHeartbeat: options.sendHeartbeat,
             close: options.close,
-            inflight: 0,
-            inflightBytes: 0,
+            sendBatch: options.sendBatch,
+            writing: Boolean(options.bufferUntilReady),
+            pendingCount: 0,
             pendingBytes: 0,
-            pending: null
+            pending: []
         }
 
         const { resume, replay } = this.resolveResume(subscription, options.resumeFrom ?? null)
         if (replay.length > 0) {
             // Live broadcasts must not overtake the replay the caller is about
             // to write; queue them until drainPending.
-            subscription.pending = []
+            subscription.writing = true
         }
 
         this.connections.set(subscription.id, subscription)
@@ -140,34 +143,44 @@ export class SSEManager {
         }
     }
 
-    /**
-     * Flush events queued while the caller was writing a replay, then switch
-     * the connection to direct delivery. Must be awaited after the replay has
-     * been written; a no-op for connections that never queued.
-     */
+    /** Finish the handshake/replay before releasing buffered live traffic. */
     async drainPending(id: string): Promise<void> {
         const connection = this.connections.get(id)
-        if (!connection) {
-            return
-        }
-        while (connection.pending) {
-            const batch = connection.pending.splice(0)
-            connection.pendingBytes = 0
-            if (batch.length === 0) {
-                // No await between this check and the assignment, so no
-                // broadcast can slip into the queue and be dropped.
-                connection.pending = null
-                break
-            }
-            for (const item of batch) {
-                try {
-                    await connection.send(item.event, item.eventId, item.serialized)
-                } catch {
-                    this.unsubscribe(connection.id)
-                    return
+        if (connection) await this.flush(connection)
+    }
+
+    // Only one broadcast write can block on a client. Events arriving during
+    // that write stay in a bounded queue instead of spawning more writes.
+    private async flush(connection: SSEConnection): Promise<void> {
+        connection.writing = true
+        try {
+            while (connection.pending.length && this.connections.get(connection.id) === connection) {
+                const batch = connection.pending
+                const bytes = connection.pendingBytes
+                connection.pending = []
+                if (connection.sendBatch && batch.length > 1) {
+                    await connection.sendBatch(batch)
+                } else {
+                    for (const item of batch) {
+                        if (this.connections.get(connection.id) !== connection) return
+                        const sent = connection.send(item.event, item.eventId, item.serialized)
+                        if (sent) await sent
+                    }
                 }
+                connection.pendingCount -= batch.length
+                connection.pendingBytes -= bytes
             }
+        } catch {
+            this.disconnect(connection)
+        } finally {
+            connection.writing = false
         }
+    }
+
+    private disconnect(connection: SSEConnection): void {
+        if (this.connections.get(connection.id) !== connection) return
+        this.unsubscribe(connection.id)
+        connection.close?.()
     }
 
     private namespaceTag(namespace: string): string {
@@ -207,7 +220,7 @@ export class SSEManager {
             // Events between the cursor and the buffer were evicted.
             return { resume: 'gap', replay: [] }
         }
-        const replay: Array<{ event: SyncEvent; eventId: string; serialized: string }> = []
+        const replay: Delivery[] = []
         for (const entry of this.eventBuffer) {
             if (entry.seq <= seq) continue
             const payload = this.selectPayload(connection, entry)
@@ -233,7 +246,7 @@ export class SSEManager {
     private recordEvent(event: SyncEvent): BufferedEvent {
         const serialized = JSON.stringify(event)
         const notice = scheduledNotice(event)
-        const bytes = serialized.length + (notice?.serialized.length ?? 0)
+        const bytes = Buffer.byteLength(serialized) + (notice ? Buffer.byteLength(notice.serialized) : 0)
         const entry = { seq: this.nextSeq++, event, serialized, bytes, scheduledNotice: notice }
         this.eventBuffer.push(entry)
         this.eventBufferBytes += bytes
@@ -303,41 +316,18 @@ export class SSEManager {
             const payload = this.selectPayload(connection, entry)
             if (!payload) continue
             const { event, serialized } = payload
-            const eventBytes = serialized.length * 2
-
-            // The id is per-connection: same epoch and seq, but tagged with
-            // the receiving namespace so the cursor stays bound to it.
+            const bytes = Buffer.byteLength(serialized)
+            if (connection.pendingCount >= MAX_PENDING_EVENTS || connection.pendingBytes + bytes > MAX_PENDING_BYTES) {
+                // The browser resumes from its last *received* id. If the ring
+                // no longer covers it, the normal gap verdict requests REST.
+                this.disconnect(connection)
+                continue
+            }
             const eventId = this.eventIdFor(entry.seq, connection.namespace)
-            if (connection.pending) {
-                if (connection.pending.length >= 4096 || connection.pendingBytes + eventBytes > 8 * 1024 * 1024) {
-                    this.unsubscribe(connection.id)
-                    connection.close?.()
-                    continue
-                }
-                connection.pending.push({ event, eventId, serialized })
-                connection.pendingBytes += eventBytes
-                continue
-            }
-
-            if (connection.inflight >= 4096 || connection.inflightBytes + eventBytes > 8 * 1024 * 1024) {
-                this.unsubscribe(connection.id)
-                connection.close?.()
-                continue
-            }
-            try {
-                const result = connection.send(event, eventId, serialized)
-                if (result) {
-                    connection.inflight++
-                    connection.inflightBytes += eventBytes
-                    void Promise.resolve(result).catch(() => {
-                        this.unsubscribe(connection.id)
-                        connection.close?.()
-                    }).finally(() => { connection.inflight--; connection.inflightBytes -= eventBytes })
-                }
-            } catch {
-                this.unsubscribe(connection.id)
-                connection.close?.()
-            }
+            connection.pending.push({ event, eventId, serialized })
+            connection.pendingCount++
+            connection.pendingBytes += bytes
+            if (!connection.writing) void this.flush(connection)
         }
     }
 
@@ -356,9 +346,13 @@ export class SSEManager {
 
         this.heartbeatTimer = setInterval(() => {
             for (const connection of this.connections.values()) {
-                void Promise.resolve(connection.sendHeartbeat()).catch(() => {
-                    this.unsubscribe(connection.id)
-                })
+                if (connection.writing) continue
+                // A stalled idle client must not accumulate heartbeat writes.
+                connection.writing = true
+                void Promise.resolve().then(() => connection.sendHeartbeat()).then(
+                    () => this.flush(connection),
+                    () => this.disconnect(connection)
+                )
             }
         }, this.heartbeatMs)
     }

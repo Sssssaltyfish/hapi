@@ -62,7 +62,7 @@ data: {"type":"session-updated","sessionId":"...","data":{...}}
 
 ### Replay ring
 
-The hub keeps the last **256** broadcast events, capped at **2 MiB** of JSON (oldest evicted first; the byte cap always keeps at least one entry). `toast` frames are not recorded (they are visibility-targeted, not broadcast).
+The hub keeps up to **2,048** broadcast events, capped at **2 MiB** of UTF-8 JSON (oldest evicted first, keeping at least one entry). `toast` frames are not recorded. Replayed or backlogged events may share a transport write. Parse each SSE frame and advance the cursor only after handling it. If the bounded queue for a slow client fills, that connection closes and the same resume protocol applies.
 
 ---
 
