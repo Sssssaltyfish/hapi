@@ -872,7 +872,11 @@ export class RpcGateway {
     }
 
     async continueCodexTurn(sessionId: string, turnId: string): Promise<boolean> {
-        return await this.sessionRpc(sessionId, RPC_METHODS.ContinueCodexTurn, { turnId }) === true
+        const result = await this.sessionRpc(sessionId, RPC_METHODS.ContinueCodexTurn, { turnId })
+        // Only an explicit false means the interruption is stale. The runner
+        // also returns { error } when turn/start was sent but not confirmed.
+        if (typeof result !== 'boolean') throw new Error('Unconfirmed Codex continuation')
+        return result
     }
 
     async implementCodexPlan(sessionId: string, planId: string): Promise<ImplementCodexPlanResult> {

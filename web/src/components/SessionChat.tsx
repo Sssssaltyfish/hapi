@@ -2230,8 +2230,10 @@ function SessionChatInner(props: SessionChatProps) {
 
     const [continuing, setContinuing] = useState(false)
     const [continueError, setContinueError] = useState<string | null>(null)
-    const interruptedId = agentFlavor === 'codex' && props.session.active && !props.session.thinking
-        ? props.session.agentState?.codexInterruptedTurnId : null
+    const pausedTurn = props.session.agentState?.codexInterruptedTurnId
+    const interruptedId = pausedTurn && agentFlavor === 'codex' && props.session.active && !props.session.thinking
+        && (native || !props.messages.some((message) => showInInvocationQueue(message) && !message.queueDismissed))
+        ? pausedTurn : null
     const handleContinue = interruptedId ? async () => {
         if (continuing || isAborting || props.isSending) return
         setContinuing(true)
@@ -2240,9 +2242,13 @@ function SessionChatInner(props: SessionChatProps) {
             await props.api.continueCodexTurn(props.session.id, interruptedId)
         } catch (error) {
             setContinueError(error instanceof Error ? error.message : String(error))
+        }
+        try {
+            await props.onRefresh()
+        } catch (error) {
+            setContinueError(previous => previous ?? (error instanceof Error ? error.message : String(error)))
         } finally {
             setContinuing(false)
-            void props.onRefresh()
         }
     } : undefined
     useEffect(() => { setContinueError(null) }, [interruptedId, props.session.id])
@@ -2686,7 +2692,7 @@ function SessionChatInner(props: SessionChatProps) {
                         isSyncingTail={props.isSyncingTail}
                         isCatchingUpFromCache={props.isCatchingUpFromCache}
                         cachedTailFirstFrame={props.cachedTailFirstFrame}
-                        messagesWarning={continueError || props.messagesWarning}
+                        messagesWarning={props.messagesWarning}
                         hasMoreMessages={props.hasMoreMessages}
                         hasMoreNewerMessages={props.hasMoreNewerMessages}
                         onLoadContextNewer={props.onLoadContextNewer}
@@ -2782,6 +2788,10 @@ function SessionChatInner(props: SessionChatProps) {
                                 />
                             ) : null}
                             {native?.queueContent}
+                            {continueError && <div role="alert" className="mx-auto flex w-full max-w-content items-center gap-2 py-1 text-xs text-red-600">
+                                <span className="min-w-0 flex-1 break-words">{continueError}</span>
+                                <button type="button" aria-label={t('button.close')} onClick={() => setContinueError(null)}>×</button>
+                            </div>}
                             <SideQuestionPanel sideQuestion={sideQuestion} disabled={!sideQuestionAvailable} />
                             {sideQuestionError && <div role="alert" className="mx-auto flex w-full max-w-content items-center gap-2 py-1 text-xs text-[var(--app-hint)]">
                                 <span className="flex-1">{sideQuestionError}</span>

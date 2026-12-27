@@ -24,7 +24,7 @@ export function supportsCodexContinuation(userAgent: unknown): boolean {
 
 // Resume a specific interruption only. Never turn a stale click into a steer,
 // a queued user message or a retry after an ambiguous transport failure.
-export async function continueCodexTurn(request: Request, threadId: string, turnId: string): Promise<boolean> {
+export async function continueCodexTurn(request: Request, threadId: string, turnId: string, stillValid?: () => boolean): Promise<boolean> {
     const state = record(await request('thread/read', { threadId, includeTurns: false }))
     if (record(record(state.thread).status).type !== 'idle') return false
     const queue = record(await request('thread/queue/list', { threadId, limit: 1 }))
@@ -33,7 +33,7 @@ export async function continueCodexTurn(request: Request, threadId: string, turn
         threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
     }))
     const last = record(Array.isArray(page.data) ? page.data[0] : null)
-    if (last.id !== turnId || last.status !== 'interrupted') return false
+    if (last.id !== turnId || last.status !== 'interrupted' || stillValid?.() === false) return false
     await request('turn/start', { threadId, input: [], turnTrigger: 'resume_interrupted_task' })
     return true
 }

@@ -1214,6 +1214,34 @@ describe('shared root Abort retains the native queue (control: no drain/resume p
         expect(f.native.queue.length).toBe(1);
 
         f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'turn-1', status: 'interrupted' } });
+        expect(f.state().codexInterruptedTurnId).toBeNull();
+        await f.drain();
+        expect(f.state().codexInterruptedTurnId).toBeNull();
+
+        f.native.queue = [];
+        f.native.notify('thread/queue/changed', { threadId: 'thread' });
+        await f.drain();
+        expect(f.state().codexInterruptedTurnId).toBe('turn-1');
+
+        f.native.queue.push({ id: 'external', clientUserMessageId: 'external', input: [] });
+        f.native.notify('thread/queue/changed', { threadId: 'thread' });
+        expect(f.state().codexInterruptedTurnId).toBeNull();
+        await f.drain();
+        expect(f.state().codexInterruptedTurnId).toBeNull();
+    });
+
+    it('does not resume when the runner stops during the final continuation preflight', async () => {
+        const f = await fixture({ turns: [{ id: 'paused', status: 'interrupted', items: [] }] });
+        Object.assign(f.native.thread, { status: { type: 'idle' } });
+        await f.root.activate();
+        const request = f.root.client.request.bind(f.root.client);
+        vi.spyOn(f.root.client, 'request').mockImplementation((method, params) => {
+            if (method === 'thread/turns/list') f.root.stopAccepting();
+            return request(method, params);
+        });
+        expect(await f.rpc.get(RPC_METHODS.ContinueCodexTurn)!({ turnId: 'paused' })).toBe(false);
+        expect(f.native.calls.some(call => call.method === 'thread/turns/list')).toBe(true);
+        expect(f.native.calls.some(call => call.method === 'turn/start')).toBe(false);
     });
 
     it('restores the interrupted turn control from history and clears it on a new turn', async () => {

@@ -1049,10 +1049,14 @@ export function createSessionsRoutes(
         if (access instanceof Response) return access
         const parsed = z.object({ turnId: z.string().min(1).max(500) }).strict().safeParse(await c.req.json().catch(() => null))
         if (!parsed.success) return c.json({ error: 'Invalid turn ID' }, 400)
-        if (access.session.metadata?.flavor !== 'codex' ||
-            access.session.agentState?.codexInterruptedTurnId !== parsed.data.turnId ||
-            !await engine.continueCodexTurn(access.sessionId, parsed.data.turnId))
-            return c.json({ error: 'This Codex turn can no longer be continued' }, 409)
+        const { turnId } = parsed.data
+        const current = access.session.metadata?.flavor === 'codex' &&
+            access.session.agentState?.codexInterruptedTurnId === turnId
+        const continued = current && await engine.continueCodexTurn(access.sessionId, turnId).catch(() => null)
+        if (continued === null) return c.json({
+            error: 'Could not confirm whether Codex continued. Check the conversation before retrying.'
+        }, 502)
+        if (!continued) return c.json({ error: 'This Codex turn can no longer be continued' }, 409)
         return c.json({ ok: true })
     })
 

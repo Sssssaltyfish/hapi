@@ -114,6 +114,7 @@ export class SharedCodexRoot {
                 if (method === 'thread/goal/updated') this.acceptGoal(record(params).goal);
                 if (method === 'thread/goal/cleared') this.acceptGoal(null);
                 if (method === 'thread/name/updated') this.nameRevision++;
+                if (method === 'thread/queue/changed') this.queue?.invalidateSnapshot();
                 if (method === 'turn/started') {
                     this.turnRevision++; this.currentTurn = string(record(record(params).turn).id); this.interrupted = false;
                     if (this.currentTurn) this.latestTurn = { id: this.currentTurn, status: 'inProgress' };
@@ -121,6 +122,7 @@ export class SharedCodexRoot {
                 }
                 if (method === 'turn/completed' && (!this.currentTurn || record(record(params).turn).id === this.currentTurn)) {
                     this.turnRevision++; this.currentTurn = undefined; this.interrupted = record(record(params).turn).status === 'interrupted';
+                    if (this.interrupted) this.queue?.invalidateSnapshot();
                     if (record(record(params).turn).status === 'completed') this.session.updateMetadata(metadata => ({ ...metadata,
                         capabilities: { ...metadata.capabilities, conversationHistory: { ...metadata.capabilities?.conversationHistory,
                             forkLatestCompleted: true } } }));
@@ -208,6 +210,8 @@ export class SharedCodexRoot {
             // active generation ledger must survive it.
             this.projection?.resetAfterHubReconnect();
             this.steeringActive = undefined;
+            this.queue.invalidateSnapshot();
+            if (this.interrupted) this.publishTurnActions();
             this.publishedPlanId = undefined;
             this.publishedCompactionIds = undefined;
             this.publishedGoalSignature = undefined;
@@ -393,7 +397,7 @@ export class SharedCodexRoot {
     }
     private publishTurnActions(): void {
         const id = this.availablePlanId();
-        const interruptedId = this.canContinue && this.interrupted && this.latestTurn?.status === 'interrupted'
+        const interruptedId = this.canContinue && this.interrupted && this.latestTurn?.status === 'interrupted' && this.queue?.confirmedEmpty
             && !this.currentTurn && !this.stopping && !this.closed && !this.reconnecting && this.client.isInitialized()
             ? this.latestTurn.id : null;
         if (id === this.publishedPlanId && interruptedId === this.publishedInterruption) return;
@@ -463,6 +467,10 @@ export class SharedCodexRoot {
         }
         await this.projection.notification(method, params, modelAtReceipt, receivedAt);
         this.publishCompaction(); this.alive();
+        if (method === 'turn/completed' && this.canContinue && this.interrupted) {
+            await this.queue.snapshot();
+            this.publishTurnActions();
+        }
     }
     private lazyHistory(): boolean {
         if (!this.threadId) return false;
@@ -589,6 +597,7 @@ export class SharedCodexRoot {
     private async reconnect(): Promise<void> {
         if (this.closed || this.stopping || this.reconnecting || !this.threadId) return;
         this.reconnecting = true;
+        this.queue.invalidateSnapshot();
         this.guardianDenials.clear();
         this.dequeuedInputs.clear(); this.deliveryTurn = undefined; this.compactingTurn = undefined;
         this.publishSteering(); this.publishTurnActions(); this.permissions.close();
@@ -748,9 +757,12 @@ export class SharedCodexRoot {
         });
         rpc.registerHandler(RPC_METHODS.ContinueCodexTurn, raw => {
             const { turnId } = z.object({ turnId: z.string().min(1) }).parse(raw);
+            const revision = this.turnRevision;
+            const stillValid = () => !this.stopping && !this.reconnecting && this.publishedInterruption === turnId
+                && this.turnRevision === revision && this.queue.confirmedEmpty;
             const work = this.work.catch(() => {}).then(async () => {
-                if (this.publishedInterruption !== turnId || this.stopping || this.reconnecting) return false;
-                return continueCodexTurn((method, params) => this.client.request(method, params), this.threadId, turnId);
+                if (!stillValid()) return false;
+                return continueCodexTurn((method, params) => this.client.request(method, params), this.threadId, turnId, stillValid);
             });
             this.work = work;
             return work;

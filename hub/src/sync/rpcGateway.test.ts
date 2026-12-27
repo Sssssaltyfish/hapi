@@ -4,7 +4,7 @@ import { getSessionStopPreparationMethod, PERMISSION_REQUEST_NOT_FOUND_MESSAGE, 
 import { RpcRegistry } from '../socket/rpcRegistry'
 import { PermissionRequestNotFoundError, RpcGateway, RpcTargetMissingError } from './rpcGateway'
 
-function createGateway() {
+function createGateway(continuation?: boolean | { error: string }) {
     const timeouts: number[] = []
     const calls: Array<{ method: string; params: string }> = []
     const socket = {
@@ -13,6 +13,7 @@ function createGateway() {
             return {
                 async emitWithAck(_event: string, payload: { method: string; params: string }) {
                     calls.push(payload)
+                    if (payload.method.endsWith(`:${RPC_METHODS.ContinueCodexTurn}`)) return JSON.stringify(continuation)
                     if (payload.method.endsWith(':stop-session')) return JSON.stringify({ status: 'already_gone' })
                     if (payload.method.endsWith(':cursor-chat-store-status')) {
                         return JSON.stringify({ onDisk: false, store: null })
@@ -54,6 +55,12 @@ function createGateway() {
         calls
     }
 }
+
+it('distinguishes a stale interruption from an unconfirmed turn/start', async () => {
+    expect(await createGateway(false).gateway.continueCodexTurn('session-1', 'turn-1')).toBe(false)
+    const { gateway } = createGateway({ error: 'turn/start timed out' })
+    await expect(gateway.continueCodexTurn('session-1', 'turn-1')).rejects.toThrow()
+})
 
 describe('RpcGateway RPC timeouts', () => {
     it('allows Codex startup and preflight to finish before the outer RPC expires', async () => {

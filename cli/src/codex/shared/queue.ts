@@ -76,6 +76,8 @@ export class SharedCodexQueue {
     private batches: Record<string, Batch> = {};
     private operations: Promise<unknown> = Promise.resolve();
     private writes = Promise.resolve();
+    private snapshotRevision = 0;
+    private empty = false;
     constructor(private readonly client: Pick<CodexAppServerClient, 'request'>, readonly threadId: string,
         private readonly file: string, private readonly consumed: (ids: string[], steered?: boolean, invokedAt?: number) => void,
         private readonly uncertain: (ids: string[]) => void,
@@ -257,11 +259,20 @@ export class SharedCodexQueue {
         } while (cursor);
         return items;
     }
+    // A queue change can arrive while a paginated read is still in flight.
+    invalidateSnapshot(): void { this.snapshotRevision++; this.empty = false; }
+    get confirmedEmpty(): boolean { return this.empty; }
+    async snapshot(): Promise<Submission[]> {
+        const revision = ++this.snapshotRevision;
+        const items = await this.list();
+        if (revision === this.snapshotRevision) this.empty = items.length === 0;
+        return items;
+    }
     reconcile(): Promise<string[]> { return this.serial(() => this.reconcileLocked()); }
     private async reconcileLocked(): Promise<string[]> {
         const present = new Set<string>();
         const presentMembers = new Set<string>();
-        for (const item of await this.list()) {
+        for (const item of await this.snapshot()) {
             const id = item.clientUserMessageId; present.add(id);
             const batch = this.batches[id];
             if (batch) { this.reconcileBatch(batch, item, presentMembers); continue; }
