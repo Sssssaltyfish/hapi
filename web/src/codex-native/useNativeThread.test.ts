@@ -731,6 +731,125 @@ describe('native thread window', () => {
         expect(signal[0].aborted).toBe(true)
     })
 
+    it('coalesces wakeups around a slow-reader reconnect and resumes the replayed prefix on the next frame', async () => {
+        vi.useFakeTimers()
+        let emit!: (event: NativeEvent) => void
+        let close!: () => void
+        const gap = deferredPage()
+        const api = {
+            getCodexNativeThread: vi.fn().mockResolvedValue({}),
+            getCodexNativeActiveTurn: vi.fn().mockResolvedValue({ activeTurn: { id: 'turn', status: 'inProgress' } }),
+            getCodexNativeItems: vi.fn().mockResolvedValueOnce({ data: [entry('before')], nextCursor: 'stale' })
+                .mockReturnValueOnce(gap.promise).mockResolvedValue({ data: [], nextCursor: null }),
+            streamCodexNativeEvents: (_: string, __: AbortSignal, next: typeof emit) => {
+                emit = next
+                return new Promise<void>(resolve => { close = resolve })
+            },
+        }
+        const { result, unmount } = renderHook(() => useNativeThread(api as unknown as ApiClient, 'overflow'))
+        const wake = () => document.dispatchEvent(new Event('visibilitychange'))
+        const ready = () => emit({ method: 'hapi/ready', params: {} })
+        const delta = (delta: string) => emit({ method: 'item/agentMessage/delta', params: { turnId: 'turn', itemId: 'reply', delta } })
+        try {
+            await act(async () => {
+                ready()
+                emit(start('reply', 'first'))
+                delta(' part')
+                wake()
+                emit({ method: 'hapi/disconnected', params: { reason: 'slow_consumer' } })
+                close()
+            })
+            expect(result.current.connected).toBe(false)
+            expect(result.current.items.at(-1)?.item.text).toBe('first part')
+            await act(async () => { wake(); await vi.advanceTimersByTimeAsync(2000) })
+            expect(api.getCodexNativeItems).toHaveBeenCalledTimes(1)
+            await act(async () => {
+                emit(start('reply', 'first part missed'))
+                ready()
+                wake()
+                delta(' and')
+                delta(' more')
+                await vi.advanceTimersByTimeAsync(20)
+            })
+            expect(result.current.items.at(-1)?.item.text).toBe('first part missed and more')
+            await act(async () => { expect(await result.current.older()).toBeNull() })
+            await act(async () => { gap.resolve({ data: [entry('after')], nextCursor: 'fresh' }) })
+            await act(async () => { wake(); await vi.advanceTimersByTimeAsync(1000) })
+            expect(result.current.cursor).toBe('fresh')
+            expect(result.current.items.map(value => value.item.text)).toEqual(['after', 'first part missed and more'])
+            expect(api.getCodexNativeItems).toHaveBeenCalledTimes(2)
+            expect(api.getCodexNativeThread).toHaveBeenCalledTimes(2)
+            expect(api.getCodexNativeActiveTurn).toHaveBeenCalledTimes(2)
+        } finally {
+            unmount()
+            vi.useRealTimers()
+        }
+    })
+
+    it('retires both stale cursors and retries a failed gap read once', async () => {
+        vi.useFakeTimers()
+        let emit!: (event: NativeEvent) => void
+        const api = {
+            getCodexNativeThread: async () => ({}),
+            getCodexNativeActiveTurn: async () => ({ activeTurn: null }),
+            getCodexNativeItems: vi.fn()
+                .mockResolvedValueOnce({ data: [entry('prior')], nextCursor: 'old', backwardsCursor: 'old-back' })
+                .mockRejectedValueOnce(new Error('temporarily unavailable'))
+                .mockResolvedValue({ data: [entry('fresh')], nextCursor: 'new', backwardsCursor: 'new-back' }),
+            streamCodexNativeEvents: vi.fn().mockResolvedValueOnce(undefined).mockImplementation(
+                (_: string, __: AbortSignal, next: typeof emit) => { emit = next; return new Promise<void>(() => {}) }),
+        }
+        const { result, unmount } = renderHook(() => useNativeThread(api as unknown as ApiClient, 'failed-gap'))
+        try {
+            await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+            await act(async () => emit({ method: 'hapi/ready', params: {} }))
+            expect(result.current.items.at(-1)?.item.text).toBe('prior')
+            expect([result.current.cursor, result.current.newerCursor]).toEqual([null, null])
+            await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+            expect(api.getCodexNativeItems).toHaveBeenCalledTimes(3)
+            expect(result.current.items.map(value => value.item.text)).toEqual(['fresh'])
+            expect([result.current.cursor, result.current.newerCursor]).toEqual(['new', 'new-back'])
+        } finally {
+            unmount()
+            vi.useRealTimers()
+        }
+    })
+
+    it('keeps one follow-up for a completion during a wakeup read and never trims the final reply', async () => {
+        vi.useFakeTimers()
+        let emit!: (event: NativeEvent) => void
+        const pending = deferredPage()
+        const row = { ...entry('reply'), completedAtMs: 5678 }
+        const api = {
+            getCodexNativeThread: async () => ({}),
+            getCodexNativeActiveTurn: async () => ({ activeTurn: null }),
+            getCodexNativeItems: vi.fn().mockResolvedValueOnce({ data: [], nextCursor: null })
+                .mockReturnValueOnce(pending.promise).mockResolvedValue({ data: [row], nextCursor: 'final' }),
+            streamCodexNativeEvents: (_: string, __: AbortSignal, next: typeof emit) => { emit = next; return new Promise<void>(() => {}) },
+        }
+        const { result, unmount } = renderHook(() => useNativeThread(api as unknown as ApiClient, 'final'))
+        try {
+            await act(async () => {
+                emit({ method: 'hapi/ready', params: {} })
+                document.dispatchEvent(new Event('visibilitychange'))
+                await vi.advanceTimersByTimeAsync(800)
+            })
+            expect(api.getCodexNativeItems).toHaveBeenCalledTimes(2)
+            await act(async () => {
+                emit({ ...start('reply', 'reply text'), method: 'item/completed' })
+                emit({ method: 'turn/completed', params: { turn: { id: 'turn', items: [start('reply', 'reply text!').params.item] } } })
+                await vi.advanceTimersByTimeAsync(800)
+                pending.resolve({ data: [row], nextCursor: 'stale' })
+            })
+            expect(api.getCodexNativeItems).toHaveBeenCalledTimes(3)
+            expect(result.current.cursor).toBe('final')
+            expect(result.current.items.map(value => value.item.text)).toEqual(['reply text!'])
+        } finally {
+            unmount()
+            vi.useRealTimers()
+        }
+    })
+
     it('resets latest items and cursor together after reconnect instead of bridging a missing range', async () => {
         let event!: (value: NativeEvent) => void
         const api = {

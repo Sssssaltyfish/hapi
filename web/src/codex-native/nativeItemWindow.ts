@@ -13,7 +13,15 @@ export function reconcileLiveItem(current: NativeItemEntry, incoming: NativeItem
         startedAtMs: incoming.startedAtMs ?? current.startedAtMs,
         item: { ...current.item, ...incoming.item },
     }
-    if (nativeItemFinished(incoming)) return merged
+    if (nativeItemFinished(incoming)) {
+        // A completed REST row can still contain an earlier prefix of the
+        // final SSE reply. Keep its timing metadata without trimming the reply.
+        if (current.itemStreamCompleted && !incoming.itemStreamCompleted &&
+            (current.item.type === 'agentMessage' || current.item.type === 'plan') &&
+            typeof current.item.text === 'string' && typeof incoming.item.text === 'string' &&
+            current.item.text.startsWith(incoming.item.text)) merged.item.text = current.item.text
+        return merged
+    }
     if (current.item.type === 'reasoning') return reconcileNativeReasoning(current, merged)
     if (current.item.type !== 'agentMessage' && current.item.type !== 'plan') return merged
     const live = current.item.text
@@ -63,7 +71,9 @@ export function completeTurnReplies(items: NativeItemEntry[], turnId: string, su
         const item = record(value)
         if (item.type !== 'agentMessage' || typeof item.id !== 'string' || typeof item.text !== 'string' || !item.text) continue
         const previous = known.get(item.id)
-        if (previous ? nativeItemFinished(previous) : !canAppend || index <= overlap) continue
+        if (!previous && (!canAppend || index <= overlap)) continue
+        if (previous && nativeItemFinished(previous) && typeof previous.item.text === 'string' &&
+            (previous.item.text === item.text || !item.text.startsWith(previous.item.text))) continue
         replies.push({ ...previous, turnId, item: { ...previous?.item, ...item, type: item.type, id: item.id },
             itemStreamRevision: revision, itemStreamCompleted: true })
     }

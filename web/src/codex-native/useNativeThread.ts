@@ -14,6 +14,7 @@ const windowCache = new Map<string, NativeWindowSnapshot>()
 const MAX_CACHED_WINDOWS = 12
 const WINDOW_TTL_MS = 30 * 60 * 1000
 const TEXT_STALL_MS = 3000
+const REFRESH_DELAY_MS = 750
 
 function inProgressTurnId(value: unknown): string | undefined {
     const turn = record(value)
@@ -89,7 +90,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         browsingOlder.current && !olderRequest.current && continuedHistoryEdge.current === direction, [])
     const olderPreviousBrowsing = useRef<boolean | null>(null)
     const alive = useRef(true)
-    const refreshing = useRef<symbol | null>(null)
+    const refreshing = useRef<{ reset: boolean } | null>(null)
     const refreshQueued = useRef(false)
     const seekController = useRef<AbortController | null>(null)
     const historyPages = useRef(new HistoryPageCache<NativePage<NativeItemEntry>>({ items: 900, bytes: 6 * 1024 * 1024 }))
@@ -209,7 +210,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         return false
     }, [api, id])
 
-    const latest = useCallback(async function readLatest(reset = false): Promise<void> {
+    const latest = useCallback(async function readLatest(reset = false, onFailure?: () => void): Promise<void> {
         if (refreshing.current && !reset) {
             refreshQueued.current = true
             return
@@ -231,7 +232,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         }
         const generation = historyGeneration.current
         const revision = tailRevision.current
-        const request = Symbol('latest-page')
+        const request = { reset }
         refreshing.current = request
         const isCurrent = () => alive.current && generation === historyGeneration.current && refreshing.current === request
         try {
@@ -320,7 +321,10 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             }
             setError('')
         } catch (error) {
-            if (isCurrent()) setError(String(error))
+            if (isCurrent()) {
+                setError(String(error))
+                if (!refreshQueued.current) onFailure?.()
+            }
         } finally {
             if (isCurrent()) {
                 refreshing.current = null
@@ -334,7 +338,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
 
     const readHistory = useCallback(async (direction: 'older' | 'newer', beforeApply?: (entries: NativeItemEntry[]) => boolean) => {
         const initialCursor = direction === 'older' ? cursor : newerCursor
-        if (!initialCursor || olderRequest.current) return null
+        if (!initialCursor || olderRequest.current || refreshing.current?.reset) return null
         const generation = historyGeneration.current
         const request = Symbol(`${direction}-page`)
         olderRequest.current = request
@@ -533,7 +537,9 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         const controller = new AbortController()
         let retry: ReturnType<typeof setTimeout> | undefined
         let refreshTimer: ReturnType<typeof setTimeout> | undefined
-        let textTimer: ReturnType<typeof setTimeout> | undefined
+        let textFrame: number | undefined
+        let streamReady = false
+        let lastRefresh = -Infinity
         const streams = liveText.current
         let revalidateHistory = Boolean(cached.current && restoreHistory)
         let settingsAtConnect = settingsRevision.current
@@ -562,20 +568,34 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             // Replace the window and its cursors together. A transient outage
             // must not erase the only visible copy of an in-progress answer.
             flushPendingText.current?.()
-            await latest(true)
+            setCursor(null)
+            setNewerCursor(null)
+            setHasNewer(false)
+            // Retry a failed recovery once. Successful recovery needs no
+            // second read unless a later event invalidates the new window.
+            await latest(true, () => invalidate())
         }
-        const invalidate = () => {
-            if (refreshTimer) return
+        const cancelRefresh = () => {
+            clearTimeout(refreshTimer)
+            refreshTimer = undefined
+        }
+        const invalidate = (delay = REFRESH_DELAY_MS) => {
+            // Replayed starts precede ready. The gap read will cover them.
+            if (revalidateHistory || refreshTimer !== undefined) return
             refreshTimer = setTimeout(() => {
                 refreshTimer = undefined
+                lastRefresh = Date.now()
                 refreshStatus()
                 void latest()
-            }, 750)
+            }, delay)
         }
         const resume = () => {
             if (document.visibilityState !== 'visible') return
-            refreshStatus()
-            void latest()
+            flushPendingText.current?.()
+            // The transport may abort a stale stream on this same event.
+            // Only suppress duplicate wakeups, never real SSE invalidations.
+            if (!streamReady || refreshing.current || seekController.current || Date.now() - lastRefresh < REFRESH_DELAY_MS) return
+            invalidate(50)
         }
         document.addEventListener('visibilitychange', resume)
         const liveInsertion = (turnId: unknown) => {
@@ -585,9 +605,9 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             return (items: NativeItemEntry[]) => following || (attached && items.at(-1)?.turnId === turnId)
         }
         const flushText = () => {
-            if (!textTimer) return
-            clearTimeout(textTimer)
-            textTimer = undefined
+            if (textFrame === undefined) return
+            cancelAnimationFrame(textFrame)
+            textFrame = undefined
             if (!streams.size || (browsingOlder.current && !liveTailIncluded.current)) return
             const live = [...streams.values()]
             setWindow(window => ({ ...window, items: withLiveText(window.items, live) }))
@@ -633,11 +653,18 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                     ...(acceptSettings ? { threadSettings: settings } : {}),
                 }))
                 if (Array.isArray(event.params.requests)) setRequests((event.params.requests as NativeRequest[]).map(request => ({ ...request, receivedAt: Date.now() })))
+                if (streamReady) return
+                streamReady = true
                 if (revalidateHistory) {
                     revalidateHistory = false
+                    cancelRefresh()
+                    lastRefresh = Date.now()
+                    refreshStatus()
                     void readAfterGap()
+                } else {
+                    // The initial REST request can predate the subscription.
+                    invalidate()
                 }
-                invalidate()
                 return
             }
             if (event.method === 'thread/tokenUsage/updated') {
@@ -748,7 +775,9 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                     if (!stream || stream.turnId !== turnId) return
                     streams.set(itemId, { ...stream, itemStreamRevision: tailRevision.current,
                         item: { ...stream.item, text: (stream.item.text ?? '') + delta } })
-                    textTimer ??= setTimeout(flushText, 50)
+                    // The Hub already batches adjacent deltas. Publish them
+                    // on the next paint without a second fixed delay.
+                    textFrame ??= requestAnimationFrame(flushText)
                 }
                 return
             }
@@ -788,8 +817,9 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 flushText()
                 // A read issued during the gap can run ahead of the new
                 // subscription. Revalidate on ready instead.
-                clearTimeout(refreshTimer)
-                refreshTimer = undefined
+                cancelRefresh()
+                streamReady = false
+                refreshQueued.current = false
                 setConnected(false)
                 setRequests([])
                 revalidateHistory = true
@@ -816,8 +846,8 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             refreshing.current = null
             controller.abort()
             clearTimeout(retry)
-            clearTimeout(refreshTimer)
-            clearTimeout(textTimer)
+            cancelRefresh()
+            if (textFrame !== undefined) cancelAnimationFrame(textFrame)
         }
     }, [api, id, enabled, cacheKey, windowKey, restoreHistory, latest, refreshStatus, refreshActiveTurn, seekTurn, setItems, updateLiveTail])
 
