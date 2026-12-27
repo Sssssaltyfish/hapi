@@ -2241,12 +2241,16 @@ function SessionChatInner(props: SessionChatProps) {
         try {
             await props.api.continueCodexTurn(props.session.id, interruptedId)
         } catch (error) {
-            setContinueError(error instanceof Error ? error.message : String(error))
+            const unconfirmed = t('nativeCommands.resumeUnconfirmed')
+            if (error instanceof ApiError && error.status === 409) setContinueError(t('nativeCommands.resumeStale'))
+            else if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+                setContinueError(apiErrorMessage(error, unconfirmed))
+            } else setContinueError(unconfirmed)
         }
         try {
             await props.onRefresh()
-        } catch (error) {
-            setContinueError(previous => previous ?? (error instanceof Error ? error.message : String(error)))
+        } catch {
+            setContinueError(previous => previous ?? t('sessions.refresh.failed.title'))
         } finally {
             setContinuing(false)
         }

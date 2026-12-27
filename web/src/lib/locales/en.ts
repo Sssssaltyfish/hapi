@@ -148,6 +148,8 @@ export default {
   'nativeCommands.planOff': 'Turn off Plan',
   'nativeCommands.pause': 'Pause',
   'nativeCommands.resume': 'Resume',
+  'nativeCommands.resumeStale': 'The conversation changed. This turn can no longer be resumed.',
+  'nativeCommands.resumeUnconfirmed': 'Could not confirm whether Codex resumed. Check the conversation before retrying.',
   'nativeCommands.clear': 'Clear',
   'nativeCommands.updated': 'Codex state updated.',
   'nativeCommands.noGoal': 'No goal is set.',

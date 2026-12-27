@@ -139,6 +139,8 @@ export default {
   'nativeCommands.planOff': 'Выключить Plan',
   'nativeCommands.pause': 'Приостановить',
   'nativeCommands.resume': 'Продолжить',
+  'nativeCommands.resumeStale': 'Состояние чата изменилось. Продолжить этот ход уже нельзя.',
+  'nativeCommands.resumeUnconfirmed': 'Не удалось проверить, продолжил ли Codex работу. Проверьте чат перед повторной попыткой.',
   'nativeCommands.clear': 'Очистить',
   'nativeCommands.updated': 'Состояние Codex обновлено.',
   'nativeCommands.noGoal': 'Цель не задана.',

@@ -148,6 +148,8 @@ export default {
   'nativeCommands.planOff': '关闭 Plan',
   'nativeCommands.pause': '暂停',
   'nativeCommands.resume': '继续',
+  'nativeCommands.resumeStale': '会话状态已变化，无法继续这一轮。',
+  'nativeCommands.resumeUnconfirmed': '未能确认 Codex 是否已继续。请查看会话进度后再决定是否重试。',
   'nativeCommands.clear': '清除',
   'nativeCommands.updated': 'Codex 状态已更新。',
   'nativeCommands.noGoal': '尚未设置目标。',
