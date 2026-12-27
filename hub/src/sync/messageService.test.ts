@@ -757,7 +757,7 @@ describe('MessageService.cancelQueuedMessage race scenarios', () => {
 
             // message-cancelled SSE must have been broadcast
             const cancelled = publisher.events.find(e => e.type === 'message-cancelled')
-            expect(cancelled).toBeDefined()
+            expect(cancelled).toMatchObject({ messageId: msg.id, localId: 'local-a' })
 
             // No messages-consumed for cancelled path (row is deleted, not invoked)
             const consumedCount = publisher.events.filter(e => e.type === 'messages-consumed').length

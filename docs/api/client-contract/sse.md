@@ -18,6 +18,7 @@ Source of truth: `hub/src/web/routes/events.ts`, `hub/src/sse/sseManager.ts`, `h
 |---|---|---|
 | `token` | JWT | Browser `EventSource` cannot set headers, so the auth middleware accepts `?token=` **on this path only** (`hub/src/web/middleware/auth.ts`). Clients that can set headers may use `Authorization: Bearer` instead. |
 | `all` | `true` \| `1` | Global subscription: every event in the token's namespace. |
+| `stateOnly` | `true` \| `1` | Optional for `all=true` without a session or machine filter. Skips ordinary message bodies on both live delivery and replay. |
 | `sessionId` | session id | Session-scoped subscription. |
 | `machineId` | machine id | Machine-scoped subscription (web does not use this). |
 | `visibility` | `visible` \| `hidden` | Initial visibility state. Anything other than the literal `visible` is treated as `hidden` (the default). See [Visibility](#visibility). |
@@ -114,7 +115,7 @@ Any received frame — heartbeat included — counts as activity for the stalene
 
 The reference client holds **two** concurrent connections (`web/src/App.tsx`, `web/src/lib/appSseSubscriptions.ts`):
 
-1. **Global** — `all=true`, alive for the whole app session. Drives the session list, machine list, badges, toasts.
+1. **Global** — `all=true&stateOnly=true`, alive for the whole app session. Drives the session list, machine list, badges, toasts.
 2. **Session** — `sessionId=<open session>`, recreated on every session switch. Drives the open chat.
 
 Hub-side delivery (`SSEManager.shouldSend`):
@@ -127,6 +128,8 @@ Hub-side delivery (`SSEManager.shouldSend`):
 | `message-received`, `scheduled-matured` | `all=true` connections + matching `sessionId` connections |
 | `session-added` / `session-updated` / `session-removed` / `session-ended` / `messages-invalidated` / `messages-consumed` / `messages-dispatching` / `messages-indeterminate` / `messages-requeued` / `message-cancelled` | `all=true` connections + matching `sessionId` connections |
 | `machine-updated`, `machine-agy-models-updated` | `all=true` connections + matching `machineId` connections |
+
+With `stateOnly=true`, the hub skips ordinary `message-received` events and sends scheduled ones with `message.content: null` to trigger a list refresh. Never ingest these notices into a chat window. Older hubs ignore the option and may still send full messages. Clients that need every body can keep using `all=true` alone.
 
 **The global connection must also handle the message-stream events** (`message-received`, `messages-consumed`, `messages-dispatching`, `messages-indeterminate`, `messages-requeued`, `message-cancelled`, `scheduled-matured`): while a session connection is down (reconnect gap) or the session isn't open, the global pipe is the only one alive, and it must still keep queued/optimistic bookkeeping correct — mark local messages consumed, remove cancelled rows, and refresh session-list scheduled counts. The session-scoped connection additionally ingests `message-received` into the message window.
 

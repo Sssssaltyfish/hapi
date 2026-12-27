@@ -821,7 +821,8 @@ export class MessageService {
         this.publisher.emit({
             type: 'message-cancelled',
             sessionId,
-            messageId
+            messageId,
+            localId
         })
 
         return { status: 'cancelled', localId }

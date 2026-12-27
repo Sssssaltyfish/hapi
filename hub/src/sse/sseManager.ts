@@ -7,8 +7,26 @@ export type SSESubscription = {
     id: string
     namespace: string
     all: boolean
+    stateOnly: boolean
     sessionId: string | null
     machineId: string | null
+}
+
+type SSEPayload = { event: SyncEvent; serialized: string }
+type BufferedEvent = SSEPayload & { seq: number; bytes: number; scheduledNotice?: SSEPayload }
+
+// The global list needs a refresh after a scheduled send, even for
+// unopened sessions. Keep the existing wire shape without the body.
+function scheduledNotice(event: SyncEvent): SSEPayload | undefined {
+    if (event.type !== 'message-received' || event.message.scheduledAt == null) return
+    const { id, localId, seq, createdAt, scheduledAt } = event.message
+    const notice: SyncEvent = {
+        type: 'message-received',
+        namespace: event.namespace,
+        sessionId: event.sessionId,
+        message: { id, localId, seq, createdAt, scheduledAt, content: null }
+    }
+    return { event: notice, serialized: JSON.stringify(notice) }
 }
 
 type SSEConnection = SSESubscription & {
@@ -57,7 +75,7 @@ export class SSEManager {
      */
     private readonly epoch = randomUUID().slice(0, 8)
     private nextSeq = 1
-    private readonly eventBuffer: Array<{ seq: number; event: SyncEvent; serialized: string; bytes: number }> = []
+    private readonly eventBuffer: BufferedEvent[] = []
     private eventBufferBytes = 0
     private readonly namespaceTags = new Map<string, string>()
 
@@ -70,6 +88,7 @@ export class SSEManager {
         id: string
         namespace: string
         all?: boolean
+        stateOnly?: boolean
         sessionId?: string | null
         machineId?: string | null
         visibility?: VisibilityState
@@ -83,6 +102,7 @@ export class SSEManager {
             id: options.id,
             namespace: options.namespace,
             all: Boolean(options.all),
+            stateOnly: Boolean(options.all && options.stateOnly && !options.sessionId && !options.machineId),
             sessionId: options.sessionId ?? null,
             machineId: options.machineId ?? null,
             send: options.send,
@@ -112,6 +132,7 @@ export class SSEManager {
             id: subscription.id,
             namespace: subscription.namespace,
             all: subscription.all,
+            stateOnly: subscription.stateOnly,
             sessionId: subscription.sessionId,
             machineId: subscription.machineId,
             resume,
@@ -188,21 +209,33 @@ export class SSEManager {
         }
         const replay: Array<{ event: SyncEvent; eventId: string; serialized: string }> = []
         for (const entry of this.eventBuffer) {
-            if (entry.seq > seq && this.shouldSend(connection, entry.event)) {
+            if (entry.seq <= seq) continue
+            const payload = this.selectPayload(connection, entry)
+            if (payload) {
                 replay.push({
-                    event: entry.event,
+                    event: payload.event,
                     eventId: this.eventIdFor(entry.seq, connection.namespace),
-                    serialized: entry.serialized
+                    serialized: payload.serialized
                 })
             }
         }
         return { resume: 'ok', replay }
     }
 
-    private recordEvent(event: SyncEvent, serialized: string): number {
-        const seq = this.nextSeq++
-        const bytes = serialized.length
-        this.eventBuffer.push({ seq, event, serialized, bytes })
+    private selectPayload(connection: SSEConnection, entry: BufferedEvent): SSEPayload | undefined {
+        if (!this.shouldSend(connection, entry.event)) return
+        if (connection.stateOnly && entry.event.type === 'message-received') {
+            return entry.scheduledNotice
+        }
+        return entry
+    }
+
+    private recordEvent(event: SyncEvent): BufferedEvent {
+        const serialized = JSON.stringify(event)
+        const notice = scheduledNotice(event)
+        const bytes = serialized.length + (notice?.serialized.length ?? 0)
+        const entry = { seq: this.nextSeq++, event, serialized, bytes, scheduledNotice: notice }
+        this.eventBuffer.push(entry)
         this.eventBufferBytes += bytes
         while (
             this.eventBuffer.length > EVENT_BUFFER_CAPACITY
@@ -213,7 +246,7 @@ export class SSEManager {
                 this.eventBufferBytes -= evicted.bytes
             }
         }
-        return seq
+        return entry
     }
 
     unsubscribe(id: string): void {
@@ -264,18 +297,17 @@ export class SSEManager {
         return successCount
     }
 
-    broadcast(event: SyncEvent): void {
-        const serialized = JSON.stringify(event)
-        const seq = this.recordEvent(event, serialized)
-        const eventBytes = serialized.length * 2
+    broadcast(incoming: SyncEvent): void {
+        const entry = this.recordEvent(incoming)
         for (const connection of this.connections.values()) {
-            if (!this.shouldSend(connection, event)) {
-                continue
-            }
+            const payload = this.selectPayload(connection, entry)
+            if (!payload) continue
+            const { event, serialized } = payload
+            const eventBytes = serialized.length * 2
 
             // The id is per-connection: same epoch and seq, but tagged with
             // the receiving namespace so the cursor stays bound to it.
-            const eventId = this.eventIdFor(seq, connection.namespace)
+            const eventId = this.eventIdFor(entry.seq, connection.namespace)
             if (connection.pending) {
                 if (connection.pending.length >= 4096 || connection.pendingBytes + eventBytes > 8 * 1024 * 1024) {
                     this.unsubscribe(connection.id)

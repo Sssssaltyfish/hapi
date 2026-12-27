@@ -115,6 +115,7 @@ export function createEventsRoutes(
                 id: subscriptionId,
                 namespace,
                 all,
+                stateOnly: parseBoolean(query.stateOnly),
                 sessionId: resolvedSessionId,
                 machineId,
                 visibility,

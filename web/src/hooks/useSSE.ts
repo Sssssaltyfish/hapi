@@ -42,6 +42,7 @@ export { applySessionDetailPatch, isNewerVersionedPatch, isRenderIrrelevantSessi
 
 type SSESubscription = {
     all?: boolean
+    stateOnly?: boolean
     sessionId?: string
     machineId?: string
 }
@@ -232,6 +233,9 @@ function buildEventsUrl(
     params.set('visibility', visibility)
     if (subscription.all) {
         params.set('all', 'true')
+        if (subscription.stateOnly) {
+            params.set('stateOnly', 'true')
+        }
     }
     if (subscription.sessionId) {
         params.set('sessionId', subscription.sessionId)
@@ -322,9 +326,11 @@ export function useSSE(options: {
     const subscription = options.subscription ?? {}
     const scope = options.scope ?? 'full'
 
+    const stateOnly = scope === 'global' && Boolean(subscription.stateOnly)
+
     const subscriptionKey = useMemo(() => {
-        return `${scope}|${subscription.all ? '1' : '0'}|${subscription.sessionId ?? ''}|${subscription.machineId ?? ''}`
-    }, [scope, subscription.all, subscription.sessionId, subscription.machineId])
+        return `${scope}|${stateOnly ? 'state' : 'full'}|${subscription.all ? '1' : '0'}|${subscription.sessionId ?? ''}|${subscription.machineId ?? ''}`
+    }, [scope, stateOnly, subscription.all, subscription.sessionId, subscription.machineId])
 
     useEffect(() => {
         if (!options.enabled) {
@@ -355,7 +361,7 @@ export function useSSE(options: {
             : null
         const url = buildEventsUrl(options.baseUrl, options.token, {
             ...subscription,
-            sessionId: subscription.sessionId ?? undefined
+            stateOnly
         }, getVisibilityState(), resumeCursor)
         const eventSource = new EventSource(url)
         let disconnectNotified = false
@@ -929,39 +935,11 @@ export function useSSE(options: {
                 queueSessionListInvalidation()
             }
 
-            if (scope === 'global' && MESSAGE_STREAM_EVENT_TYPES.has(event.type)) {
-                if (event.type === 'message-received' && event.message.scheduledAt != null) {
-                    queueSessionListInvalidation()
-                }
-                if (
-                    event.type === 'message-cancelled'
-                    || event.type === 'messages-consumed'
-                    || event.type === 'messages-indeterminate'
-                    || event.type === 'messages-requeued'
-                    || event.type === 'scheduled-matured'
-                ) {
-                    queueSessionListInvalidation()
-                }
-                // The global `all` subscription also receives message-stream events.
-                // Session-scoped SSE normally drives the message window, but during
-                // reconnect gaps or while another session is selected, only the global
-                // connection may be alive — still clear the queued bar / optimistic rows.
-                if (event.type === 'messages-consumed') {
-                    markMessagesConsumed(event.sessionId, event.localIds, event.invokedAt, event.steered)
-                }
-                if (event.type === 'messages-indeterminate') {
-                    event.dispatching
-                        ? markMessagesDispatching(event.sessionId, event.localIds)
-                        : markMessagesIndeterminate(event.sessionId, event.localIds)
-                }
-                if (event.type === 'messages-requeued') {
-                    markMessagesRequeued(event.sessionId, event.localIds)
-                }
-                if (event.type === 'message-cancelled') {
-                    removeOptimisticMessage(event.sessionId, event.messageId)
-                }
-                onEventRef.current(event)
-                return
+            // The global stream keeps queue state current even for unopened
+            // sessions. Older hubs can still send full message echoes here.
+            if (isGlobalScopedMessageStreamEvent(scope, event.type)
+                && (event.type !== 'message-received' || event.message.scheduledAt != null)) {
+                queueSessionListInvalidation()
             }
 
             if (event.type === 'messages-consumed') {
@@ -979,12 +957,12 @@ export function useSSE(options: {
             }
 
             if (event.type === 'message-cancelled') {
-                // Remove the cancelled message from the store. If the local
-                // optimistic removal already cleared it, this is a no-op.
-                removeOptimisticMessage(event.sessionId, event.messageId)
+                // A cancellation on another device can precede the local
+                // echo, when the optimistic row only knows its local id.
+                removeOptimisticMessage(event.sessionId, event.localId ?? event.messageId)
             }
 
-            if (event.type === 'message-received') {
+            if (scope === 'full' && event.type === 'message-received') {
                 ingestIncomingMessages(event.sessionId, [event.message])
             }
 

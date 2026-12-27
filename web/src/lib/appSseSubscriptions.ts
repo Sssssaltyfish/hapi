@@ -1,5 +1,6 @@
 export type AppGlobalSseSubscription = {
     all: true
+    stateOnly: true
 }
 
 export type AppSessionSseSubscription = {
@@ -7,7 +8,7 @@ export type AppSessionSseSubscription = {
 }
 
 export function getAppGlobalSseSubscription(): AppGlobalSseSubscription {
-    return { all: true }
+    return { all: true, stateOnly: true }
 }
 
 export function getAppSessionSseSubscription(

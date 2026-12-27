@@ -6,6 +6,8 @@ import type { SessionSummary } from '@/types/api'
 import type { Session } from '@/types/api'
 import { readSessionWithLiveUpdates } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
+import { getAppGlobalSseSubscription } from '@/lib/appSseSubscriptions'
+import { appendOptimisticMessage, clearMessageWindow, getMessageWindowState } from '@/lib/message-window-store'
 import { reconcileDelayedListSession } from '@/lib/sessionPatch'
 import { findLatestCompletedBoundaryId } from '@/lib/assistant-runtime'
 import type { VisibleChatBlock } from '@/chat/toolGroups'
@@ -62,6 +64,8 @@ class FakeEventSource {
 }
 
 function renderUseSSE(options?: {
+    scope?: 'global' | 'full'
+    sessionId?: string
     onDisconnect?: (reason: string) => void
 }) {
     const queryClient = new QueryClient()
@@ -71,7 +75,10 @@ function renderUseSSE(options?: {
         enabled: true,
         token: 'test-token',
         baseUrl: 'http://hub.test',
-        subscription: { all: true },
+        scope: options?.scope,
+        subscription: options?.scope === 'global'
+            ? getAppGlobalSseSubscription()
+            : options?.sessionId ? { sessionId: options.sessionId } : { all: true },
         onEvent: () => {},
         onDisconnect: options?.onDisconnect
     }), { wrapper })
@@ -180,7 +187,7 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
     })
 })
 
-describe('useSSE scratchlist status invalidation', () => {
+describe('useSSE invalidations', () => {
     beforeEach(() => {
         vi.useFakeTimers()
         FakeEventSource.instances = []
@@ -190,6 +197,74 @@ describe('useSSE scratchlist status invalidation', () => {
     afterEach(() => {
         vi.unstubAllGlobals()
         vi.useRealTimers()
+    })
+
+    it('keeps unopened queues current without inserting scheduled notices or old-hub echoes', () => {
+        const sessionId = 'unopened'
+        const { unmount, queryClient } = renderUseSSE({ scope: 'global' })
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined)
+        const source = FakeEventSource.instances[0]!
+        const params = new URL(source.url).searchParams
+        expect(params.get('stateOnly')).toBe('true')
+        expect(params.get('all')).toBe('true')
+        const message = { id: 'server', seq: 2, localId: 'a', createdAt: 100, content: 'original' }
+        const rows = () => getMessageWindowState(sessionId).messages
+        try {
+            act(() => {
+                source.simulateMessage({ type: 'message-received', sessionId, message })
+                vi.advanceTimersByTime(20)
+            })
+            expect(rows()).toHaveLength(0)
+            expect(invalidate).not.toHaveBeenCalled()
+
+            appendOptimisticMessage(sessionId, { ...message, id: 'a', seq: null, invokedAt: null })
+            act(() => {
+                source.simulateMessage({
+                    type: 'message-received', sessionId, message: { ...message, scheduledAt: 500, content: null }
+                })
+                vi.advanceTimersByTime(20)
+            })
+            expect(rows()).toMatchObject([{ id: 'a', content: 'original' }])
+            expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.sessions })
+
+            const receipt = { sessionId, localIds: ['a'] }
+            source.simulateMessage({ type: 'messages-indeterminate', ...receipt, dispatching: true })
+            expect(rows()[0]?.deliveryPending).toBe(true)
+            source.simulateMessage({ type: 'messages-requeued', ...receipt })
+            expect(rows()[0]?.deliveryPending).toBeUndefined()
+            source.simulateMessage({ type: 'messages-consumed', ...receipt, invokedAt: 510 })
+            expect(rows()[0]?.invokedAt).toBe(510)
+
+            appendOptimisticMessage(sessionId, { ...message, id: 'b', localId: 'b', seq: null, invokedAt: null })
+            source.simulateMessage({ type: 'message-cancelled', sessionId, messageId: 'server-b', localId: 'b' })
+            expect(rows().map(row => row.localId)).toEqual(['a'])
+        } finally {
+            unmount()
+            clearMessageWindow(sessionId)
+        }
+    })
+
+    it('merges the full session echo after a global acknowledgement', () => {
+        const sessionId = 'selected'
+        const global = renderUseSSE({ scope: 'global' })
+        const chat = renderUseSSE({ scope: 'full', sessionId })
+        const [state, full] = FakeEventSource.instances
+        const message = { id: 'a', localId: 'a', seq: null, createdAt: 100, content: 'draft', invokedAt: null }
+        try {
+            expect(new URL(full!.url).searchParams.has('stateOnly')).toBe(false)
+            appendOptimisticMessage(sessionId, message)
+            state!.simulateMessage({ type: 'messages-consumed', sessionId, localIds: ['a'], invokedAt: 110 })
+            full!.simulateMessage({
+                type: 'message-received', sessionId, message: { ...message, id: 'stored', seq: 1, content: 'canonical' }
+            })
+            expect(getMessageWindowState(sessionId).messages).toMatchObject([
+                { id: 'stored', content: 'canonical', invokedAt: 110 }
+            ])
+        } finally {
+            global.unmount()
+            chat.unmount()
+            clearMessageWindow(sessionId)
+        }
     })
 
     it('invalidates both the session scratchlist and batch status queries', () => {

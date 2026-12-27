@@ -96,6 +96,48 @@ describe('GET /api/events replay', () => {
         expect(frames[2]?.data.sessionId).toBe('s2')
     })
 
+    it('keeps bodies on the session and legacy streams while replaying global state only', async () => {
+        const manager = new SSEManager(0, new VisibilityTracker())
+        const app = buildApp(manager)
+        const state = await openStream(app, '&stateOnly=true')
+        const legacy = await openStream(app, '')
+        const base = { namespace: 'ns-test', sessionId: 's1' }
+        const sessionBodies: unknown[] = []
+        manager.subscribe({
+            id: 'selected', ...base, stateOnly: true,
+            send: event => {
+                if (event.type === 'message-received') sessionBodies.push(event.message.content)
+            },
+            sendHeartbeat: () => {}
+        })
+
+        const message = { id: 'm1', localId: null, seq: 1, createdAt: 100, content: 'ordinary body' }
+        const scheduled = { ...message, id: 'm2', seq: 2, localId: 'pending', scheduledAt: 200, content: 'scheduled body' }
+        manager.broadcast({ type: 'session-updated', ...base, data: { contentRevision: 7 } })
+        manager.broadcast({ type: 'message-received', ...base, message })
+        manager.broadcast({ type: 'message-received', ...base, message: scheduled })
+        manager.broadcast({ type: 'message-received', ...base, namespace: 'other', message: scheduled })
+        manager.broadcast({ type: 'scheduled-matured', ...base })
+        manager.broadcast({ type: 'messages-consumed', ...base, localIds: ['pending'], invokedAt: 210 })
+
+        const [frames, full] = await Promise.all([collectFrames(state, 5), collectFrames(legacy, 6)])
+        expect(frames.slice(1).map(frame => frame.data)).toEqual([
+            { type: 'session-updated', ...base, data: { contentRevision: 7 } },
+            { type: 'message-received', ...base, message: { ...scheduled, content: null } },
+            { type: 'scheduled-matured', ...base },
+            { type: 'messages-consumed', ...base, localIds: ['pending'], invokedAt: 210 }
+        ])
+        expect(full[2]?.data.message).toEqual(message)
+        expect(full[3]?.data.message).toEqual(scheduled)
+        expect(sessionBodies).toEqual([message.content, scheduled.content])
+
+        const cursor = encodeURIComponent(frames[1]!.id!)
+        const replay = await collectFrames(await openStream(app, `&stateOnly=true&lastEventId=${cursor}`), 4)
+        expect(replay[0]?.data.data).toMatchObject({ resume: 'ok' })
+        expect(replay.slice(1)).toEqual(frames.slice(2))
+        manager.stop()
+    })
+
     it('reconnect with lastEventId replays the missed events before live traffic', async () => {
         const manager = new SSEManager(0, new VisibilityTracker())
         const app = buildApp(manager)
