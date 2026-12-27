@@ -6,6 +6,7 @@ import { createCodexNativeRoutes } from '../web/routes/codexNative'
 import type { WebAppEnv } from '../web/middleware/auth'
 
 class FakeConnection {
+    constructor(private readonly timeline?: string[]) {}
     async connect(): Promise<void> {}
     listeners = new Set<(event: NativeEvent) => void>()
     requests = new Map()
@@ -29,6 +30,7 @@ class FakeConnection {
         return { resolved: true, alreadyResolved: false }
     }
     async request(method: string, params: unknown): Promise<unknown> {
+        this.timeline?.push(method)
         this.calls.push({ method, params })
         if (method === 'thread/start')
             return {
@@ -99,16 +101,17 @@ class FakeConnection {
 }
 function fixture(setup?: (client: FakeConnection) => void) {
     const clients: FakeConnection[] = []
+    const timeline: string[] = []
     const service = new NativeService(
         { endpoint: 'unix:///existing.sock', namespace: 'owner' },
         () => {
-            const client = new FakeConnection()
+            const client = new FakeConnection(timeline)
             setup?.(client)
             clients.push(client)
             return client as unknown as NativeConnection
         }
     )
-    return { service, clients }
+    return { service, clients, timeline }
 }
 function routes(service: NativeService, namespace: string) {
     const app = new Hono<WebAppEnv>()
@@ -119,6 +122,98 @@ function routes(service: NativeService, namespace: string) {
     app.route('/api', createCodexNativeRoutes(service))
     return app
 }
+
+test('parallel native reads share initialization and route out-of-order replies only within one service', async () => {
+    const initialized: string[] = []
+    const server = Bun.serve<{ auth: string; held?: number }>({
+        hostname: '127.0.0.1', port: 0,
+        fetch(request, server) {
+            if (server.upgrade(request, { data: { auth: request.headers.get('authorization') ?? '' } })) return
+            return new Response(null, { status: 400 })
+        },
+        websocket: {
+            message(socket, data) {
+                const { id, method, params } = JSON.parse(String(data))
+                if (method === 'initialized') return
+                if (method === 'initialize') initialized.push(socket.data.auth)
+                if (params?.path === '/missing') {
+                    socket.send(JSON.stringify({ id, error: { code: -32000, message: 'missing file' } }))
+                    return
+                }
+                if (params?.threadId === 'first') {
+                    socket.data.held = id
+                    return
+                }
+                socket.send(JSON.stringify({ id, result: { owner: socket.data.auth, thread: params?.threadId } }))
+                if (socket.data.held !== undefined) {
+                    socket.send(JSON.stringify({ id: socket.data.held, result: { thread: 'first' } }))
+                    socket.data.held = undefined
+                }
+            }
+        }
+    })
+    const endpoint = `ws://127.0.0.1:${server.port}`
+    const a = new NativeService({ endpoint, namespace: 'a', token: 'a' })
+    const b = new NativeService({ endpoint, namespace: 'b', token: 'b' })
+    try {
+        const ids = ['first', ...Array.from({ length: 63 }, (_, index) => String(index))]
+        const batch = Promise.all(ids.map(id => a.readThread(id)))
+        await expect(a.readThread('overflow')).rejects.toThrow('request limit')
+        expect(await batch).toEqual(ids.map(thread => thread === 'first' ? { thread } : { owner: 'Bearer a', thread }))
+        await expect(a.call('fs/getMetadata', { path: '/missing' })).rejects.toThrow('missing file')
+        expect(await a.call('fs/getMetadata', { path: '/file' })).toEqual({ owner: 'Bearer a' })
+        expect(await b.readThread('second')).toEqual({ owner: 'Bearer b', thread: 'second' })
+        expect(initialized).toEqual(['Bearer a', 'Bearer b'])
+    } finally {
+        a.dispose()
+        b.dispose()
+        server.stop(true)
+    }
+})
+
+test('a broadcast auth request drains existing reads without answering or reusing the old connection', async () => {
+    let replies = 0
+    const { service, clients } = fixture(client => {
+        client.reply = async () => { replies++; return { resolved: true, alreadyResolved: false } }
+    })
+    try {
+        const pending = Array.from({ length: 63 }, (_, i) => service.readThread(String(i)))
+        const reader = clients[0]
+        reader.emit({ method: 'hapi/request', params: { id: 7, method: 'account/chatgptAuthTokens/refresh' } })
+        expect(reader.closed).toBe(false)
+        const next = service.readThread('c')
+        expect(clients).toHaveLength(2)
+        await expect(service.readThread('overflow')).rejects.toThrow('request limit')
+        await Promise.all([...pending, next])
+        expect(reader.closed).toBe(true)
+        await service.readThread('d')
+        expect(clients[1].calls).toHaveLength(2)
+        expect(replies).toBe(0)
+    } finally {
+        service.dispose()
+    }
+})
+
+test('unexpected requests retire only the idle reader and failed writes are never replayed', async () => {
+    const { service, clients } = fixture(client => { client.steerFailure = 'unknown outcome' })
+    const release = await service.subscribe('live', () => {})
+    try {
+        await service.readThread('other')
+        clients[1].emit({ method: 'hapi/request', params: { id: 1, method: 'item/commandExecution/requestApproval' } })
+        expect(clients[1].closed).toBe(true)
+        await service.readThread('other')
+        await expect(service.control('live', 'turn/steer', {})).rejects.toThrow('unknown outcome')
+        await service.readThread('other')
+        expect(clients.map(client => client.calls.map(call => call.method))).toEqual([
+            ['thread/resume'], ['thread/read'], ['thread/read', 'thread/read'], ['turn/steer'],
+        ])
+        expect(clients.map(client => client.closed)).toEqual([false, true, false, true])
+    } finally {
+        release()
+        service.dispose()
+    }
+    expect(clients.every(client => client.closed)).toBe(true)
+})
 
 test('the reply HTTP response waits for native resolution', async () => {
     let received!: () => void, resolve!: () => void
@@ -541,7 +636,7 @@ describe('native bridge boundaries', () => {
         clients[0].close()
     })
     test('ordinary queued input relies on native automatic scheduling without a racy explicit start', async () => {
-        const { service, clients } = fixture()
+        const { service, clients, timeline } = fixture()
         const response = await routes(service, 'owner').request(
             '/api/codex-native/threads/thread/messages',
             {
@@ -554,7 +649,9 @@ describe('native bridge boundaries', () => {
             queuedSubmission: { id: 'queued' },
             accepted: true,
         })
-        expect(clients.flatMap((c) => c.calls).map((c) => c.method)).toEqual([
+        // The same reader handles metadata both before and after the queue write.
+        expect(clients).toHaveLength(3)
+        expect(timeline).toEqual([
             'thread/items/list',
             'thread/queue/list',
             'thread/queue/add',

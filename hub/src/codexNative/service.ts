@@ -6,7 +6,7 @@ import { splitCodexInputContext } from '@hapi/protocol/codexInputContext'
 import { continueCodexTurn, supportsCodexContinuation, CodexGuardianDenials, codexRecap, codexSideQuestion, codexTitle, type CodexStructuredRequestTransport } from '@hapi/protocol/codexManagement'
 import { SideQuestions, type SideQuestionRequest } from '@hapi/protocol/sideQuestion'
 import { messageInput, mentionSuggestions } from './mentions'
-import { NativeConnection, record, text, type NativeEvent, type NativeRecord, type NativeReplyResult } from './transport'
+import { NATIVE_REQUEST_LIMIT, NativeConnection, NativeRpcError, record, text, type NativeEvent, type NativeRecord, type NativeReplyResult } from './transport'
 import { NativeLiveText } from './liveText'
 import { listDaemonProjects, projectMemberships } from './projects'
 import { DesktopWorkspaceLookup, type DesktopWorkspaceState } from './desktopWorkspaces'
@@ -58,6 +58,28 @@ type Subscription = {
     autoTitle?: { run?: AbortController }
     autoTitleWrite?: Promise<unknown>
 }
+type Reader = {
+    client: NativeConnection
+    active: number
+    idle?: ReturnType<typeof setTimeout>
+}
+// Only independent reads that never attach a thread or need a server request.
+// Full histories and file contents can be large enough to stall other readers.
+function canShareReader(method: string, params: unknown): boolean {
+    switch (method) {
+        case 'thread/read': return record(params).includeTurns === false
+        case 'thread/turns/list': return record(params).itemsView === 'notLoaded'
+        case 'thread/list': return record(params).useStateDbOnly === true
+        case 'thread/queue/list':
+        case 'project/list':
+        case 'project/read':
+        case 'model/list':
+        case 'fs/getMetadata':
+        case 'fs/readDirectory':
+            return true
+        default: return false
+    }
+}
 type RecapResult = Extract<NativeCommandResult, { command: 'recap' }>
 type RecapRun = {
     controller: AbortController
@@ -106,7 +128,11 @@ export function fallbackThread(thread: NativeRecord): boolean {
     )
 }
 export class NativeService {
+    private disposed = false
+    private reader?: Reader
+    private activeReads = 0
     dispose(): void {
+        this.disposed = true
         this.sideQuestions.dispose()
         for (const run of this.recapRuns.values()) run.controller.abort()
         this.invalidateDesktopWorkspaces()
@@ -153,6 +179,8 @@ export class NativeService {
         private createConnection = (maxPayload?: number) => new NativeConnection(config.endpoint!, config.token, maxPayload)
     ) {}
     private connection(maxPayload?: number): NativeConnection {
+        if (this.disposed) throw new Error('Native machine connection changed')
+        if (this.connections.size >= 64 && this.reader?.active === 0) this.reader.client.close()
         if (this.connections.size >= 64) throw new Error('Native connection limit reached')
         const client = this.createConnection(maxPayload)
         this.connections.add(client)
@@ -171,12 +199,54 @@ export class NativeService {
     async call(method: string, params: unknown, deadline?: number, maxPayload?: number): Promise<unknown> {
         if (deadline !== undefined)
             return this.withConnection((client) => client.request(method, params), deadline, maxPayload)
+        if (maxPayload === undefined && canShareReader(method, params)) return this.read(method, params)
         const client = this.connection(maxPayload)
         try {
             return await client.request(method, params)
         } finally {
             client.close()
         }
+    }
+    private async read(method: string, params: unknown): Promise<unknown> {
+        // Count handshake waiters and reads still draining on retired sockets.
+        if (this.activeReads >= NATIVE_REQUEST_LIMIT) throw new Error('Native request limit reached')
+        // Publish before the first await. NativeConnection shares its initialize
+        // promise and correlates concurrent replies by JSON-RPC id.
+        const reader = this.reader ??= this.createReader()
+        clearTimeout(reader.idle)
+        this.activeReads++
+        reader.active++
+        try {
+            return await reader.client.request(method, params)
+        } catch (error) {
+            // An RPC error is still a valid reply. Retire on transport failure only.
+            if (!(error instanceof NativeRpcError) && this.reader === reader) this.reader = undefined
+            throw error
+        } finally {
+            this.activeReads--
+            if (--reader.active === 0) {
+                if (this.reader !== reader) reader.client.close()
+                else {
+                    reader.idle = setTimeout(() => reader.client.close(), 10_000)
+                    reader.idle.unref()
+                }
+            }
+        }
+    }
+    private createReader(): Reader {
+        const reader: Reader = { client: this.connection(), active: 0 }
+        reader.client.listeners.add(event => {
+            if (event.method !== 'hapi/request' && event.method !== 'hapi/disconnected') return
+            clearTimeout(reader.idle)
+            if (this.reader === reader) this.reader = undefined
+            if (event.method === 'hapi/request') {
+                // The daemon may broadcast auth refreshes to every client. Never
+                // answer from a reader. Let the last in-flight read close it.
+                reader.client.requests.clear()
+                if (reader.active === 0) reader.client.close()
+            }
+        })
+        return reader
     }
     async withConnection<T>(
         action: (client: NativeConnection) => Promise<T>,

@@ -15,6 +15,9 @@ export interface NativeSocket {
     terminate(): void
 }
 export const NATIVE_PAYLOAD_LIMIT_ERROR = 'Native response exceeded the WebSocket payload limit'
+export const NATIVE_REQUEST_LIMIT = 64
+/** A daemon error response to an RPC on an already initialized socket. */
+export class NativeRpcError extends Error {}
 export const record = (value: unknown): NativeRecord =>
     value !== null && typeof value === 'object' && !Array.isArray(value)
         ? (value as NativeRecord)
@@ -138,7 +141,9 @@ export class NativeConnection {
             clearTimeout(pending.timer)
             if (message.error) {
                 const error = record(message.error)
-                pending.reject(Object.assign(new Error(text(error.message) ?? 'Native request failed'), {
+                // A failed initialize leaves connect() rejected and cannot be reused.
+                const ResponseError = this.rejectReady ? Error : NativeRpcError
+                pending.reject(Object.assign(new ResponseError(text(error.message) ?? 'Native request failed'), {
                     code: error.code,
                     data: error.data,
                 }))
@@ -176,7 +181,7 @@ export class NativeConnection {
     private rawRequest(method: string, params: unknown): Promise<unknown> {
         if (this.disposed || this.socket?.readyState !== WebSocket.OPEN)
             return Promise.reject(new Error('Native connection unavailable'))
-        if (this.pending.size >= 64)
+        if (this.pending.size >= NATIVE_REQUEST_LIMIT)
             return Promise.reject(new Error('Native request limit reached'))
         const id = ++this.sequence
         return new Promise((resolve, reject) => {
