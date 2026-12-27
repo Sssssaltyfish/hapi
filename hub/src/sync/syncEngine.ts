@@ -5464,6 +5464,10 @@ export class SyncEngine {
         return { sessionId: child.id }
     }
 
+    async continueCodexTurn(sessionId: string, turnId: string): Promise<boolean> {
+        return this.rpcGateway.continueCodexTurn(sessionId, turnId)
+    }
+
     async implementCodexPlan(sessionId: string, namespace: string, planId: string): Promise<ImplementCodexPlanResult> {
         const access = this.sessionCache.resolveSessionAccess(sessionId, namespace)
         if (!access.ok || !access.session.active || access.session.metadata?.flavor !== 'codex'

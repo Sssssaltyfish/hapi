@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { settingsMatch as nativeModeSettingsMatch } from '@hapi/protocol/nativeSettings.server'
 import type { CodexThreadCommand, NativeCommandResult } from '@hapi/protocol/codexThreadCommands'
 import { splitCodexInputContext } from '@hapi/protocol/codexInputContext'
-import { CodexGuardianDenials, codexRecap, codexSideQuestion, codexTitle, type CodexStructuredRequestTransport } from '@hapi/protocol/codexManagement'
+import { continueCodexTurn, supportsCodexContinuation, CodexGuardianDenials, codexRecap, codexSideQuestion, codexTitle, type CodexStructuredRequestTransport } from '@hapi/protocol/codexManagement'
 import { SideQuestions, type SideQuestionRequest } from '@hapi/protocol/sideQuestion'
 import { messageInput, mentionSuggestions } from './mentions'
 import { NativeConnection, record, text, type NativeEvent, type NativeRecord, type NativeReplyResult } from './transport'
@@ -133,6 +133,7 @@ export class NativeService {
         this.desktopAccess = access
     }
     private connections = new Set<NativeConnection>()
+    private continuing = new Set<string>()
     private commandRuns = new Map<string, Promise<unknown>>()
     private recapRuns = new Map<string, RecapRun>()
     private recapRequests = new Map<string, RecapRun>()
@@ -663,6 +664,34 @@ export class NativeService {
         clearTimeout(entry.timer)
         entry.users++
         return entry
+    }
+    async turnControlState(threadId: string): Promise<{ activeTurn: NativeRecord | null; interruptedTurnId?: string }> {
+        const entry = this.subscriptions.get(threadId)
+        if (entry?.empty) return { activeTurn: null }
+        return this.withConnection(async client => {
+            const state = record(await client.request('thread/read', { threadId, includeTurns: false }))
+            const status = record(record(state.thread).status).type
+            if (status !== 'active' && (status !== 'idle' || !supportsCodexContinuation(client.initialization?.userAgent)))
+                return { activeTurn: null }
+            const page = record(await client.request('thread/turns/list', {
+                threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
+            }))
+            const turn = record(Array.isArray(page.data) ? page.data[0] : undefined)
+            if (status === 'idle' && turn.status === 'interrupted' && typeof turn.id === 'string')
+                return { activeTurn: null, interruptedTurnId: turn.id }
+            return { activeTurn: status === 'active' && turn.status === 'inProgress' ? turn : null }
+        })
+    }
+    async continueTurn(threadId: string, turnId: string): Promise<boolean> {
+        if (this.continuing.has(threadId)) return false
+        this.continuing.add(threadId)
+        try {
+            return await this.withConnection(client => supportsCodexContinuation(client.initialization?.userAgent)
+                ? continueCodexTurn((method, params) => client.request(method, params), threadId, turnId)
+                : Promise.resolve(false))
+        } finally {
+            this.continuing.delete(threadId)
+        }
     }
     async resumeQueuedThread(threadId: string): Promise<void> {
         const existing = this.subscriptions.get(threadId)

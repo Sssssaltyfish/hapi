@@ -35,7 +35,7 @@ vi.mock('../codexAppServerClient', () => ({
         setServerRequestHandler(handler: (request: NativeRequest) => void) { this.serverRequest = handler; }
         respond(id: string | number, result: unknown) { this.responses.push({ id, result }); }
         async connect() {}
-        async initialize() { this.initialized = true; }
+        async initialize() { this.initialized = true; return { userAgent: 'hapi/0.180.0-alpha.5' }; }
         isInitialized() { return this.initialized; }
         async listSkills() { return { data: [] }; }
         async disconnect() { this.initialized = false; }
@@ -1214,6 +1214,20 @@ describe('shared root Abort retains the native queue (control: no drain/resume p
         expect(f.native.queue.length).toBe(1);
 
         f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'turn-1', status: 'interrupted' } });
+    });
+
+    it('restores the interrupted turn control from history and clears it on a new turn', async () => {
+        const f = await fixture({ turns: [{ id: 'paused', status: 'interrupted', items: [] }] });
+        Object.assign(f.native.thread, { status: { type: 'idle' } });
+        await f.root.activate();
+        expect(f.state().codexInterruptedTurnId).toBe('paused');
+        const request = vi.spyOn(f.root.client, 'request');
+        const start = f.rpc.get(RPC_METHODS.ContinueCodexTurn)!;
+        expect(await start({ turnId: 'older' })).toBe(false);
+        f.native.notify('turn/started', { threadId: 'thread', turn: { id: 'new' } });
+        expect(f.state().codexInterruptedTurnId).toBeNull();
+        expect(await start({ turnId: 'paused' })).toBe(false);
+        expect(request.mock.calls.some(([method]) => method === 'turn/start')).toBe(false);
     });
 
     it('does not call turn/interrupt when no turn is active, and leaves the queue untouched', async () => {

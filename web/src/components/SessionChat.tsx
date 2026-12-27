@@ -2228,6 +2228,25 @@ function SessionChatInner(props: SessionChatProps) {
         }
     }, [setServiceTier, props.onRefresh, haptic])
 
+    const [continuing, setContinuing] = useState(false)
+    const [continueError, setContinueError] = useState<string | null>(null)
+    const interruptedId = agentFlavor === 'codex' && props.session.active && !props.session.thinking
+        ? props.session.agentState?.codexInterruptedTurnId : null
+    const handleContinue = interruptedId ? async () => {
+        if (continuing || isAborting || props.isSending) return
+        setContinuing(true)
+        setContinueError(null)
+        try {
+            await props.api.continueCodexTurn(props.session.id, interruptedId)
+        } catch (error) {
+            setContinueError(error instanceof Error ? error.message : String(error))
+        } finally {
+            setContinuing(false)
+            void props.onRefresh()
+        }
+    } : undefined
+    useEffect(() => { setContinueError(null) }, [interruptedId, props.session.id])
+
     // Abort handler
     const handleAbort = useCallback(async () => {
         await abortSession()
@@ -2667,7 +2686,7 @@ function SessionChatInner(props: SessionChatProps) {
                         isSyncingTail={props.isSyncingTail}
                         isCatchingUpFromCache={props.isCatchingUpFromCache}
                         cachedTailFirstFrame={props.cachedTailFirstFrame}
-                        messagesWarning={props.messagesWarning}
+                        messagesWarning={continueError || props.messagesWarning}
                         hasMoreMessages={props.hasMoreMessages}
                         hasMoreNewerMessages={props.hasMoreNewerMessages}
                         onLoadContextNewer={props.onLoadContextNewer}
@@ -2799,7 +2818,8 @@ function SessionChatInner(props: SessionChatProps) {
                         sessionId={props.session.id}
                         canRestoreAttachments={props.session.active}
                         quoteInputFormat={resolveQuoteInputCapability(props.session.metadata).format}
-                        isAborting={isAborting}
+                        isAborting={isAborting || continuing}
+                        onContinueTurn={handleContinue}
                         attachmentsEnabled={attachmentAdapter !== undefined}
                         onUploadDraftSnapshot={(text, attachments) => {
                             uploadDraftSnapshotRef.current = { text, attachments }

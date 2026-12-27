@@ -89,6 +89,7 @@ export const RPC_METHODS = {
     UsageQueryTest: 'usage-query-test',
     UsageQuery: 'usage-query',
     ClearConversation: 'clear-conversation',
+    ContinueCodexTurn: 'continue-codex-turn',
     ImplementCodexPlan: 'implement-codex-plan',
     BridgeModelError: 'bridge-model-error',
     CodexGoalControl: 'codex-goal-control',

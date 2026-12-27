@@ -333,6 +333,7 @@ export function HappyComposer(props: {
     attachmentsDisabled?: boolean
     disabled?: boolean
     isAborting?: boolean
+    onContinueTurn?: () => void
     permissionMode?: PermissionMode
     availablePermissionModes?: readonly PermissionMode[]
     concurrentClients?: boolean
@@ -2845,7 +2846,8 @@ export function HappyComposer(props: {
                                 terminalLabel={terminalLabel}
                                 onTerminal={onTerminal ?? (() => {})}
                                 showAbortButton={showAbortButton}
-                                abortDisabled={abortDisabled}
+                                abortDisabled={props.onContinueTurn ? controlsDisabled || isAborting : abortDisabled}
+                                onContinueTurn={props.onContinueTurn}
                                 isAborting={isAborting}
                                 onAbort={handleAbort}
                                 showSwitchButton={showSwitchButton}

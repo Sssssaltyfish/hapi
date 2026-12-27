@@ -12,6 +12,32 @@ const record = (value: unknown): RecordValue => value !== null && typeof value =
     ? value as RecordValue : {}
 const string = (value: unknown): string | undefined => typeof value === 'string' && value.length > 0 ? value : undefined
 
+// Desktop gates turnTrigger at 0.150.0-alpha.10. Unknown daemons keep Stop only.
+export function supportsCodexContinuation(userAgent: unknown): boolean {
+    const version = typeof userAgent === 'string'
+        ? /^\S+?\/(\d+)\.(\d+)\.(\d+)(?:-alpha\.(\d+))?/.exec(userAgent) : null
+    if (!version) return false
+    const [, major, minor, patch, alpha] = version
+    return Number(major) > 0 || Number(minor) > 150 ||
+        (Number(minor) === 150 && (Number(patch) > 0 || !alpha || Number(alpha) >= 10))
+}
+
+// Resume a specific interruption only. Never turn a stale click into a steer,
+// a queued user message or a retry after an ambiguous transport failure.
+export async function continueCodexTurn(request: Request, threadId: string, turnId: string): Promise<boolean> {
+    const state = record(await request('thread/read', { threadId, includeTurns: false }))
+    if (record(record(state.thread).status).type !== 'idle') return false
+    const queue = record(await request('thread/queue/list', { threadId, limit: 1 }))
+    if (!Array.isArray(queue.data) || queue.data.length) return false
+    const page = record(await request('thread/turns/list', {
+        threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
+    }))
+    const last = record(Array.isArray(page.data) ? page.data[0] : null)
+    if (last.id !== turnId || last.status !== 'interrupted') return false
+    await request('turn/start', { threadId, input: [], turnTrigger: 'resume_interrupted_task' })
+    return true
+}
+
 export type CodexDenial = { reviewId: string; turnId: string; action: RecordValue; rationale: string | null }
 
 /** Retain only daemon-observed denials. A browser may identify a review, never author its action. */

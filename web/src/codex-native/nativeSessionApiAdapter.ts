@@ -22,6 +22,7 @@ type SupportedOperation =
     | 'uploadFile'
     | 'deleteUploadFile'
     | 'abortSession'
+    | 'continueCodexTurn'
     | 'setModel'
     | 'setModelReasoningEffort'
     | 'setServiceTier'
@@ -126,7 +127,7 @@ export function createNativeSessionApiAdapter(
 ): NativeSessionApiAdapter {
     const { sessionId, threadId, getState, setSettingsError } = options
     const nativeAction = (
-        action: 'settings' | 'interrupt' | `requests/${string}`,
+        action: 'settings' | 'interrupt' | 'continue' | `requests/${string}`,
         payload: Record<string, unknown>
     ) => target.codexNativeAction(threadId, action, payload)
     async function applySettings(patch: Record<string, unknown>) {
@@ -284,6 +285,9 @@ export function createNativeSessionApiAdapter(
             target.uploadCodexNativeFile(threadId, filename, content, mimeType),
         deleteUploadFile: async (_id, path) =>
             target.deleteCodexNativeUpload(threadId, path),
+        continueCodexTurn: async (_id, turnId) => {
+            await nativeAction('continue', { turnId })
+        },
         abortSession: async () => {
             await nativeAction('interrupt', {})
             await getState().thread.refreshDetail()

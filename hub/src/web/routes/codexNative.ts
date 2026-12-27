@@ -207,7 +207,7 @@ export function createCodexNativeRoutes(
         c.json((await getService(c).readThread(c.req.param('id'))) as NativeRecord)
     )
     app.get('/codex-native/threads/:id/active-turn', async (c) => {
-        return c.json({ activeTurn: await activeNativeTurn(getService(c), c.req.param('id')) })
+        return c.json(await getService(c).turnControlState(c.req.param('id')))
     })
     app.get('/codex-native/threads/:id/items', async (c) =>
         c.json(
@@ -373,6 +373,13 @@ export function createCodexNativeRoutes(
         )
         return c.json(await submitNativeMessage(endpoint.service, c.req.param('id'), input, clientId, expectedTurnId,
             parsed.data.queueIfTurnEnded ? 'followUp' : 'strict'))
+    })
+    app.post('/codex-native/threads/:id/continue', async (c) => {
+        const parsed = interruptSchema.required().safeParse(await c.req.json())
+        if (!parsed.success) return c.json({ error: 'Invalid turn ID' }, 400)
+        if (!await getService(c).continueTurn(c.req.param('id'), parsed.data.turnId))
+            return c.json({ error: 'This Codex turn can no longer be continued' }, 409)
+        return c.json({ ok: true })
     })
     app.post('/codex-native/threads/:id/interrupt', async (c) => {
         const parsed = interruptSchema.safeParse(await c.req.json())

@@ -871,6 +871,10 @@ export class RpcGateway {
         return await this.sessionRpc(sessionId, RPC_METHODS.ClearConversation, {}, 120_000) as { sessionId: string }
     }
 
+    async continueCodexTurn(sessionId: string, turnId: string): Promise<boolean> {
+        return await this.sessionRpc(sessionId, RPC_METHODS.ContinueCodexTurn, { turnId }) === true
+    }
+
     async implementCodexPlan(sessionId: string, planId: string): Promise<ImplementCodexPlanResult> {
         return await this.sessionRpc(sessionId, RPC_METHODS.ImplementCodexPlan, { planId }, 60_000) as ImplementCodexPlanResult
     }

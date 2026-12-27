@@ -153,6 +153,8 @@ function NativeSessionChat({
     const settings = record(thread.detail.threadSettings ?? { ...detail, ...thread.detail })
     const effort = Object.hasOwn(settings, 'effort') ? settings.effort : settings.reasoningEffort
     const unavailable = native.available === false
+    const interruptedTurnId = thread.connected && !queue.items.length && !queue.error &&
+        typeof thread.detail.interruptedTurnId === 'string' ? thread.detail.interruptedTurnId : null
     const liveSession = useMemo<Session>(
         () => ({
             ...session,
@@ -174,6 +176,7 @@ function NativeSessionChat({
             },
             agentState: {
                 controlledByUser: false,
+                codexInterruptedTurnId: interruptedTurnId,
                 steeringActive: activeTurn.status === 'inProgress',
                 requests: projected.requests,
             },
@@ -182,6 +185,7 @@ function NativeSessionChat({
             session,
             unavailable,
             activeTurn.status,
+            interruptedTurnId,
             detail.status,
             detail.name,
             settings.model,
@@ -192,8 +196,8 @@ function NativeSessionChat({
         ]
     )
     const refresh = useCallback(async () => {
-        await Promise.all([thread.refreshDetail(), thread.latest(viewMode === 'tail')])
-    }, [thread.refreshDetail, thread.latest, viewMode])
+        await Promise.all([thread.refreshDetail(), thread.refreshActiveTurn(), thread.latest(viewMode === 'tail')])
+    }, [thread.refreshDetail, thread.refreshActiveTurn, thread.latest, viewMode])
     const adapterState = { model: liveSession.model, thread, projectedRequests: projected.requests }
     const committedAdapterState = useRef(adapterState)
     // Interactive operations read the requests from the latest committed view.

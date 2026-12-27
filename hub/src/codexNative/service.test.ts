@@ -11,6 +11,7 @@ class FakeConnection {
     requests = new Map()
     calls: Array<{ method: string; params: unknown }> = []
     closed = false
+    initialization = { userAgent: 'hapi-native/0.177.1 (Linux)' }
     latestStatus = 'completed'
     runtimeStatus = 'idle'
     itemsUnavailable = false
@@ -601,6 +602,24 @@ describe('native bridge boundaries', () => {
         expect(
             clients.flatMap((c) => c.calls).find((c) => c.method === 'thread/queue/start')?.params
         ).toEqual({ threadId: 'thread' })
+    })
+    test('continues only the latest interruption with empty input and no competing queue', async () => {
+        const client = new FakeConnection()
+        client.latestStatus = 'interrupted'
+        const app = routes(new NativeService({ endpoint: 'unix:///existing', namespace: 'owner' },
+            () => client as unknown as NativeConnection), 'owner')
+        const path = '/api/codex-native/threads/thread/'
+        const resume = (turnId: string) => app.request(path + 'continue', { method: 'POST', body: JSON.stringify({ turnId }) })
+        expect(await (await app.request(path + 'active-turn')).json()).toEqual({ activeTurn: null, interruptedTurnId: 'turn' })
+        expect((await resume('turn')).status).toBe(409)
+        client.queueEmpty = true
+        expect((await resume('old')).status).toBe(409)
+        expect((await resume('turn')).status).toBe(200)
+        client.runtimeStatus = 'active'
+        expect((await resume('turn')).status).toBe(409)
+        expect(client.calls.filter(c => c.method === 'turn/start')).toEqual([
+            { method: 'turn/start', params: { threadId: 'thread', input: [], turnTrigger: 'resume_interrupted_task' } },
+        ])
     })
     test('idle runtime overrides a stale persisted in-progress turn for active forms and interrupt', async () => {
         const clients: FakeConnection[] = []

@@ -30,7 +30,7 @@ import { record, string } from './gateway';
 import { initializeSharedClient, type SharedLaunchOptions } from './launch';
 import { inheritedSandbox, settingsMatch } from './settings';
 import { planImplementationMessageId, planProposalForItem, planProposalForTurn } from './plan';
-import { CodexGuardianDenials, codexUsage } from '@hapi/protocol/codexManagement';
+import { CodexGuardianDenials, codexUsage, continueCodexTurn, supportsCodexContinuation } from '@hapi/protocol/codexManagement';
 import { codexUsageSummary } from '@hapi/protocol/codexUsage';
 import { sharedCodexRecap, sharedCodexSideQuestion } from './recap';
 
@@ -87,6 +87,8 @@ export class SharedCodexRoot {
     private nameRevision = 0;
     private refreshing?: Promise<void>;
     private interrupted = false;
+    private canContinue = false;
+    private publishedInterruption: string | null | undefined;
     private closed = false;
     private stopping = false;
     private closing?: Promise<void>;
@@ -137,7 +139,7 @@ export class SharedCodexRoot {
                             planId: planProposalForTurn(this.threadId, turn) ?? this.latestTurn?.planId };
                     }
                 }
-                this.publishPlan();
+                this.publishTurnActions();
             }
             const receivedAt = Date.now();
             const modelAtReceipt = record(params).threadId === this.threadId ? this.settings.model ?? undefined : undefined;
@@ -239,7 +241,7 @@ export class SharedCodexRoot {
         // root title calls so a child cannot rename the parent session.
         this.bridge = await buildHapiMcpBridge(this.session, { exportSessionEnv: false, emitTitleSummary: false,
             skillLookup: { workingDirectory: this.bootstrap.workingDirectory, flavor: 'codex' } });
-        await initializeSharedClient(this.client);
+        this.canContinue = supportsCodexContinuation((await initializeSharedClient(this.client))?.userAgent);
         this.asyncQuestions = new SharedCodexAsyncQuestions(this.session, (threadId, text, id) => this.submitQuestionAnswer(threadId, text, id),
             this.bootstrap.sessionInfo.agentState?.completedRequests);
         this.permissions = new SharedCodexPermissions(this.session, this.client, this.host.generation, reply => this.asyncQuestions.answer(reply), this.userWaitFor);
@@ -313,7 +315,7 @@ export class SharedCodexRoot {
             // advertise a destructive operation we cannot make atomic yet.
             conversationHistory: { forkCurrent: true, forkAtMessage: true, forkLatestCompleted: false, rewindToMessage: false, forkPreview: true }
         } }));
-        this.session.updateAgentState(state => ({ ...state, controlledByUser: false, startingMode: undefined, codexPlanProposalId: null, codexCompactionPendingMessageIds: [], requests: {},
+        this.session.updateAgentState(state => ({ ...state, controlledByUser: false, startingMode: undefined, codexInterruptedTurnId: null, codexPlanProposalId: null, codexCompactionPendingMessageIds: [], requests: {},
             completedRequests: { ...state.completedRequests, ...Object.fromEntries(Object.entries(state.requests ?? {}).map(([id, request]) =>
                 [id, { ...request, completedAt: Date.now(), status: 'canceled' as const }])) }
         }));
@@ -379,7 +381,7 @@ export class SharedCodexRoot {
     }
     private alive(): void {
         this.publishSteering();
-        this.publishPlan();
+        this.publishTurnActions();
         if (!this.closed) this.session.keepAlive(Boolean(this.currentTurn), undefined, this.settings);
     }
     private availablePlanId(): string | null {
@@ -389,11 +391,15 @@ export class SharedCodexRoot {
         // An uncertain/accepted submission must never become a fresh Execute button after reconnect.
         return id && !this.queue?.owns(planImplementationMessageId(id)) ? id : null;
     }
-    private publishPlan(): void {
+    private publishTurnActions(): void {
         const id = this.availablePlanId();
-        if (id === this.publishedPlanId) return;
+        const interruptedId = this.canContinue && this.interrupted && this.latestTurn?.status === 'interrupted'
+            && !this.currentTurn && !this.stopping && !this.closed && !this.reconnecting && this.client.isInitialized()
+            ? this.latestTurn.id : null;
+        if (id === this.publishedPlanId && interruptedId === this.publishedInterruption) return;
         this.publishedPlanId = id;
-        this.session.updateAgentState(state => ({ ...state, codexPlanProposalId: id }));
+        this.publishedInterruption = interruptedId;
+        this.session.updateAgentState(state => ({ ...state, codexPlanProposalId: id, codexInterruptedTurnId: interruptedId }));
     }
     acceptSettings(value: Record<string, unknown>): void {
         if (typeof value.model !== 'string') return;
@@ -409,7 +415,7 @@ export class SharedCodexRoot {
             ...('collaborationMode' in value ? { collaborationMode: record(value.collaborationMode).mode === 'plan' ? 'plan' as const : 'default' as const } : {})
         };
         for (const listener of this.settingsListeners) listener();
-        this.publishPlan();
+        this.publishTurnActions();
     }
     private async notification(method: string, params: unknown, modelAtReceipt?: string, receivedAt = Date.now()): Promise<void> {
         // Native broadcasts can arrive while bind() is loading the local
@@ -585,11 +591,11 @@ export class SharedCodexRoot {
         this.reconnecting = true;
         this.guardianDenials.clear();
         this.dequeuedInputs.clear(); this.deliveryTurn = undefined; this.compactingTurn = undefined;
-        this.publishSteering(); this.publishPlan(); this.permissions.close();
+        this.publishSteering(); this.publishTurnActions(); this.permissions.close();
         try {
             while (!this.closed && !this.stopping) {
                 try {
-                    await initializeSharedClient(this.client);
+                    this.canContinue = supportsCodexContinuation((await initializeSharedClient(this.client))?.userAgent);
                     if (this.stopping) return;
                     this.permissions = new SharedCodexPermissions(this.session, this.client, `${this.host.generation}:${randomUUID()}`, reply => this.asyncQuestions.answer(reply), this.userWaitFor);
                     this.client.setServerRequestHandler(request => { void this.receiveRequest(request); });
@@ -605,7 +611,7 @@ export class SharedCodexRoot {
                     logger.debug('[Codex shared] reconnect', error); await new Promise(resolve => setTimeout(resolve, 1_000));
                 }
             }
-        } finally { this.reconnecting = false; this.publishSteering(); this.publishPlan(); }
+        } finally { this.reconnecting = false; this.publishSteering(); this.publishTurnActions(); }
     }
     async applySettings(raw: unknown): Promise<{ applied: RuntimeSettings }> {
         const config = SettingsSchema.parse(raw);
@@ -673,7 +679,7 @@ export class SharedCodexRoot {
             const before = await this.queue.list();
             if (this.availablePlanId() !== planId || before.length) return stale();
             const revision = this.turnRevision;
-            this.submittingPlan = true; this.publishPlan();
+            this.submittingPlan = true; this.publishTurnActions();
             await this.applySettings({ collaborationMode: 'default' });
             const queued = await this.queue.list();
             if (this.closed || this.stopping || this.reconnecting || !this.client.isInitialized()) return unavailable();
@@ -685,7 +691,7 @@ export class SharedCodexRoot {
             const detail = error instanceof Error ? error.message : String(error);
             return { ok: false, code: isIndeterminateError(error) || this.queue.state(localId) === 'unknown' ? 'indeterminate' : 'failed',
                 error: `Plan implementation was not confirmed: ${detail}. Check the mode, queue and conversation before retrying.` };
-        } finally { this.submittingPlan = false; this.publishPlan(); }
+        } finally { this.submittingPlan = false; this.publishTurnActions(); }
     }
     private registerControls(): void {
         const rpc = { registerHandler: (method: string, handler: (raw: unknown) => Promise<unknown>) => {
@@ -737,6 +743,15 @@ export class SharedCodexRoot {
         rpc.registerHandler(RPC_METHODS.CodexGoalControl, raw => {
             const request = CodexGoalControlRequestSchema.parse(raw);
             const work = this.work.catch(() => {}).then(() => this.goalControl(request));
+            this.work = work;
+            return work;
+        });
+        rpc.registerHandler(RPC_METHODS.ContinueCodexTurn, raw => {
+            const { turnId } = z.object({ turnId: z.string().min(1) }).parse(raw);
+            const work = this.work.catch(() => {}).then(async () => {
+                if (this.publishedInterruption !== turnId || this.stopping || this.reconnecting) return false;
+                return continueCodexTurn((method, params) => this.client.request(method, params), this.threadId, turnId);
+            });
             this.work = work;
             return work;
         });
@@ -1045,7 +1060,7 @@ export class SharedCodexRoot {
         this.recapController?.abort();
         this.guardianDenials.clear();
         this.publishSteering();
-        this.publishPlan();
+        this.publishTurnActions();
         this.session.onReconnect(null); this.client.setTransportAbandonedHandler(null);
     }
     async suspend(): Promise<void> {

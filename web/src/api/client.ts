@@ -766,7 +766,7 @@ export class ApiClient {
         return await this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/queue?${params}`)
     }
 
-    async codexNativeAction(id: string, action: 'settings' | 'messages' | 'interrupt' | 'queue/delete' | 'queue/steer' | `requests/${string}`, payload: NativeRecord): Promise<NativeRecord> {
+    async codexNativeAction(id: string, action: 'settings' | 'messages' | 'interrupt' | 'continue' | 'queue/delete' | 'queue/steer' | `requests/${string}`, payload: NativeRecord): Promise<NativeRecord> {
         return await this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/${action}`, {
             method: 'POST', body: JSON.stringify(payload)
         })
@@ -1326,6 +1326,12 @@ export class ApiClient {
             `/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/retry`,
             { method: 'POST' }
         )
+    }
+
+    async continueCodexTurn(sessionId: string, turnId: string): Promise<void> {
+        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/codex/continue`, {
+            method: 'POST', body: JSON.stringify({ turnId })
+        })
     }
 
     async abortSession(sessionId: string): Promise<void> {

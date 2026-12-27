@@ -447,6 +447,19 @@ describe('ComposerExpandButton', () => {
 describe('ComposerButtons responsive toolbar', () => {
     afterEach(cleanup)
 
+    it('routes the interrupt slot to Resume without sending the draft or interrupting again', () => {
+        const onContinueTurn = vi.fn(), onAbort = vi.fn(), onSend = vi.fn()
+        const props = { showAbortButton: true, canSend: true, onAbort, onSend }
+        const view = render(composerToolbar({ ...props, onContinueTurn }))
+        fireEvent.click(getButton('Resume'))
+        expect(onContinueTurn).toHaveBeenCalledOnce()
+        expect(onSend).not.toHaveBeenCalled()
+        expect(onAbort).not.toHaveBeenCalled()
+        view.rerender(composerToolbar(props))
+        fireEvent.click(getButton('Abort'))
+        expect(onAbort).toHaveBeenCalledOnce()
+    })
+
     it('keeps toolbar actions non-shrinking inside a horizontal scroll area', () => {
         const noop = () => {}
         render(

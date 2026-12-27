@@ -203,7 +203,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         if (alive.current && revision === activeTurnRevision.current) {
             const before = activeLiveTurn.current
             activeLiveTurn.current = inProgressTurnId(response.activeTurn)
-            setDetail(current => ({ ...current, activeTurn: response.activeTurn }))
+            setDetail(current => ({ ...current, activeTurn: response.activeTurn, interruptedTurnId: response.interruptedTurnId }))
             return before !== activeLiveTurn.current
         }
         return false
@@ -612,7 +612,10 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             lastProgress = Date.now()
             if (event.method === 'turn/started' || event.method === 'turn/completed') clearTimeout(followUp.current)
             if (event.method === 'thread/rolledBack' || event.method === 'thread/reverted') {
+                activeTurnRevision.current += 1
+                setDetail(current => ({ ...current, interruptedTurnId: undefined }))
                 clearHistory()
+                invalidate()
                 return
             }
             if (event.method === 'hapi/ready') {
@@ -657,7 +660,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                     activeTurnRevision.current += 1
                     activeLiveTurn.current = undefined
                 }
-                setDetail(current => ({ ...current, ...(idle ? { activeTurn: null } : {}),
+                setDetail(current => ({ ...current, interruptedTurnId: undefined, ...(idle ? { activeTurn: null } : {}),
                     thread: { ...record(current.thread), status: event.params.status } }))
                 invalidate()
                 return
@@ -671,7 +674,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 statusRevision.current += 1
                 activeTurnRevision.current += 1
                 activeLiveTurn.current = inProgressTurnId(event.params.turn)
-                setDetail(current => ({ ...current, activeTurn: event.params.turn, thread: { ...record(current.thread), status: { type: 'active' } } }))
+                setDetail(current => ({ ...current, interruptedTurnId: undefined, activeTurn: event.params.turn, thread: { ...record(current.thread), status: { type: 'active' } } }))
             }
             if (event.method === 'turn/completed') {
                 statusRevision.current += 1
@@ -699,7 +702,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 setDetail(current => {
                     const activeId = record(current.activeTurn).id
                     if (activeId && turnId && turnId !== activeId) return current
-                    return { ...current, activeTurn: null, thread: { ...record(current.thread), status: { type: 'idle' } } }
+                    return { ...current, interruptedTurnId: undefined, activeTurn: null, thread: { ...record(current.thread), status: { type: 'idle' } } }
                 })
             }
             if (event.method === 'hapi/request') {
@@ -818,5 +821,5 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         }
     }, [api, id, enabled, cacheKey, windowKey, restoreHistory, latest, refreshStatus, refreshActiveTurn, seekTurn, setItems, updateLiveTail])
 
-    return { detail, contextUsage, items, historyDirection, cursor, newerCursor, loading, olderLoading, error, connected, historyResetRevision, requests, setRequests, hasNewer, includesLiveTail, older, newer, prefetch, seek, seekTurn, cancelOlder, canContinueHistoryEdge, browseHistory, latest, refreshAfterSend, refreshDetail, applySettings, subscribeEvents }
+    return { detail, contextUsage, items, historyDirection, cursor, newerCursor, loading, olderLoading, error, connected, historyResetRevision, requests, setRequests, hasNewer, includesLiveTail, older, newer, prefetch, seek, seekTurn, cancelOlder, canContinueHistoryEdge, browseHistory, latest, refreshAfterSend, refreshDetail, refreshActiveTurn, applySettings, subscribeEvents }
 }

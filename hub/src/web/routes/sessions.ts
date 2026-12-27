@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { compareSessionSummaries } from '@hapi/protocol'
 import { ClaudeLiveReportSchema, getBuiltinSlashCommands } from '@hapi/protocol/slashCommands'
 import { CodexGoalControlRequestSchema } from '@hapi/protocol/codexGoalControl'
@@ -1039,6 +1040,20 @@ export function createSessionsRoutes(
                 error: error instanceof Error ? error.message : 'Failed to delete upload'
             }, 500)
         }
+    })
+
+    app.post('/sessions/:id/codex/continue', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const access = requireSessionFromParam(c, engine, { requireActive: true })
+        if (access instanceof Response) return access
+        const parsed = z.object({ turnId: z.string().min(1).max(500) }).strict().safeParse(await c.req.json().catch(() => null))
+        if (!parsed.success) return c.json({ error: 'Invalid turn ID' }, 400)
+        if (access.session.metadata?.flavor !== 'codex' ||
+            access.session.agentState?.codexInterruptedTurnId !== parsed.data.turnId ||
+            !await engine.continueCodexTurn(access.sessionId, parsed.data.turnId))
+            return c.json({ error: 'This Codex turn can no longer be continued' }, 409)
+        return c.json({ ok: true })
     })
 
     app.post('/sessions/:id/abort', async (c) => {

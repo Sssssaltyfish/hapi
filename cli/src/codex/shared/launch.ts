@@ -153,9 +153,9 @@ export function sharedLaunchConfig(options: SharedLaunchOptions, cwd: string): {
     };
 }
 
-export async function initializeSharedClient(client: CodexAppServerClient): Promise<void> {
+export async function initializeSharedClient(client: CodexAppServerClient) {
     await client.connect();
-    await client.initialize({ clientInfo: { name: 'hapi', title: 'HAPI', version: '1' }, capabilities: { experimentalApi: true } });
+    return client.initialize({ clientInfo: { name: 'hapi', title: 'HAPI', version: '1' }, capabilities: { experimentalApi: true } });
 }
 
 /** Invalid IDs only: no probes may create turns, mutate threads or call a model. */

@@ -733,6 +733,7 @@ export function ComposerButtons(props: {
     abortDisabled: boolean
     isAborting: boolean
     onAbort: () => void
+    onContinueTurn?: () => void
     showSwitchButton: boolean
     switchDisabled: boolean
     isSwitching: boolean
@@ -947,13 +948,18 @@ export function ComposerButtons(props: {
                 {props.showAbortButton ? (
                     <button
                         type="button"
-                        aria-label={t('composer.abort')}
-                        title={t('composer.abort')}
+                        aria-label={props.onContinueTurn ? t('nativeCommands.resume') : t('composer.abort')}
+                        title={props.onContinueTurn ? t('nativeCommands.resume') : t('composer.abort')}
                         disabled={props.abortDisabled}
-                        className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-red-500 disabled:cursor-not-allowed disabled:opacity-50"
-                        onClick={props.onAbort}
+                        className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors hover:bg-[var(--app-bg)] disabled:cursor-not-allowed disabled:opacity-50 ${props.onContinueTurn ? 'text-[var(--app-link)]' : 'text-[var(--app-fg)]/60 hover:text-red-500'}`}
+                        onClick={props.onContinueTurn ?? props.onAbort}
                     >
-                        <AbortIcon spinning={props.isAborting} />
+                        {props.onContinueTurn && !props.isAborting ? (
+                            <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                                <circle cx="9" cy="9" r="8" stroke="currentColor" strokeWidth="1.7" />
+                                <path d="M7 5.5 13 9l-6 3.5Z" fill="currentColor" />
+                            </svg>
+                        ) : <AbortIcon spinning={props.isAborting} />}
                     </button>
                 ) : null}
                 </ToolbarItemSlot>
