@@ -8,6 +8,7 @@ import { NativeRegistry, nativeSession } from '../../codexNative/registry'
 import { nativeFilePath } from '../../codexNative/files'
 import { uploadAttachment, deleteAttachment, attachmentInputs } from '../../codexNative/attachments'
 import { record, type NativeRecord } from '../../codexNative/transport'
+import { nativeEventResponse } from './codexNativeStream'
 import { createNativeMachinesRoutes, nativeMachineStatus } from './nativeMachines'
 import { createNativeMentionsRoutes } from './nativeMentions'
 import { createNativeCreationRoutes } from './nativeCreation'
@@ -407,86 +408,11 @@ export function createCodexNativeRoutes(
         return c.json(await getService(c).reply(c.req.param('id'), c.req.param('requestId'), body))
     })
     app.get('/codex-native/threads/:id/events', (c) => {
-        const encoder = new TextEncoder()
-        let release: (() => void) | undefined
-        let heartbeat: ReturnType<typeof setInterval> | undefined
-        let closed = false
-        const cleanup = () => {
-            closed = true
-            clearInterval(heartbeat)
-            release?.()
-        }
-        const stream = new ReadableStream<Uint8Array>(
-            {
-                start(controller) {
-                    const send = (event: unknown) => {
-                        if (closed) return
-                        const bytes = encoder.encode(`data: ${JSON.stringify(event)}\n\n`)
-                        // Bound queued work for a slow reader. One large native item can
-                        // legitimately exceed the queue budget and must still be delivered.
-                        if ((controller.desiredSize ?? 0) <= 0) {
-                            cleanup()
-                            controller.close()
-                            return
-                        }
-                        controller.enqueue(bytes)
-                    }
-                    c.req.raw.signal.addEventListener(
-                        'abort',
-                        () => {
-                            if (!closed) {
-                                cleanup()
-                                controller.close()
-                            }
-                        },
-                        { once: true }
-                    )
-                    heartbeat = setInterval(
-                        () => send({ method: 'hapi/heartbeat', params: { timestamp: Date.now() } }),
-                        15_000
-                    )
-                    heartbeat.unref()
-                    void getService(c)
-                        .subscribe(c.req.param('id'), (event) => {
-                            // The chat consumes canonical item events. Their legacy and raw
-                            // protocol copies can contain the entire same growing answer.
-                            if (event.method.startsWith('codex/event/') || event.method === 'rawResponseItem/completed') return
-                            send(event)
-                            if (event.method === 'hapi/disconnected' && !closed) {
-                                cleanup()
-                                controller.close()
-                            }
-                        })
-                        .then(
-                            (unsubscribe) => {
-                                release = unsubscribe
-                                if (closed) unsubscribe()
-                            },
-                            (error) => {
-                                send({
-                                    method: 'hapi/disconnected',
-                                    params: {
-                                        error:
-                                            error instanceof Error ? error.message : String(error),
-                                    },
-                                })
-                                if (!closed) {
-                                    cleanup()
-                                    controller.close()
-                                }
-                            }
-                        )
-                },
-                cancel: cleanup,
-            },
-            { highWaterMark: 256 * 1024, size: (value) => Math.min(value?.byteLength ?? 0, 64 * 1024) }
-        )
-        return new Response(stream, {
-            headers: {
-                'Content-Type': 'text/event-stream',
-                'Cache-Control': 'no-cache, no-transform',
-                'X-Accel-Buffering': 'no',
-            },
+        const service = getService(c)
+        const threadId = c.req.param('id')
+        return nativeEventResponse(c, {
+            kind: 'thread',
+            subscribe: listener => service.subscribe(threadId, listener),
         })
     })
     return app
