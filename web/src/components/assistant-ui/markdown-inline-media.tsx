@@ -1,4 +1,4 @@
-import type { ComponentPropsWithoutRef } from 'react'
+import { useState, type ComponentPropsWithoutRef } from 'react'
 import { useHappyChatContext, useOptionalHappyChatContext } from '@/components/AssistantChat/context'
 import { InlineMediaPlayer } from '@/components/AssistantChat/messages/InlineMediaPlayer'
 import { ImagePreview } from '@/components/ImagePreview'
@@ -53,6 +53,7 @@ type PreviewProps = {
     imageProps?: ComponentPropsWithoutRef<'img'>
     linkedImage?: boolean
     galleryId?: string
+    inferred?: boolean
 }
 
 export function MediaPreview({ src, mimeType, label, imageProps, linkedImage, galleryId, onError, sourceRevision, fileName, fileSize }: Omit<PreviewProps, 'source'> & {
@@ -83,13 +84,27 @@ export function MediaPreview({ src, mimeType, label, imageProps, linkedImage, ga
         onError={onError} sourceRevision={sourceRevision} />
 }
 
-function LocalMediaPreview({ source, ...preview }: PreviewProps) {
+function LocalMediaPreview({ source, inferred, ...preview }: PreviewProps) {
     const { api, sessionId, metadata } = useHappyChatContext()
     const { t } = useTranslation()
     const { src, mimeType } = source
     const { url, error, onPlaybackError, sourceRevision, observe } = useSessionMediaSource(api, sessionId, src, mimeType, metadata?.nativeCodex, false, true)
 
-    if (url) return <MediaPreview {...preview} src={url} mimeType={mimeType} onError={onPlaybackError} sourceRevision={sourceRevision} />
+    const [failed, setFailed] = useState<{ url: string; revision?: number }>()
+    if (url) {
+        if (failed?.url === url && failed.revision === sourceRevision) {
+            return inferred ? null : <span role="status" className="my-2 block text-sm text-[var(--app-hint)]">
+                {t('media.displayed.unavailable', { label: preview.label || src })}
+            </span>
+        }
+        return <MediaPreview {...preview} src={url} mimeType={mimeType} sourceRevision={sourceRevision}
+            onError={() => {
+                if (onPlaybackError()) return true
+                setFailed({ url, revision: sourceRevision })
+                return false
+            }} />
+    }
+    if (inferred) return error !== undefined ? null : <span ref={observe} aria-hidden="true" className="inline-block h-px w-0" />
     if (error !== undefined) return <span className="my-2 block text-sm text-[var(--app-hint)]" role="status">
         {preview.label ? `${preview.label} · ` : null}{formatReadFileError(error, t)}
     </span>

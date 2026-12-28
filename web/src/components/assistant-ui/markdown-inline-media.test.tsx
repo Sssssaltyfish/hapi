@@ -14,11 +14,12 @@ vi.mock('@tanstack/react-router', async importOriginal => ({
     useNavigate: () => vi.fn(),
 }))
 
-function renderMedia(content: string, options?: { sessionId?: string; firstTicketExpired?: boolean; cacheScope?: string }) {
+function renderMedia(content: string, options?: { sessionId?: string; firstTicketExpired?: boolean; cacheScope?: string; missing?: boolean }) {
     const file = { success: true, content: 'YQ==' }
     const readSessionFile = vi.fn(async () => file)
     const readCodexNativeFile = vi.fn(async () => file)
     const createSessionMediaUrl = vi.fn(async () => ({ url: '/api/media/stream-ticket', expiresAt: Date.now() + 2 * 60 * 60_000 }))
+    if (options?.missing) createSessionMediaUrl.mockRejectedValue(new Error('Media file unavailable'))
     if (options?.firstTicketExpired) {
         createSessionMediaUrl.mockResolvedValueOnce({ url: '/api/media/stream-ticket', expiresAt: Date.now() - 1 })
     }
@@ -65,6 +66,23 @@ it('renders remote images and native players while preserving ordinary file link
     expect(container.querySelector('audio[controls]')).toHaveAttribute('src', 'https://example.test/voice.opus')
     expect(screen.getByRole('link', { name: 'Report' })).toHaveAttribute('href', expect.stringContaining('/file?'))
     expect(readSessionFile).not.toHaveBeenCalled()
+})
+
+it.each(['runner-1', 'codex-native:host-1:thread-1'])('keeps missing filename guesses quiet but reports explicit references in %s', async sessionId => {
+    const { container } = renderMedia('Try plot.png and `demo.mp4`, then [Chart](plot.png) and ![Song](song.wav).', { sessionId, missing: true })
+    await waitFor(() => expect(screen.getAllByRole('status')).toHaveLength(2))
+    expect(screen.getByRole('link', { name: 'plot.png' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'demo.mp4' })).toBeInTheDocument()
+    expect(container.textContent).toContain('Chart · ')
+    expect(container.textContent).toContain('Song · ')
+})
+
+it('shows a resolved filename preview but drops it if the browser cannot decode it', async () => {
+    renderMedia('View plot.png')
+    fireEvent.error(await screen.findByRole('img', { name: 'plot.png' }))
+    expect(screen.queryByRole('img')).toBeNull()
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByRole('link', { name: 'plot.png' })).toBeInTheDocument()
 })
 
 it('gives runner audio to the browser by stream URL and preserves the file link', async () => {

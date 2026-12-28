@@ -1075,7 +1075,7 @@ function hasAssistantMediaImage(children: ReactNode): boolean {
         && (child.type === assistantMediaComponents.img || hasAssistantMediaImage(child.props.children)))
 }
 
-function AssistantMediaAnchor(props: ComponentPropsWithoutRef<'a'>) {
+function AssistantMediaAnchor({ 'data-inferred-media': inferred, ...props }: ComponentPropsWithoutRef<'a'> & { 'data-inferred-media'?: string }) {
     const source = useMarkdownMediaSource(props.href, false)
     const linkedImage = hasAssistantMediaImage(props.children)
     const anchor = linkedImage
@@ -1085,7 +1085,7 @@ function AssistantMediaAnchor(props: ComponentPropsWithoutRef<'a'>) {
 
     const fileName = source.src.split(/[\\/]/).pop() ?? source.src
     const label = typeof props.children === 'string' ? props.children : props.title ?? fileName
-    return <>{anchor}<MarkdownMediaPreview source={source} label={label} /></>
+    return <>{anchor}<MarkdownMediaPreview source={source} label={label} inferred={inferred === 'true'} /></>
 }
 
 type DefaultComponentsMap = {

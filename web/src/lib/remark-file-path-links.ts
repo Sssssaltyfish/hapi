@@ -30,6 +30,7 @@ type MarkdownNode = {
     value?: string
     url?: string
     title?: string | null
+    data?: { hProperties: { 'data-inferred-media': string } }
     children?: MarkdownNode[]
 }
 
@@ -126,6 +127,13 @@ function createAutolinkHref(filePath: string): string {
     return createFileHref(filePath)
 }
 
+// A filename in prose can describe a remote file or an example. Mark the
+// guess here, before explicit Markdown links and inferred paths look alike.
+function inferredMedia(path: string) {
+    if (/[\\/]/.test(path) || !getInlineMediaMimeType(path)) return {}
+    return { data: { hProperties: { 'data-inferred-media': 'true' } } }
+}
+
 function linkTextNode(node: MarkdownNode): MarkdownNode[] {
     const value = node.value ?? ''
     const parts: MarkdownNode[] = []
@@ -156,6 +164,7 @@ function linkTextNode(node: MarkdownNode): MarkdownNode[] {
             type: 'link',
             url: fileUri ? createFileCandidateHref(displayPath) : createAutolinkHref(displayPath),
             title: null,
+            ...inferredMedia(filePath),
             children: [{ type: 'text', value: displayPath }]
         })
         if (trailing) {
@@ -195,6 +204,7 @@ function linkInlineCodeNode(node: MarkdownNode): MarkdownNode | null {
     return {
         type: 'link',
         url: createAutolinkHref(trimmed),
+        ...inferredMedia(filePath),
         title: null,
         children: [{ type: 'inlineCode', value: trimmed }]
     }
