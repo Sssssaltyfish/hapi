@@ -4,6 +4,8 @@ import type { ApiClient } from '@/api/client'
 import { getMessageWindowState, subscribeMessageWindow } from '@/lib/message-window-store'
 import { showInInvocationQueue } from '@/lib/messages'
 import { EMPTY_STATE } from '@/hooks/queries/useMessages'
+import { TerminalExcerptCards } from '@/components/AssistantChat/TerminalExcerptCards'
+import { splitTerminalExcerpts } from '@/lib/terminal-composer'
 import { normalizeDecryptedMessage } from '@/chat/normalize'
 import type { DecryptedMessage } from '@/types/api'
 import { useCancelQueuedMessage } from '@/hooks/mutations/useCancelQueuedMessage'
@@ -338,6 +340,7 @@ export function QueuedMessagesBar({
                     {queued.map((msg) => {
                         const preview = getQueuedMessagePreview(msg)
                         const { text, attachmentNames } = preview
+                        const { terminals, body } = splitTerminalExcerpts(text)
                         const editText = getQueuedMessageEditText(preview)
                         const hasAttachments = attachmentNames.length > 0
                         const localId = msg.localId ?? msg.id
@@ -508,9 +511,10 @@ export function QueuedMessagesBar({
                                 className="flex items-start gap-2 min-w-0 rounded-lg bg-[var(--app-secondary-bg)] px-3 py-2 shadow-sm"
                             >
                                 <div className="flex-1 min-w-0">
-                                    {text ? (
+                                    <TerminalExcerptCards terminals={terminals} />
+                                    {body ? (
                                         <span className="line-clamp-3 whitespace-pre-wrap break-words text-[var(--app-fg)]">
-                                            {text}
+                                            {body}
                                         </span>
                                     ) : null}
                                     {steerPending && msg.deliveryState !== 'indeterminate' ? (

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 
 vi.mock('@/components/LazyRainbowText', () => ({
     LazyRainbowText: ({ text, inline, preserveSingleLineBreaks }: { text: string; inline?: boolean; preserveSingleLineBreaks?: boolean }) => (
@@ -41,6 +41,15 @@ describe('extractLeadingDirectives', () => {
 })
 
 describe('UserBubbleContent', () => {
+    it('folds a terminal transcript without hiding the question or interpreting its contents', () => {
+        const text = '### Terminal output\n\n```text\n$ ls\n<file>\n```\n\nExplain this'
+        const { container } = render(<I18nProvider><UserBubbleContent text={text} /></I18nProvider>)
+        expect(screen.getByText('Explain this')).toBeInTheDocument()
+        expect(container.textContent).not.toContain('<file>')
+        fireEvent.click(screen.getByRole('button', { name: /Terminal output/ }))
+        expect(container.querySelector('pre')?.textContent).toBe('$ ls\n<file>')
+    })
+
     it('shows native async answers as questions and answers without protocol syntax', () => {
         const text = `<send_user_message_question_reply>\n${JSON.stringify([
             { questionItemId: 'id1', question: 'Which option?', answer: 'Custom answer\nDetails' },

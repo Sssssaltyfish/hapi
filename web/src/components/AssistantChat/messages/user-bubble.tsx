@@ -1,3 +1,5 @@
+import { TerminalExcerptCards } from '@/components/AssistantChat/TerminalExcerptCards'
+import { splitTerminalExcerpts } from '@/lib/terminal-composer'
 import type { MessageStatus } from '@/types/api'
 import { LazyRainbowText } from '@/components/LazyRainbowText'
 import { cn } from '@/lib/utils'
@@ -59,9 +61,11 @@ export function UserBubbleContent(props: { text: string; nativeSkillLinks?: bool
         </div>)}
     </div>
     const annotated = splitCodexInputContext(props.text)
-    if (annotated.sections.length > 0 || annotated.references.length > 0) return <div className="flex min-w-0 flex-col gap-2">
+    const { terminals, body } = splitTerminalExcerpts(annotated.body)
+    if (terminals.length || annotated.sections.length > 0 || annotated.references.length > 0) return <div className="flex min-w-0 flex-col gap-2">
         <UserInputContext sections={annotated.sections} />
-        {annotated.body.trim() ? <UserBubbleText {...props} text={annotated.body} /> : null}
+        {terminals.length > 0 && <TerminalExcerptCards terminals={terminals} />}
+        {body.trim() ? <UserBubbleText {...props} text={body} /> : null}
     </div>
     return <UserBubbleText {...props} />
 }

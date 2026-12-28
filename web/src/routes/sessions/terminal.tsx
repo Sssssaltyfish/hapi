@@ -450,13 +450,13 @@ export default function TerminalPage() {
         if (!excerpt) {
             return
         }
-        appendTerminalExcerptToComposerDraft(sessionId, excerpt, session?.metadata)
+        appendTerminalExcerptToComposerDraft(sessionId, excerpt)
         void navigate({
             to: '/sessions/$sessionId',
             params: { sessionId },
             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
-    }, [navigate, sessionId, session?.metadata])
+    }, [navigate, sessionId])
 
     useEffect(() => {
         if (session?.active === false || !terminalSupported) {

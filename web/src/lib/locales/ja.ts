@@ -709,7 +709,11 @@ export default {
   'terminal.toAgent.buffer': 'エージェントへ',
   'terminal.toAgent.selection': '選択範囲をエージェントへ',
   'terminal.toAgent.fueTitle': 'ターミナルをエージェントに送信',
-  'terminal.toAgent.fueBody': 'セッションのターミナルを開き、「エージェントへ」をタップすると、スクロールバック全体が入力欄に入ります。先にテキストを選択すると、ボタンは「選択範囲をエージェントへ」になります。必要ならメモを追加して、送信してください。',
+  'terminal.toAgent.fueBody': '「エージェントへ」で出力をカードとして添付します。テキストを選択するとその部分だけを引用します。内容を確認してから質問を書いて送信できます。',
+  'terminal.card.output': 'ターミナル出力',
+  'terminal.card.selection': 'ターミナルの選択範囲',
+  'terminal.card.lines': '{count} 行',
+  'terminal.card.remove': 'ターミナルの引用を削除',
 
   // コードブロック
   'code.copy': 'コピー',

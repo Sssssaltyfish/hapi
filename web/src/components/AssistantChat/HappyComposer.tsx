@@ -83,7 +83,8 @@ import { moveAttachmentId, orderItemsById, reconcileAttachmentOrder, replaceAtta
 import type { AttachmentRetryHandler } from './AttachmentItem'
 import { useResponseAnnotationDraft } from '@/hooks/useResponseAnnotationDraft'
 import { ResponseAnnotationCards } from './ResponseAnnotationCards'
-import { splitResponseAnnotations } from '@/lib/responseAnnotations'
+import { splitComposerDraft } from '@/lib/terminal-composer'
+import { TerminalExcerptCards } from './TerminalExcerptCards'
 import { formatQuoteInputText, type QuoteInputCapability } from '@/lib/quoteInputCapabilities'
 import { useLongPasteAttachment } from '@/hooks/useLongPasteAttachment'
 
@@ -565,6 +566,7 @@ export function HappyComposer(props: {
     const writeComposerText = useCallback((text: string) => api.composer().setText(text), [api])
     const annotationDraft = useResponseAnnotationDraft(composerText, writeComposerText)
     const composerBody = annotationDraft.body
+    const hasContext = annotationDraft.annotations.length > 0 || annotationDraft.terminals.length > 0
     const attachments = useAuiState((s) => s.composer.attachments)
     const localAttachmentOrderRef = useRef<string[]>([])
     const attachmentOrderRef = externalAttachmentOrderRef ?? localAttachmentOrderRef
@@ -980,7 +982,7 @@ export function HappyComposer(props: {
     }, [composerBody, richMentionsEnabled])
 
     useLayoutEffect(() => {
-        if (richMentionsEnabled || annotationDraft.annotations.length === 0) return
+        if (richMentionsEnabled || !hasContext) return
         const input = textareaRef.current
         if (!input) return
         if (isExpanded) { input.style.height = ''; return }
@@ -992,7 +994,7 @@ export function HappyComposer(props: {
         resize()
         window.addEventListener('resize', resize)
         return () => window.removeEventListener('resize', resize)
-    }, [composerBody, annotationDraft.annotations.length, richMentionsEnabled, isExpanded])
+    }, [composerBody, hasContext, richMentionsEnabled, isExpanded])
 
     // Track one-time "continue" hint after switching from local to remote.
     useEffect(() => {
@@ -1297,7 +1299,7 @@ export function HappyComposer(props: {
         }
 
         if (props.onSubmitCommand && !props.scratchlistMode && pendingSchedule == null
-            && /^\s*\//.test(splitResponseAnnotations(annotationDraft.getText()).body)) {
+            && /^\s*\//.test(splitComposerDraft(annotationDraft.getText()).body)) {
             const snapshotText = annotationDraft.getText()
             const scope = commandScopeRef.current
             const editGeneration = userEditGenerationRef.current
@@ -1306,7 +1308,7 @@ export function HappyComposer(props: {
             const submissionKey = JSON.stringify([sessionId, snapshotText, editGeneration])
             if (commandSubmissionsRef.current.has(submissionKey)) return
             commandSubmissionsRef.current.add(submissionKey)
-            const submitted = props.onSubmitCommand(splitResponseAnnotations(snapshotText).body)
+            const submitted = props.onSubmitCommand(splitComposerDraft(snapshotText).body)
             if (submitted === 'unhandled') {
                 commandSubmissionsRef.current.delete(submissionKey)
             } else {
@@ -1323,10 +1325,10 @@ export function HappyComposer(props: {
                     || scheduleGeneration !== userScheduleGenerationRef.current
                     || clearedText !== annotationDraft.getText()) return
                 if (outcome !== 'unhandled') {
-                    if (outcome === 'failed') annotationDraft.setBody(splitResponseAnnotations(snapshotText).body)
+                    if (outcome === 'failed') annotationDraft.setBody(splitComposerDraft(snapshotText).body)
                     return
                 }
-                annotationDraft.setBody(splitResponseAnnotations(snapshotText).body)
+                annotationDraft.setBody(splitComposerDraft(snapshotText).body)
             }
         }
 
@@ -1515,7 +1517,7 @@ export function HappyComposer(props: {
             const after = annotationDraft.getText()
             const restore = () => {
                 if (commandScopeRef.current === scope && userEditGenerationRef.current === generation
-                    && annotationDraft.getText() === after) setComposerText(splitResponseAnnotations(snapshot).body)
+                    && annotationDraft.getText() === after) setComposerText(splitComposerDraft(snapshot).body)
             }
             void Promise.resolve(dispatched).then(result => { if (result !== 'handled') restore() }, restore)
         }
@@ -1679,7 +1681,7 @@ export function HappyComposer(props: {
             const file = new File([text], `pasted-text-${Date.now()}.txt`, { type: 'text/plain' })
             const scope = commandScopeRef.current
             const original = annotationDraft.getText()
-            const originalBody = splitResponseAnnotations(original).body
+            const originalBody = splitComposerDraft(original).body
             const target = e.target
             const selection = target instanceof HTMLTextAreaElement
                 ? { start: target.selectionStart, end: target.selectionEnd }
@@ -1689,7 +1691,7 @@ export function HappyComposer(props: {
                 if (restored || commandScopeRef.current !== scope) return
                 restored = true
                 const current = annotationDraft.getText()
-                const body = splitResponseAnnotations(current).body
+                const body = splitComposerDraft(current).body
                 const originalWithPaste = target instanceof HTMLTextAreaElement
                     ? originalBody.slice(0, selection.start) + text + originalBody.slice(selection.end)
                     : serializeComposerSegments(insertPlainTextInComposerSegments(parseComposerSegments(originalBody), selection, text, [], false).segments)
@@ -2672,7 +2674,12 @@ export function HappyComposer(props: {
                         }`}
                         data-testid="composer-card"
                     >
-                        {annotationDraft.annotations.length > 0 ? <div className="max-h-[min(14rem,35dvh)] shrink-0 overflow-y-auto px-4 pt-2" data-testid="composer-quotes" data-hapi-nested-scroll="true">
+                        {hasContext ? <div className="flex max-h-[min(14rem,35dvh)] shrink-0 flex-col gap-2 overflow-y-auto px-4 pt-2 [&>*]:shrink-0" data-testid="composer-quotes" data-hapi-nested-scroll="true">
+                            <TerminalExcerptCards terminals={annotationDraft.terminals}
+                                onRemove={controlsDisabled ? undefined : index => {
+                                    handleUserEdit()
+                                    annotationDraft.removeTerminal(index)
+                                }} />
                             <ResponseAnnotationCards annotations={annotationDraft.annotations}
                                 onAnnotationChange={controlsDisabled ? undefined : (index, annotation) => {
                                     handleUserEdit()
@@ -2742,7 +2749,7 @@ export function HappyComposer(props: {
                                             />
                                         ) : null}
                                     </div>
-                                ) : annotationDraft.annotations.length > 0 ? (
+                                ) : hasContext ? (
                                     <textarea
                                         ref={textareaRef}
                                         value={composerBody}

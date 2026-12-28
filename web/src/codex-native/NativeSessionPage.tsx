@@ -30,7 +30,7 @@ import { NativeCommandInactiveError, NativeRecapCanceledError, useNativeThreadCo
 import { NativePlanButton, NativeThreadCommandsBar } from './NativeThreadCommandsBar'
 import { isNativeCommandSubmissionUnconfirmed } from './nativeThreadCommands'
 import { parseCodexThreadCommand, MAX_CODEX_GOAL_OBJECTIVE_CHARS } from '@hapi/protocol/codexThreadCommands'
-import { serializeResponseAnnotations, splitResponseAnnotations } from '@/lib/responseAnnotations'
+import { serializeComposerDraft, splitComposerDraft } from '@/lib/terminal-composer'
 import { useTranslation } from '@/lib/use-translation'
 import { NativeManagementResult } from './NativeManagementResult'
 
@@ -237,7 +237,7 @@ function NativeSessionChat({
                         return 'unhandled'
                     }
                     if (command.command === 'plan' && command.prompt) {
-                        if (unconfirmedPlan.current && splitResponseAnnotations(unconfirmedPlan.current).body === text) {
+                        if (unconfirmedPlan.current && splitComposerDraft(unconfirmedPlan.current).body === text) {
                             commands.reportError(t('nativeCommands.unconfirmed'))
                             setSendError({ id: Date.now(), text: unconfirmedPlan.current, message: t('nativeCommands.unconfirmed'),
                                 scheduledAt: null, mutationStarted: false, restoreSuppressed: true,
@@ -356,7 +356,7 @@ function NativeSessionChat({
                 const steerTarget = deliveryMode !== 'queue' && !attachments?.length && !queue.items.length
                     && !Object.keys(projected.requests).length && thread.detail.activeTurn != null
                     ? nativeAsyncReplyTurn(thread.detail.activeTurn) : undefined
-                const annotated = splitResponseAnnotations(text)
+                const annotated = splitComposerDraft(text)
                 const command = parseCodexThreadCommand(annotated.body)
                 if (!command && /^\s*\/(compact|recap|usage|approve)(?:\s|$)/i.test(annotated.body)) {
                     commands.reportError(t('nativeManagement.invalidArguments'))
@@ -379,7 +379,7 @@ function NativeSessionChat({
                 setSendError(null)
                 try {
                     if (command?.command === 'plan' && command.prompt) {
-                        const prompt = await nativeThreadReferenceMessage(api, native, serializeResponseAnnotations(command.prompt, annotated.annotations), nativeEndpoints.data?.endpoints)
+                        const prompt = await nativeThreadReferenceMessage(api, native, serializeComposerDraft({ ...annotated, body: command.prompt }), nativeEndpoints.data?.endpoints)
                         commandPosted = true
                         await commands.execute({ command: { ...command, prompt }, clientId: attemptId,
                             ...(attachments?.length ? { attachments: attachments.map(({ path }) => ({ path })) } : {}) })

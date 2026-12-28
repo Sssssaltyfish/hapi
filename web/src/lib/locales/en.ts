@@ -1037,7 +1037,11 @@ export default {
   'terminal.toAgent.buffer': 'To agent',
   'terminal.toAgent.selection': 'Selection to agent',
   'terminal.toAgent.fueTitle': 'Send terminal to agent',
-  'terminal.toAgent.fueBody': 'Open the session terminal, then tap To agent to put the full scrollback in your composer — or select text first and the button becomes Selection to agent. Add a note if you want, then Send.',
+  'terminal.toAgent.fueBody': 'Tap To agent to attach the terminal output as a card. Select text first to include only that selection. Review it, add a question and send.',
+  'terminal.card.output': 'Terminal output',
+  'terminal.card.selection': 'Terminal selection',
+  'terminal.card.lines': '{count} lines',
+  'terminal.card.remove': 'Remove terminal excerpt',
 
   // Code block
   'code.copy': 'Copy',

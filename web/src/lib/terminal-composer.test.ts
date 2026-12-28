@@ -5,10 +5,12 @@ import {
     extractActiveBufferText,
     extractTerminalExcerpt,
     formatTerminalExcerpt,
+    splitComposerDraft,
+    serializeComposerDraft,
     type TerminalTextSource,
 } from './terminal-composer'
 import { getDraft, saveDraft } from '@/lib/composer-drafts'
-import { splitResponseAnnotations } from '@/lib/responseAnnotations'
+import { serializeResponseAnnotations } from '@/lib/responseAnnotations'
 
 function makeTerminal(options: {
     selection?: string
@@ -110,25 +112,18 @@ describe('terminal-composer', () => {
         )
     })
 
-    it('appends to an existing composer draft', () => {
-        saveDraft('term-composer-existing', 'please look')
-        appendTerminalExcerptToComposerDraft('term-composer-existing', {
-            kind: 'buffer',
-            text: 'ls\nfile.txt',
-        })
-        expect(getDraft('term-composer-existing')).toBe(
-            'please look\n\n### Terminal output\n\n```text\nls\nfile.txt\n```'
-        )
-    })
-
-    it('writes a new draft when none exists', () => {
-        appendTerminalExcerptToComposerDraft('term-composer-empty', {
-            kind: 'selection',
-            text: 'REFUSE: lane B',
-        }, { flavor: 'agy', capabilities: { responseAnnotations: true } })
-        expect(splitResponseAnnotations(getDraft('term-composer-empty')).annotations).toEqual([
-            { text: 'Terminal selection\n\nREFUSE: lane B' },
-        ])
+    it('keeps the question and response quotes separate from removable terminal blocks', () => {
+        const id = 'term-composer-existing'
+        const original = serializeResponseAnnotations('please look', [{ text: 'quote' }])
+        saveDraft(id, original)
+        const output = 'ls\n```\nfile.txt'
+        appendTerminalExcerptToComposerDraft(id, { kind: 'buffer', text: output })
+        appendTerminalExcerptToComposerDraft(id, { kind: 'selection', text: 'file.txt' })
+        const draft = splitComposerDraft(getDraft(id))
+        expect(draft.body).toBe('please look')
+        expect(draft.terminals.map(block => block.text)).toEqual([output, 'file.txt'])
+        expect(serializeComposerDraft({ ...draft, terminals: [] })).toBe(original)
+        expect(splitComposerDraft('Example:\n' + draft.terminals[0].raw).terminals).toEqual([])
     })
 
     it('keeps the actual terminal selection and buffer row coordinates', () => {
@@ -137,8 +132,9 @@ describe('terminal-composer', () => {
         }
         const selection = extractTerminalExcerpt(terminal)!
         expect(selection).toEqual({ kind: 'selection', text: ' selected  \n', startLine: 5, endLine: 6 })
-        appendTerminalExcerptToComposerDraft('exact-terminal-selection', selection, { flavor: 'agy', capabilities: { responseAnnotations: true } })
-        expect(splitResponseAnnotations(getDraft('exact-terminal-selection')).annotations[0]?.text)
-            .toBe('Terminal selection · buffer rows 5–6\n\n selected  \n')
+        appendTerminalExcerptToComposerDraft('exact-terminal-selection', selection)
+        const draft = splitComposerDraft(getDraft('exact-terminal-selection'))
+        expect(draft.terminals[0].text).toBe(selection.text)
+        expect(serializeComposerDraft(draft)).toContain('Terminal selection · buffer rows 5–6')
     })
 })

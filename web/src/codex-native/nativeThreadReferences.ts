@@ -5,6 +5,7 @@ import {
     type NativeThreadReference,
 } from '@hapi/protocol/sessionCitation'
 import { serializeResponseAnnotations } from '@/lib/responseAnnotations'
+import { splitTerminalExcerpts } from '@/lib/terminal-composer'
 import { splitCodexInputContext } from '@hapi/protocol/codexInputContext'
 import { parseCodexNativeSessionId } from './session-key'
 import type { NativeEndpoint } from './types'
@@ -27,7 +28,8 @@ export async function nativeThreadReferenceMessage(
     endpoints?: readonly NativeEndpoint[],
 ): Promise<string> {
     const parsed = splitCodexInputContext(message)
-    const targets = extractSessionCitationIds(parsed.body).flatMap(sessionId => {
+    const { body: request } = splitTerminalExcerpts(parsed.body)
+    const targets = extractSessionCitationIds(request).flatMap(sessionId => {
         const native = parseCodexNativeSessionId(sessionId)
         return native && !(native.endpointId === current.endpointId && native.threadId === current.threadId)
             ? [{ sessionId, ...native }] : []
@@ -46,7 +48,7 @@ export async function nativeThreadReferenceMessage(
         const key = JSON.stringify([hostId, threadId])
         if (!seen.has(key)) { seen.add(key); references.push({ hostId, threadId }) }
     }
-    let body = parsed.body.replace(/(^|[\s("'=])((?:https?:\/\/[^/\s)\]"']+)?(?:\/[\w.-]+)*\/sessions\/([^/?#\s)\]"']+)(?:[?#][^\s)\]"']*)?)/g, (whole, prefix: string, _href: string, encoded: string) => {
+    let body = request.replace(/(^|[\s("'=])((?:https?:\/\/[^/\s)\]"']+)?(?:\/[\w.-]+)*\/sessions\/([^/?#\s)\]"']+)(?:[?#][^\s)\]"']*)?)/g, (whole, prefix: string, _href: string, encoded: string) => {
         try {
             const href = hrefs.get(decodeURIComponent(encoded))
             return href ? prefix + href : whole
@@ -54,7 +56,8 @@ export async function nativeThreadReferenceMessage(
     })
     // Canonical plain-text copies carry the runner peer-tool instruction. Every
     // referenced target here is native, so its actual tool is read_thread.
-    if (extractSessionCitationIds(parsed.body).every(id => hrefs.has(id))) body = body.split(SESSION_REFERENCE_STEER_SUFFIX).join('')
+    if (extractSessionCitationIds(request).every(id => hrefs.has(id))) body = body.split(SESSION_REFERENCE_STEER_SUFFIX).join('')
     const context = [NATIVE_THREAD_REFERENCES_HEADER, NATIVE_THREAD_REFERENCES_INSTRUCTIONS, JSON.stringify(references)].join('\n')
-    return serializeResponseAnnotations(body + '\n', parsed.annotations, context)
+    const terminalPrefix = parsed.body.slice(0, parsed.body.length - request.length)
+    return serializeResponseAnnotations(terminalPrefix + body + '\n', parsed.annotations, context)
 }
