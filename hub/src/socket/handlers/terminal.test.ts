@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it } from 'bun:test'
+import { NativeRegistry } from '../../codexNative/registry'
+import { NativeConnection } from '../../codexNative/transport'
 import { registerTerminalHandlers } from './terminal'
 import { TerminalRegistry } from '../terminalRegistry'
 import { appendAgentTerminalOutput, clearAgentTerminalBuffer, getAgentTerminalReplay } from '../agentTerminalBuffer'
@@ -75,6 +77,7 @@ type Harness = {
 }
 
 function createHarness(options?: {
+    nativeRegistry?: NativeRegistry
     sessionActive?: boolean
     sessionNamespace?: string
     maxTerminalsPerSocket?: number
@@ -88,6 +91,7 @@ function createHarness(options?: {
 
     registerTerminalHandlers(terminalSocket as unknown as SocketWithData, {
         io: io as unknown as SocketServer,
+        nativeRegistry: options?.nativeRegistry,
         getSession: () => ({
             active: options?.sessionActive ?? true,
             namespace: options?.sessionNamespace ?? 'default'
@@ -114,6 +118,53 @@ function lastEmit(socket: FakeSocket, event: string): EmittedEvent | undefined {
 }
 
 describe('terminal socket handlers', () => {
+    it('binds a native shell to its authorized thread and closes it on disconnect', async () => {
+        const config = { id: 'dev', label: 'dev', namespace: 'default', endpoint: 'unix:///test', terminalCommand: ['/bin/sh'] }
+        const registry = new NativeRegistry([config])
+        const service = registry.endpoints[0].service
+        const client = new NativeConnection(config.endpoint)
+        const calls: Array<[string, unknown]> = []
+        client.request = async (method, params) => { calls.push([method, params]); return {} }
+        service.terminalConnection = () => client
+        service.readThread = async id => ({ thread: { id, cwd: '/project' } })
+        registry.isDesktopDetached = async () => false
+        const { terminalSocket, terminalRegistry } = createHarness({ nativeRegistry: registry })
+        const open = { sessionId: 'codex-native:dev:t', terminalId: 'term', cols: 80, rows: 24 }
+        terminalSocket.trigger('terminal:create', { ...open, command: ['other'], cwd: '/' })
+        await Bun.sleep(0)
+        expect(calls[0]).toEqual(['process/spawn', expect.objectContaining({ command: ['/bin/sh'], cwd: '/project', tty: true })])
+        expect(lastEmit(terminalSocket, 'terminal:ready')).toBeDefined()
+        terminalSocket.trigger('disconnect')
+        expect(terminalRegistry.get('term')).toBeNull()
+        expect(client.listeners.size).toBe(0)
+    })
+
+    it('never falls back to the CLI or spawns a shell after the viewer leaves during startup', async () => {
+        const config = { id: 'dev', label: 'dev', namespace: 'default', endpoint: 'unix:///test' }
+        const registry = new NativeRegistry([config])
+        const service = registry.endpoints[0].service
+        let reads = 0
+        registry.isDesktopDetached = async () => false
+        service.readThread = async () => { reads++; return {} }
+        const { terminalSocket, terminalRegistry, cliNamespace } = createHarness({ nativeRegistry: registry })
+        const open = { sessionId: 'codex-native:dev:t', terminalId: 'term', cols: 80, rows: 24 }
+        const cli = new FakeSocket('runner')
+        connectCliSocket(cliNamespace, cli, open.sessionId)
+        terminalSocket.trigger('terminal:create', open)
+        expect(terminalRegistry.get('term')).toBeNull()
+        expect(cli.emitted).toHaveLength(0)
+        registry.endpoints[0].config.terminalCommand = ['/bin/sh']
+        registry.endpoints[0].config.namespace = 'other'
+        terminalSocket.trigger('terminal:create', open)
+        expect(terminalRegistry.get('term')).toBeNull()
+        registry.endpoints[0].config.namespace = 'default'
+        terminalSocket.trigger('terminal:create', open)
+        terminalSocket.trigger('disconnect')
+        await Bun.sleep(0)
+        expect(reads).toBe(0)
+        expect(terminalRegistry.get('term')).toBeNull()
+    })
+
     it('rejects terminal creation when session is inactive', () => {
         const { terminalSocket, terminalRegistry } = createHarness({ sessionActive: false })
 

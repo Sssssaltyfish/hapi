@@ -839,6 +839,8 @@ export default {
   'terminal.stdout': 'Stdout',
   'terminal.stderr': 'Stderr',
   'terminal.unsupportedWindows': 'Удалённый терминал недоступен на этом хосте.',
+  'terminal.closed': 'Терминал закрыт.',
+  'terminal.newShell': 'Новый терминал',
   'terminal.retry': 'Повторить',
   'terminal.inputMode.label': 'Режим ввода терминала',
   'terminal.inputMode.command': 'Команда',

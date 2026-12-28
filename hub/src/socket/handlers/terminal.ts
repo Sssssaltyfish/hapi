@@ -1,5 +1,7 @@
 import { TerminalOpenPayloadSchema } from '@hapi/protocol'
 import { z } from 'zod'
+import { parseNativeSessionId, type NativeRegistry } from '../../codexNative/registry'
+import { NativeTerminal } from '../../codexNative/terminal'
 import type { TerminalRegistry, TerminalRegistryEntry } from '../terminalRegistry'
 import type { SocketServer, SocketWithData } from '../socketTypes'
 import { getAgentTerminalReplay } from '../agentTerminalBuffer'
@@ -24,6 +26,7 @@ const terminalCloseSchema = z.object({
 
 export type TerminalHandlersDeps = {
     io: SocketServer
+    nativeRegistry?: NativeRegistry
     getSession: (sessionId: string) => { active: boolean; namespace: string } | null
     terminalRegistry: TerminalRegistry
     maxTerminalsPerSocket: number
@@ -48,6 +51,7 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
     }
 
     const resolveCliSocket = (entry: TerminalRegistryEntry, reportError: boolean): SocketWithData | null => {
+        if (entry.native) return null
         const cliSocket = cliNamespace.sockets.get(entry.cliSocketId)
         if (!cliSocket || cliSocket.data.namespace !== namespace) {
             terminalRegistry.remove(entry.terminalId)
@@ -60,6 +64,7 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
     }
 
     const emitCloseToCli = (entry: TerminalRegistryEntry): void => {
+        if (entry.native) return
         const cliSocket = cliNamespace.sockets.get(entry.cliSocketId)
         if (!cliSocket || cliSocket.data.namespace !== namespace) {
             return
@@ -91,8 +96,9 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
         }
 
         const { sessionId, terminalId, cols, rows } = parsed.data
-        const session = getSession(sessionId)
-        if (!namespace || !session || session.namespace !== namespace || !session.active) {
+        const native = parseNativeSessionId(sessionId)
+        const session = native ? null : getSession(sessionId)
+        if (!namespace || (!native && (!session || session.namespace !== namespace || !session.active))) {
             emitTerminalError(terminalId, 'Session is inactive or unavailable.')
             return
         }
@@ -108,6 +114,37 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
 
         if (!isReconnect && terminalRegistry.countForSession(sessionId) >= maxTerminalsPerSession) {
             emitTerminalError(terminalId, `Too many terminals open for this session (max ${maxTerminalsPerSession}).`)
+            return
+        }
+
+        if (native) {
+            const registry = deps.nativeRegistry
+            if (!registry || existingEntry || cols > 1000 || rows > 1000) {
+                emitTerminalError(terminalId, 'Terminal unavailable.')
+                return
+            }
+            const terminal = new NativeTerminal({
+                ready: () => socket.emit('terminal:ready', { terminalId }),
+                output: data => {
+                    terminalRegistry.markActivity(terminalId)
+                    socket.emit('terminal:output', { terminalId, data })
+                },
+                exit: code => {
+                    terminalRegistry.remove(terminalId)
+                    socket.emit('terminal:exit', { terminalId, code, signal: null })
+                },
+                error: message => {
+                    terminalRegistry.remove(terminalId)
+                    emitTerminalError(terminalId, message)
+                }
+            })
+            // Reserve the slot before awaiting thread metadata, so disconnect
+            // and concurrent creates also cover in-flight opens.
+            if (!terminalRegistry.register(terminalId, sessionId, socket.id, terminal)) {
+                emitTerminalError(terminalId, 'Terminal ID is already in use.')
+                return
+            }
+            void terminal.open(registry, namespace, native.endpointId, native.threadId, { cols, rows })
             return
         }
 
@@ -163,6 +200,11 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
             return
         }
 
+        if (entry.native) {
+            terminalRegistry.markActivity(terminalId)
+            entry.native.write(payload)
+            return
+        }
         const cliSocket = resolveCliSocket(entry, true)
         if (!cliSocket) {
             return
@@ -184,6 +226,10 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
         const { terminalId, cols, rows } = parsed.data
         const entry = resolveEntryForSocket(terminalId)
         if (!entry) {
+            return
+        }
+        if (entry.native) {
+            if (cols <= 1000 && rows <= 1000) entry.native.resize({ cols, rows })
             return
         }
 
@@ -329,9 +375,7 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
     })
 
     socket.on('disconnect', () => {
-        // Socket.IO reconnects with a new socket id. Keep the PTY and its
-        // scrollback alive until the normal idle timeout; terminal:create with
-        // the same terminal id will rebind it to the replacement socket.
+        // Close native shells immediately. Runner PTYs can be reattached.
         terminalRegistry.detachBySocket(socket.id)
         // On disconnect the socket has already left its rooms, so the room size
         // now reflects the remaining viewers — tell the CLI to stop streaming any

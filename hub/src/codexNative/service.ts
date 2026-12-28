@@ -189,6 +189,10 @@ export class NativeService {
         })
         return client
     }
+    // A PTY belongs to a single RPC connection until its viewer leaves.
+    terminalConnection(): NativeConnection {
+        return this.connection()
+    }
     authorized(namespace: string): boolean {
         return Boolean(
             this.config.endpoint &&

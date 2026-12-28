@@ -20,6 +20,7 @@ export type NativeEndpointConfig = NativeConfig & {
     defaultCwd?: string
     allowedRoots?: string[]
     fileAccess?: FileAccess
+    terminalCommand?: string[]
     legacyMachineIds?: string[]
     legacyHosts?: string[]
 }
@@ -37,6 +38,7 @@ const EndpointSchema = z.object({
     defaultCwd: z.string().optional(),
     allowedRoots: z.array(z.string()).max(32).optional(),
     fileAccess: fileAccessSchema.optional(),
+    terminalCommand: z.array(z.string().min(1)).min(1).optional(),
     legacyMachineIds: z.array(z.string()).optional(),
     legacyHosts: z.array(z.string()).optional()
 })
@@ -103,7 +105,7 @@ export function nativeSession(endpoint: NativeEndpointConfig, thread: NativeReco
                     ...(text(project.path) ? { projectPath: text(project.path) } : {}) } : {})
             },
             lifecycleState: active ? 'running' : 'idle',
-            capabilities: { concurrentClients: true, terminal: false, permissionModes: [] }
+            capabilities: { concurrentClients: true, terminal: available && Boolean(endpoint.terminalCommand?.length), permissionModes: [] }
         },
         agentState: { controlledByUser: false, requests: {} },
         model: text(thread.model) ?? (!available ? legacy?.model : null) ?? null,

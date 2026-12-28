@@ -12,6 +12,8 @@ type UseTerminalSocketOptions = {
     token: string
     sessionId: string
     terminalId: string
+    ephemeral?: boolean
+    closedMessage: string
 }
 
 type TerminalReadyPayload = {
@@ -43,6 +45,7 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
     onOutput: (handler: (data: string) => void) => void
     onExit: (handler: (code: number | null, signal: string | null) => void) => void
 } {
+    const { ephemeral, closedMessage } = options
     const [state, setState] = useState<TerminalConnectionState>({ status: 'idle' })
     const socketRef = useRef<Socket | null>(null)
     const outputHandlerRef = useRef<(data: string) => void>(() => {})
@@ -72,11 +75,11 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
             return
         }
         socket.auth = { token: options.token }
-        if (socket.connected) {
+        if (socket.connected && !ephemeral) {
             socket.disconnect()
             socket.connect()
         }
-    }, [options.token])
+    }, [options.token, ephemeral])
 
     const isCurrentTerminal = useCallback((terminalId: string) => terminalId === terminalIdRef.current, [])
 
@@ -94,6 +97,10 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
     }, [])
 
     const connect = useCallback((cols: number, rows: number) => {
+        if (ephemeral && document.hidden) {
+            setErrorState(closedMessage)
+            return
+        }
         lastSizeRef.current = { cols, rows }
         const token = tokenRef.current
         const sessionId = sessionIdRef.current
@@ -118,7 +125,7 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
 
         const manager = new Manager(baseUrlRef.current, {
             path: '/socket.io/',
-            reconnection: true,
+            reconnection: !ephemeral,
             reconnectionAttempts: Infinity,
             reconnectionDelay: 1000,
             reconnectionDelayMax: 5000,
@@ -136,6 +143,8 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
         setState({ status: 'connecting' })
 
         socket.on('connect', () => {
+            // A phone can regain connectivity before the Hub detects the old socket's loss.
+            if (ephemeral && socket.id) terminalIdRef.current = `native-${socket.id}`
             const size = lastSizeRef.current ?? { cols, rows }
             setState({ status: 'connecting' })
             emitCreate(socket, size)
@@ -160,7 +169,7 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
                 return
             }
             exitHandlerRef.current(payload.code, payload.signal)
-            setErrorState('Terminal exited.')
+            setErrorState(ephemeral ? closedMessage : 'Terminal exited.')
         })
 
         socket.on('terminal:error', (payload: TerminalErrorPayload) => {
@@ -180,11 +189,11 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
                 setState({ status: 'idle' })
                 return
             }
-            setErrorState(`Disconnected: ${reason}`)
+            setErrorState(ephemeral ? closedMessage : `Disconnected: ${reason}`)
         })
 
         socket.connect()
-    }, [emitCreate, setErrorState, isCurrentTerminal])
+    }, [emitCreate, setErrorState, isCurrentTerminal, ephemeral, closedMessage])
 
     const write = useCallback((data: string) => {
         const socket = socketRef.current
@@ -213,6 +222,22 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
         socketRef.current = null
         setState({ status: 'idle' })
     }, [])
+
+    useEffect(() => {
+        if (!ephemeral) return
+        const leave = () => {
+            if (!socketRef.current) return
+            disconnect()
+            setErrorState(closedMessage)
+        }
+        const onVisibility = () => { if (document.hidden) leave() }
+        document.addEventListener('visibilitychange', onVisibility)
+        window.addEventListener('pagehide', leave)
+        return () => {
+            document.removeEventListener('visibilitychange', onVisibility)
+            window.removeEventListener('pagehide', leave)
+        }
+    }, [ephemeral, closedMessage, disconnect, setErrorState])
 
     const onOutput = useCallback((handler: (data: string) => void) => {
         outputHandlerRef.current = handler

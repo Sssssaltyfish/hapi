@@ -1,8 +1,11 @@
-export type TerminalRegistryEntry = {
+import type { NativeTerminal } from '../codexNative/terminal'
+
+type TerminalOwner = { cliSocketId: string; native?: never } | { native: NativeTerminal; cliSocketId?: never }
+
+export type TerminalRegistryEntry = TerminalOwner & {
     terminalId: string
     sessionId: string
     socketId: string
-    cliSocketId: string
     idleTimer: ReturnType<typeof setTimeout> | null
 }
 
@@ -30,14 +33,12 @@ export class TerminalRegistry {
         this.onRemove = options.onRemove
     }
 
-    register(terminalId: string, sessionId: string, socketId: string, cliSocketId: string): TerminalRegistryEntry | null {
+    register(terminalId: string, sessionId: string, socketId: string, owner: string | NativeTerminal): TerminalRegistryEntry | null {
         const existing = this.terminals.get(terminalId)
         if (existing) {
+            if (existing.native || typeof owner !== 'string' || existing.sessionId !== sessionId) return null
             if (existing.socketId === socketId) {
                 return existing
-            }
-            if (existing.sessionId !== sessionId) {
-                return null
             }
             // Same session, different socket — stale entry from a previous
             // connection (e.g. socket reconnect in a PWA). Terminal IDs are
@@ -51,14 +52,14 @@ export class TerminalRegistry {
             terminalId,
             sessionId,
             socketId,
-            cliSocketId,
+            ...(typeof owner === 'string' ? { cliSocketId: owner } : { native: owner }),
             idleTimer: null
         }
 
         this.terminals.set(terminalId, entry)
         this.addToIndex(this.terminalsBySocket, socketId, terminalId)
         this.addToIndex(this.terminalsBySession, sessionId, terminalId)
-        this.addToIndex(this.terminalsByCliSocket, cliSocketId, terminalId)
+        if (!entry.native) this.addToIndex(this.terminalsByCliSocket, entry.cliSocketId, terminalId)
         this.scheduleIdle(entry)
 
         return entry
@@ -85,7 +86,8 @@ export class TerminalRegistry {
         this.terminals.delete(terminalId)
         this.removeFromIndex(this.terminalsBySocket, entry.socketId, terminalId)
         this.removeFromIndex(this.terminalsBySession, entry.sessionId, terminalId)
-        this.removeFromIndex(this.terminalsByCliSocket, entry.cliSocketId, terminalId)
+        if (entry.native) entry.native.close()
+        else this.removeFromIndex(this.terminalsByCliSocket, entry.cliSocketId, terminalId)
         if (entry.idleTimer) {
             clearTimeout(entry.idleTimer)
         }
@@ -105,6 +107,7 @@ export class TerminalRegistry {
             .map((terminalId) => this.terminals.get(terminalId))
             .filter(Boolean) as TerminalRegistryEntry[]
         this.terminalsBySocket.delete(socketId)
+        for (const entry of entries) if (entry.native) this.remove(entry.terminalId)
         return entries
     }
 

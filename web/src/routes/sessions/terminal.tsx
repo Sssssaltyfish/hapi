@@ -13,6 +13,7 @@ import { randomId } from '@/lib/randomId'
 import { TerminalView } from '@/components/Terminal/TerminalView'
 import { LoadingState } from '@/components/LoadingState'
 import { Button } from '@/components/ui/button'
+import { parseCodexNativeSessionId } from '@/codex-native/session-key'
 import { isRemoteTerminalSupported } from '@/utils/terminalSupport'
 import {
     appendTerminalExcerptToComposerDraft,
@@ -269,6 +270,7 @@ export default function TerminalPage() {
     const { api, token, baseUrl } = useAppContext()
     const goBack = useAppGoBack()
     const { session } = useSession(api, sessionId)
+    const ephemeral = Boolean(parseCodexNativeSessionId(sessionId) || session?.metadata?.nativeCodex)
     const terminalSupported = isRemoteTerminalSupported(session?.metadata)
     // A per-viewer-unique terminal id. Two browsers/tabs/devices viewing the
     // same session must each drive their own shell: the hub registry evicts a
@@ -276,7 +278,7 @@ export default function TerminalPage() {
     // (terminalRegistry.ts), which would otherwise let a second viewer hijack
     // the first viewer's PTY. The id is intentionally NOT derived from sessionId
     // alone. Held in a ref so it stays constant across re-renders and transient
-    // socket reconnects. On unmount the id is parked in this tab's memory so
+    // socket reconnects. For runner sessions only, on unmount the id is parked in this tab's memory so
     // returning to the same session reattaches the PTY the hub retained instead
     // of leaking a new slot each visit (#2199); a mounted page claims its id so
     // a concurrent mount still gets a fresh one.
@@ -284,18 +286,19 @@ export default function TerminalPage() {
     if (terminalIdRef.current?.sessionId !== sessionId) {
         terminalIdRef.current = {
             sessionId,
-            id: detachedTerminalIds.get(sessionId) ?? `term-${sessionId}-${randomId()}`
+            id: (!ephemeral ? detachedTerminalIds.get(sessionId) : undefined) ?? `term-${sessionId}-${randomId()}`
         }
     }
     const terminalId = terminalIdRef.current.id
     useEffect(() => {
+        if (ephemeral) return
         if (detachedTerminalIds.get(sessionId) === terminalId) {
             detachedTerminalIds.delete(sessionId)
         }
         return () => {
             detachedTerminalIds.set(sessionId, terminalId)
         }
-    }, [sessionId, terminalId])
+    }, [sessionId, terminalId, ephemeral])
     const terminalRef = useRef<Terminal | null>(null)
     const commandInputRef = useRef<HTMLTextAreaElement | null>(null)
     const inputDisposableRef = useRef<{ dispose: () => void } | null>(null)
@@ -324,8 +327,10 @@ export default function TerminalPage() {
         onExit,
     } = useTerminalSocket({
         token,
-        sessionId,
+        sessionId: session?.metadata?.nativeCodex ? session.id : sessionId,
         terminalId,
+        ephemeral,
+        closedMessage: t('terminal.closed'),
         baseUrl,
     })
 
@@ -337,8 +342,9 @@ export default function TerminalPage() {
 
     useEffect(() => {
         onExit((code, signal) => {
-            setExitInfo({ code, signal })
+            if (!ephemeral) setExitInfo({ code, signal })
             terminalRef.current?.write(`\r\n[process exited${code !== null ? ` with code ${code}` : ''}]`)
+            if (ephemeral) return
             if (exitNavTimerRef.current) {
                 clearTimeout(exitNavTimerRef.current)
             }
@@ -347,7 +353,7 @@ export default function TerminalPage() {
                 goBack()
             }, EXIT_NAVIGATION_DELAY_MS)
         })
-    }, [onExit, goBack])
+    }, [onExit, goBack, ephemeral])
 
     // Raw terminal input AND the quick-key buttons share one sticky-modifier
     // state via the dispatcher, so toggling Ctrl then typing sends the control
@@ -595,8 +601,13 @@ export default function TerminalPage() {
             return
         }
         setExitInfo(null)
+        if (ephemeral) {
+            disconnect()
+            terminalRef.current?.reset()
+            resetModifiers()
+        }
         connect(size.cols, size.rows)
-    }, [session?.active, terminalSupported, connect])
+    }, [session?.active, terminalSupported, connect, ephemeral, disconnect, resetModifiers])
 
     if (!session) {
         return (
@@ -650,7 +661,7 @@ export default function TerminalPage() {
                                 className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-current px-2 font-medium transition-opacity hover:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current"
                             >
                                 <RetryIcon />
-                                {t('terminal.retry')}
+                                {ephemeral ? t('terminal.newShell') : t('terminal.retry')}
                             </button>
                         ) : null}
                     </div>

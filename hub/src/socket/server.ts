@@ -110,6 +110,7 @@ export function createSocketServer(deps: SocketServerDeps): {
                 terminalId: entry.terminalId,
                 message: 'Terminal closed due to inactivity.'
             })
+            if (entry.native) return
             const cliSocket = cliNs.sockets.get(entry.cliSocketId)
             cliSocket?.emit('terminal:close', {
                 sessionId: entry.sessionId,
@@ -172,6 +173,7 @@ export function createSocketServer(deps: SocketServerDeps): {
     })
     terminalNs.on('connection', (socket) => registerTerminalHandlers(socket, {
         io,
+        nativeRegistry: deps.nativeRegistry,
         getSession: (sessionId) => {
             const session = deps.getSession?.(sessionId) ?? deps.store.sessions.getSession(sessionId)
             return isCodexDesktopOwned(session?.metadata) ? null : session

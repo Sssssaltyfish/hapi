@@ -902,7 +902,7 @@ function SessionChatInner(props: SessionChatProps) {
         props.cursorChatOnDisk
     )
     const inactiveBanner = inactiveSessionBannerKey(props.session, Boolean(props.checkingSession), inactiveCanResume)
-    const terminalSupported = !native && isRemoteTerminalSupported(props.session.metadata)
+    const terminalSupported = isRemoteTerminalSupported(props.session.metadata)
     // Offer the agent terminal only for an ACTIVE PTY session: a 'remote'/SDK
     // session has no agent PTY, and an archived/inactive one has no live PTY (and
     // no buffer once the runner exits), so its terminal would just be an empty,

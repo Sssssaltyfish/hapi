@@ -1014,6 +1014,8 @@ export default {
   'terminal.stdout': '标准输出',
   'terminal.stderr': '标准错误',
   'terminal.unsupportedWindows': '此主机暂不支持远程终端。',
+  'terminal.closed': '终端已关闭。',
+  'terminal.newShell': '新建终端',
   'terminal.retry': '重试',
   'terminal.inputMode.label': '终端输入模式',
   'terminal.inputMode.command': '命令',

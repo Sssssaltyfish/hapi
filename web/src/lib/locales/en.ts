@@ -1016,6 +1016,8 @@ export default {
   'terminal.stdout': 'Stdout',
   'terminal.stderr': 'Stderr',
   'terminal.unsupportedWindows': 'Remote terminal is unavailable on this host.',
+  'terminal.closed': 'Terminal closed.',
+  'terminal.newShell': 'New terminal',
   'terminal.retry': 'Retry',
   'terminal.inputMode.label': 'Terminal input mode',
   'terminal.inputMode.command': 'Command',

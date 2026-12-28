@@ -688,6 +688,8 @@ export default {
   'terminal.stdout': '標準出力',
   'terminal.stderr': '標準エラー',
   'terminal.unsupportedWindows': 'このホストではリモートターミナルを利用できません。',
+  'terminal.closed': 'ターミナルを閉じました。',
+  'terminal.newShell': '新しいターミナル',
   'terminal.retry': '再試行',
   'terminal.inputMode.label': 'ターミナルの入力モード',
   'terminal.inputMode.command': 'コマンド',

@@ -78,6 +78,7 @@ export function TerminalView(props: {
 
         const observer = new ResizeObserver(() => {
             requestAnimationFrame(() => {
+                if (abortController.signal.aborted) return
                 fitAddon.fit()
                 onResizeRef.current?.(terminal.cols, terminal.rows)
             })
@@ -126,6 +127,7 @@ export function TerminalView(props: {
         })
 
         requestAnimationFrame(() => {
+            if (abortController.signal.aborted) return
             fitAddon.fit()
             onResizeRef.current?.(terminal.cols, terminal.rows)
         })

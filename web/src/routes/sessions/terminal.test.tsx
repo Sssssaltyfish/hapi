@@ -80,12 +80,13 @@ vi.mock('@/hooks/useAppGoBack', () => ({
     useAppGoBack: () => goBackMock
 }))
 
+let native = false
 vi.mock('@/hooks/queries/useSession', () => ({
     useSession: () => ({
         session: {
             id: 'session-1',
             active: true,
-            metadata: { path: '/tmp/project' }
+            metadata: { path: '/tmp/project', nativeCodex: native ? { endpointId: 'test' } : undefined, capabilities: { terminal: true } }
         }
     })
 }))
@@ -209,6 +210,20 @@ describe('TerminalPage terminal id', () => {
         expect(distinct.size).toBe(2)
         // Each id still carries the session for debuggability/scoping.
         expect([...distinct].every((id) => id.startsWith('term-session-1-'))).toBe(true)
+    })
+
+    it('opens a fresh native shell and keeps its output available after exit', async () => {
+        native = true
+        try {
+            renderWithProviders().unmount()
+            renderWithProviders()
+            expect(new Set(capturedTerminalIds).size).toBe(2)
+            act(() => onExitHandler?.(0, null))
+            expect(screen.queryByText(/Terminal exited/)).toBeNull()
+            expect(mountedTerminal?.write).toHaveBeenCalledWith(expect.stringContaining('process exited'))
+        } finally {
+            native = false
+        }
     })
 
     it('reattaches the same terminal id when returning to the session terminal', () => {
