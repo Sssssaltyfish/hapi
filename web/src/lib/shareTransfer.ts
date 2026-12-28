@@ -1,5 +1,6 @@
 import { randomId } from './randomId'
 import { shareTargetPathname } from './sharePath'
+import { forwardOAuthShare, hasOAuthShare } from './oauthShare'
 
 /** Bounded deep-link fetch limit (matches legacy single-request upload cap). */
 export const MAX_SHARE_FILE_URL_BYTES = 50 * 1024 * 1024
@@ -169,6 +170,7 @@ export async function buildSharePayloadFromDeepLink(
     now: number = Date.now(),
     deps: { fetch?: typeof fetch } = {}
 ): Promise<ShareTransferPayload> {
+    if (hasOAuthShare(Object.values(fields))) throw new Error('Sign-in links require Web Share Target')
     const base = buildSharePayloadFromSearchFields(fields, now)
     const fileUrl = fields.fileUrl?.trim()
     if (!fileUrl) return base
@@ -365,13 +367,11 @@ export type ShareIngestDeps = {
     now?: () => number
 }
 
-export type ShareIngestResult = { redirectTo: string }
+export type ShareIngestResult = { redirectTo: string | null }
 
 /**
- * Service-worker entry point. Reads the multipart form, persists it via the
- * injected `put` (defaulting to IndexedDB in production), and returns the
- * relative URL to redirect to. The 303 status that converts the POST into
- * a GET is set by the SW caller.
+ * Only ordinary shares use the injected IDB writer. A null redirect means
+ * the SW must show a local error without navigating to the share picker.
  */
 export async function ingestShareRequest(
     request: Request,
@@ -379,6 +379,9 @@ export async function ingestShareRequest(
 ): Promise<ShareIngestResult> {
     const now = deps.now ? deps.now() : Date.now()
     const formData = await request.formData()
+    if (hasOAuthShare(formData.values())) {
+        return { redirectTo: await forwardOAuthShare(formData, new URL(request.url).origin) }
+    }
     const payload = await buildSharePayloadFromFormData(formData, now)
     const id = await deps.put(payload)
     const sharePath = shareTargetPathname()

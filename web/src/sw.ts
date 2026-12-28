@@ -9,6 +9,7 @@ import {
     putShareTransfer,
 } from './lib/shareTransfer'
 import { shareTargetPathname } from './lib/sharePath'
+import { oauthShareError } from './lib/oauthShare'
 import { cacheOkResponsesOnly, cacheJavaScriptOnly } from './lib/swCachePolicy'
 import { focusOrOpenNotificationClient, resolveNotificationTarget } from './lib/notificationClick'
 
@@ -179,7 +180,7 @@ self.addEventListener('fetch', (event) => {
     const request = event.request
     if (request.method !== 'POST') return
     const url = new URL(request.url)
-    if (url.pathname !== sharePath) return
+    if (url.origin !== self.location.origin || url.pathname !== sharePath) return
 
     event.respondWith(handleShareTarget(request))
 })
@@ -191,11 +192,11 @@ async function handleShareTarget(request: Request): Promise<Response> {
     const origin = self.location.origin
     try {
         const { redirectTo } = await ingestShareRequest(request, { put: putShareTransfer })
+        if (!redirectTo) return oauthShareError(self.navigator.language)
         return Response.redirect(new URL(redirectTo, origin).toString(), 303)
-    } catch (error) {
+    } catch {
         // Surface a minimal page if IDB write fails — don't 5xx silently or
         // the user gets a Chrome error sheet instead of useful UI.
-        console.error('share-target ingest failed', error)
         return Response.redirect(new URL(`${sharePath}?error=ingest`, origin).toString(), 303)
     }
 }
