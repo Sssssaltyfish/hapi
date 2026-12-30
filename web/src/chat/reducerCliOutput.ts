@@ -1,8 +1,9 @@
 import type { ChatBlock, CliOutputBlock, UsageData } from '@/chat/types'
+import { stripAnsiAndControls } from '@/components/assistant-ui/markdown-utils'
 
-const CLI_TAG_REGEX = /<(?:local-command-[a-z-]+|command-(?:name|message|args))>/i
-const CLI_COMMAND_NAME_REGEX = /<command-name>/i
-const CLI_COMMAND_STDOUT_REGEX = /<local-command-stdout>/i
+const CLI_OPEN_TAG = /<(local-command-[a-z-]+|command-(?:name|message|args))>/i
+const CLI_SECTION = new RegExp(CLI_OPEN_TAG.source + String.raw`([\s\S]*?)<\/\1>`, 'gi')
+const CLI_OPEN_TAGS = new RegExp(CLI_OPEN_TAG.source, 'gi')
 
 function getMetaSentFrom(meta: unknown): string | null {
     if (!meta || typeof meta !== 'object') return null
@@ -10,20 +11,67 @@ function getMetaSentFrom(meta: unknown): string | null {
     return typeof sentFrom === 'string' ? sentFrom : null
 }
 
-function hasCliOutputTags(text: string): boolean {
-    return CLI_TAG_REGEX.test(text)
+type CliSection = { tag: string | null; text: string }
+export type CliOutput = {
+    commandName: string | null
+    sections: readonly CliSection[]
 }
 
-function hasCommandNameTag(text: string): boolean {
-    return CLI_COMMAND_NAME_REGEX.test(text)
+// Reconciled blocks retain their identity. Merging stdout creates a fresh block,
+// so no derived data has to be copied, invalidated or serialized on the timeline.
+const outputs = new WeakMap<CliOutputBlock, CliOutput>()
+
+function normalizeCliText(text: string): string {
+    return stripAnsiAndControls(text).replace(/<br\s*\/?>/gi, '\n')
 }
 
-function hasLocalCommandStdoutTag(text: string): boolean {
-    return CLI_COMMAND_STDOUT_REGEX.test(text)
+export function getCliOutput(block: CliOutputBlock): CliOutput {
+    const cached = outputs.get(block)
+    if (cached) return cached
+
+    const { text } = block
+    const sections: CliSection[] = []
+    let offset = 0
+    function appendPlain(end: number) {
+        if (end <= offset) return
+        const plain = normalizeCliText(text.slice(offset, end)).trimEnd()
+        if (plain) sections.push({ tag: null, text: plain })
+    }
+
+    for (const match of text.matchAll(CLI_SECTION)) {
+        appendPlain(match.index)
+        sections.push({ tag: match[1].toLowerCase(), text: normalizeCliText(match[2]) })
+        offset = match.index + match[0].length
+    }
+    if (offset === 0) sections.push({ tag: null, text: normalizeCliText(text) })
+    else appendPlain(text.length)
+
+    const name = sections.find(section => section.tag === 'command-name')
+    const commandName = name?.text.split('\n').find(line => line.trim())?.trim() ?? null
+    const output = { sections, commandName }
+    outputs.set(block, output)
+    return output
+}
+
+// A split can arrive before a closing tag. Only inspect opening tags here,
+// leaving section extraction until after reconciliation.
+function inspectCliTags(text: string) {
+    let hasCommand = false
+    for (const match of text.matchAll(CLI_OPEN_TAGS)) {
+        const tag = match[1].toLowerCase()
+        if (tag === 'local-command-stdout') return { hasCommand, hasStdout: true }
+        if (tag === 'command-name') hasCommand = true
+    }
+    return { hasCommand, hasStdout: false }
+}
+
+function canMergeOutput(previous: CliOutputBlock, next: CliOutputBlock): boolean {
+    const { hasCommand, hasStdout } = inspectCliTags(previous.text)
+    return hasCommand && !hasStdout && inspectCliTags(next.text).hasStdout
 }
 
 export function isCliOutputText(text: string, meta: unknown): boolean {
-    return getMetaSentFrom(meta) === 'cli' && hasCliOutputTags(text)
+    return getMetaSentFrom(meta) === 'cli' && CLI_OPEN_TAG.test(text)
 }
 
 export function createCliOutputBlock(props: {
@@ -65,9 +113,7 @@ export function mergeCliOutputBlocks(blocks: ChatBlock[]): ChatBlock[] {
             prev
             && prev.kind === 'cli-output'
             && prev.source === block.source
-            && hasCommandNameTag(prev.text)
-            && !hasLocalCommandStdoutTag(prev.text)
-            && hasLocalCommandStdoutTag(block.text)
+            && canMergeOutput(prev, block)
         ) {
             const separator = prev.text.endsWith('\n') || block.text.startsWith('\n') ? '' : '\n'
             // The command-name block (`prev`) carries the assistant message's

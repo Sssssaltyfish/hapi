@@ -1,13 +1,12 @@
 import type { ApiClient } from '@/api/client'
-import type { DecryptedMessage, Session } from '@/types/api'
+import type { Session } from '@/types/api'
 import type { NormalizedMessage } from '@/chat/types'
 import type { ConversationOutlineItem } from '@/chat/outline'
 import { normalizeDecryptedMessage } from '@/chat/normalize'
 import { projectNativeItems } from '@/codex-native/projectNativeItems'
 import type { NativeItemEntry } from '@/codex-native/types'
 import { type ResponseAnnotation, type ResponseAnnotationSource } from './responseAnnotations'
-import { splitCodexInputContext } from './codexInputContext'
-import { parseNativeQuestionReply } from './nativeQuestionReply'
+import { userTextParts } from '@/chat/userText'
 
 type PartLocator = { rawId: string; partId: string; nativeId?: string; turnId?: string }
 export type AnnotationNavigationTarget = { item: ConversationOutlineItem; source: ResponseAnnotationSource; text: string }
@@ -47,7 +46,6 @@ export class ResponseAnnotationResolver {
     private annotations = new Map<string, readonly ResponseAnnotation[]>()
     private annotationSizes = new Map<string, number>()
     private annotationBytes = 0
-    private normalized = new WeakMap<DecryptedMessage, NormalizedMessage | null>()
     private nativeCursor: string | null | undefined
     private nativePage: Promise<void> | null = null
     private nativeCursors = new Set<string>()
@@ -69,14 +67,12 @@ export class ResponseAnnotationResolver {
         }
     }
 
-    observe(messages: readonly DecryptedMessage[]) {
+    observe(messages: readonly NormalizedMessage[]) {
         let prompt: readonly ResponseAnnotation[] | undefined
-        for (const raw of messages) {
-            if (!this.normalized.has(raw)) this.normalized.set(raw, normalizeDecryptedMessage(raw))
-            const message = this.normalized.get(raw)
-            if (!message) continue
+        for (const message of messages) {
             if (message.role === 'user') {
-                if (!parseNativeQuestionReply(message.content.text)) prompt = splitCodexInputContext(message.content.text).annotations
+                const input = userTextParts(message.content, message.content.text)
+                if (!input.replies) prompt = input.annotations
                 continue
             }
             for (const part of parts(message)) {
@@ -148,8 +144,10 @@ export class ResponseAnnotationResolver {
                 for (const entry of page.data) {
                     if (entry.item.type !== 'userMessage' && entry.item.type !== 'steeringUserMessage') continue
                     const user = entryMessages([entry]).find(message => message.role === 'user')
-                    if (!user || user.role !== 'user' || parseNativeQuestionReply(user.content.text)) continue
-                    annotations = splitCodexInputContext(user.content.text).annotations
+                    if (user?.role !== 'user') continue
+                    const input = userTextParts(user.content, user.content.text)
+                    if (input.replies) continue
+                    annotations = input.annotations
                     this.rememberAnnotations(partId, annotations)
                     return annotations
                 }
@@ -168,8 +166,10 @@ export class ResponseAnnotationResolver {
                     if (raw.id === owner.rawId) { beforeOwner = true; continue }
                     if (!beforeOwner) continue
                     const message = normalizeDecryptedMessage(raw)
-                    if (message?.role !== 'user' || parseNativeQuestionReply(message.content.text)) continue
-                    annotations = splitCodexInputContext(message.content.text).annotations
+                    if (message?.role !== 'user') continue
+                    const input = userTextParts(message.content, message.content.text)
+                    if (input.replies) continue
+                    annotations = input.annotations
                     this.rememberAnnotations(partId, annotations)
                     return annotations
                 }

@@ -10,7 +10,7 @@ import { getConversationMessageAnchorId } from '@/chat/outline'
 import { MessageActions, isConversationHistoryBlocked } from '@/components/AssistantChat/messages/MessageActions'
 import { useTranslation } from '@/lib/use-translation'
 import { MessageTimestamp } from '@/components/AssistantChat/messages/MessageTimestamp'
-import { codexInputDisplayText } from '@/lib/codexInputContext'
+import { userTextParts, projectUserText } from '@/chat/userText'
 
 export function HappyUserMessage() {
     const ctx = useHappyChatContext()
@@ -18,6 +18,7 @@ export function HappyUserMessage() {
     const role = useAuiState((s) => s.message.role)
     const messageId = useAuiState((s) => s.message.id)
     const threadIsRunning = useAuiState((s) => s.thread.isRunning)
+    const input = useAuiState(({ message }) => (message.metadata.custom as Partial<HappyChatMessageMetadata>)?.userText)
     const elementId = getConversationMessageAnchorId(messageId)
     const sourceMessageIds = useAuiState((s) => {
         const custom = s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
@@ -51,10 +52,9 @@ export function HappyUserMessage() {
         const custom = s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
         return custom?.attachments
     })
-    const isCliOutput = useAuiState((s) => {
-        const custom = s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
-        return custom?.kind === 'cli-output'
-    })
+    const cliOutput = useAuiState((s) => (
+        s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
+    )?.cliOutput)
     const isSystemNote = useAuiState((s) => {
         const custom = s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
         return custom?.kind === 'system-note'
@@ -69,11 +69,6 @@ export function HappyUserMessage() {
     const steered = useAuiState(({ message }) => (
         message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
     )?.steered === true)
-    const cliText = useAuiState((s) => {
-        const custom = s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
-        if (custom?.kind !== 'cli-output') return ''
-        return s.message.content.find((part): part is TextMessagePart => part.type === 'text')?.text ?? ''
-    })
     if (role !== 'user') return null
     if (isSystemNote) {
         return (
@@ -132,7 +127,7 @@ export function HappyUserMessage() {
         && ctx.onRewindConversation
     )
 
-    if (isCliOutput) {
+    if (cliOutput) {
         return (
             <MessagePrimitive.Root
                 id={elementId}
@@ -142,8 +137,8 @@ export function HappyUserMessage() {
                 className="happy-message scroll-mt-4 px-1 min-w-0 max-w-full overflow-x-hidden"
             >
                 <div className="ml-auto w-full max-w-[92%]">
-                    <CliOutputBlock text={cliText} />
-                    <MessageActions align="end" copyText={cliText} messageElementId={elementId} />
+                    <CliOutputBlock output={cliOutput} />
+                    <MessageActions align="end" copyText={text} messageElementId={elementId} />
                 </div>
             </MessagePrimitive.Root>
         )
@@ -158,6 +153,8 @@ export function HappyUserMessage() {
     // actually reached the agent is one tap away.
     const isTranslated = typeof translatedFrom === 'string' && importIndex < 0
     const visibleText = isTranslated && !showSentText ? translatedFrom : sentText
+    const visibleInput = !input ? projectUserText(visibleText)
+        : input.raw === visibleText ? input : userTextParts(input, visibleText)
     const hasText = visibleText.length > 0
     const hasAttachments = attachments && attachments.length > 0
 
@@ -172,7 +169,7 @@ export function HappyUserMessage() {
             <div className={getUserBubbleClassName(status)}>
                 <div className="flex items-start gap-2">
                     <div className="min-w-0 flex-1">
-                        {hasText ? <UserBubbleContent text={visibleText} nativeSkillLinks={Boolean(ctx.metadata?.nativeCodex)} /> : null}
+                        {hasText ? <UserBubbleContent text={visibleText} input={visibleInput} nativeSkillLinks={Boolean(ctx.metadata?.nativeCodex)} /> : null}
                         {importedReference ? <details className="mt-2 text-xs">
                             <summary className="cursor-pointer">{t('branch.importedReference')}</summary>
                             <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words">{importedReference}</pre>
@@ -223,7 +220,7 @@ export function HappyUserMessage() {
             {status === 'sending' && <MessageStatusIndicator status={status} />}
             <MessageActions
                 align="end"
-                copyText={hasText ? codexInputDisplayText(isTranslated ? visibleText : text) : undefined}
+                copyText={hasText ? (importIndex >= 0 ? input?.displayText ?? text : visibleInput.displayText) : undefined}
                 messageElementId={elementId}
                 onBranch={!historyLocked && ctx.onBranchConversation && !isTranscriptEcho && (localId || sourceMessageId) && invokedAt != null
                     ? () => localId ? ctx.onBranchConversation?.(localId) : ctx.onBranchConversation?.(undefined, sourceMessageId) : undefined}

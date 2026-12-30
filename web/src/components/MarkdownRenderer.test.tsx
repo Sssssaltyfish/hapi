@@ -4,6 +4,7 @@ import { I18nProvider } from '@/lib/i18n-context'
 import { serializeResponseAnnotations, splitResponseAnnotations } from '@/lib/responseAnnotations'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { WritingBlocks } from './AssistantChat/messages/WritingBlocks'
+import { parseAssistantText } from '@/chat/assistantText'
 import { ResponseAnnotationsProvider } from './AssistantChat/ResponseAnnotationReference'
 
 describe('MarkdownRenderer', () => {
@@ -65,7 +66,7 @@ describe('MarkdownRenderer', () => {
 
     it('renders a streamed message draft with line breaks, leaving example actions inert and code literal', () => {
         const draft = ':::writing{variant="chat_message" id="42"}\nSource  A\nAccount  B\n\n[ Approve ] [ Reject ]'
-        const view = (text: string) => <I18nProvider><WritingBlocks text={text} /></I18nProvider>
+        const view = (text: string) => <I18nProvider><WritingBlocks parts={parseAssistantText(text).writing!} /></I18nProvider>
         const { container, rerender } = render(view(draft))
         expect(container.querySelector('section br')).toBeTruthy()
         rerender(view(draft + '\n:::\n\nAfter\n\n~~~text\n' + draft + '\n:::\n~~~'))

@@ -1,9 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ApiClient } from '@/api/client'
 import { QueuedMessagesFrame } from '@/components/AssistantChat/QueuedMessagesFrame'
 import { TerminalExcerptCards } from '@/components/AssistantChat/TerminalExcerptCards'
-import { splitTerminalExcerpts } from '@/lib/terminal-composer'
-import { splitCodexInputContext } from '@/lib/codexInputContext'
+import { userTextParts } from '@/chat/userText'
 import { useTranslation } from '@/lib/use-translation'
 import { record } from './presentation'
 import { projectNativeUserInput } from './userAttachments'
@@ -19,6 +18,15 @@ export function NativeQueuedMessagesBar({ api, threadId, queue, connected, activ
     const [error, setError] = useState('')
     const [steered, setSteered] = useState<ReadonlySet<string>>(new Set())
     const [cleanupError, setCleanupError] = useState<{ id: string; message: string } | null>(null)
+    const rows = useMemo(() => queue.items.map(item => {
+        const id = typeof item.id === 'string' ? item.id : ''
+        const input = Array.isArray(item.input) ? item.input.map(record) : []
+        const { text, attachments } = projectNativeUserInput(input)
+        const otherFiles = input.filter(value => value.type === 'file' || value.type === 'image' ||
+            (value.type === 'localImage' && !attachments.some(file => file.path === value.path)))
+        const files = attachments.map(file => ({ label: file.filename, path: file.path }))
+        return { id, files, otherCount: otherFiles.length, parts: userTextParts(item, text) }
+    }), [queue.items])
     useEffect(() => {
         if (queue.error || !connected) return
         const ids = new Set(queue.items.map(item => item.id))
@@ -51,22 +59,15 @@ export function NativeQueuedMessagesBar({ api, threadId, queue, connected, activ
     return <QueuedMessagesFrame count={queue.items.length} notice={
         (error || queue.error || cleanupNotice || !connected) && <p role="alert" className="mb-1 text-xs text-[var(--app-hint)]">{error || queue.error || cleanupNotice || t('nativeQueue.disconnected')}</p>
     }>
-        {queue.items.map(item => {
-            const id = typeof item.id === 'string' ? item.id : ''
-            const input = Array.isArray(item.input) ? item.input.map(record) : []
-            const { text, attachments } = projectNativeUserInput(input)
-            const annotated = splitCodexInputContext(text)
-            const { terminals, body } = splitTerminalExcerpts(annotated.body)
-            const otherFiles = input.filter(value => value.type === 'file' || value.type === 'image' ||
-                (value.type === 'localImage' && !attachments.some(file => file.path === value.path)))
+        {rows.map(({ id, files, otherCount, parts: { sections, terminals, body, annotations } }) => {
             return <li key={id} className="flex min-w-0 items-start gap-2 rounded-lg bg-[var(--app-secondary-bg)] px-3 py-2 shadow-sm">
                 <div className="min-w-0 flex-1">
-                    {annotated.sections.length > 0 && <div className="mb-1 flex min-w-0 flex-col gap-2"><UserInputContext sections={annotated.sections} /></div>}
+                    {sections.length > 0 && <div className="mb-1 flex min-w-0 flex-col gap-2"><UserInputContext sections={sections} /></div>}
                     <TerminalExcerptCards terminals={terminals} />
                     <span className="whitespace-pre-wrap break-words text-[var(--app-fg)]">{body}</span>
-                    {annotated.annotations.length > 0 && <div className="text-xs text-[var(--app-hint)]">{t('nativeQueue.quotes', { count: annotated.annotations.length })}</div>}
-                    {attachments.length > 0 && <UserFileReferences files={attachments.map(file => ({ label: file.filename, path: file.path }))} />}
-                    {otherFiles.length > 0 && <div className="text-xs text-[var(--app-hint)]">{t('nativeQueue.attachments', { count: otherFiles.length })}</div>}
+                    {annotations.length > 0 && <div className="text-xs text-[var(--app-hint)]">{t('nativeQueue.quotes', { count: annotations.length })}</div>}
+                    {files.length > 0 && <UserFileReferences files={files} />}
+                    {otherCount > 0 && <div className="text-xs text-[var(--app-hint)]">{t('nativeQueue.attachments', { count: otherCount })}</div>}
                     {steered.has(id) && <div className="text-xs text-[var(--app-hint)]" title={t('queuedMessages.steeredBadgeTitle')}>{t('queuedMessages.steeredBadge')}</div>}
                 </div>
                 <button type="button" aria-label={t('queuedMessages.steer')} title={t('queuedMessages.steer')}

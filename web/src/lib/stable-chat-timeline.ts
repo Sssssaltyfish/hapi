@@ -38,7 +38,7 @@ type CachedProjection = {
     blocks: readonly VisibleChatBlock[]
     metadataKey: string
     projection: TimelineProjection
-    bytes: number
+    bytes?: number
     touched: number
     complete: boolean
     project: MaterializedTimelineRow['project']
@@ -248,7 +248,7 @@ export class StableChatTimeline {
                 if (!kept.length) { this.payloads.delete(id); continue }
                 const blocks = buildVisibleChatBlocks(kept, { ...grouping, hasMoreMessages: false, toolGroupsCollapsed: this.toolGroupsCollapsed })
                 const message = payload.project(id, blocks)
-                this.payloads.set(id, { ...payload, blocks, projection: { message }, bytes: JSON.stringify(message).length * 2,
+                this.payloads.set(id, { ...payload, blocks, projection: { message }, bytes: undefined,
                     complete: kept.length === row.requiredKeys.size })
             }
         }
@@ -341,17 +341,12 @@ export class StableChatTimeline {
                 let blocks = previous?.blocks ?? []
                 for (const merged of mergedPayloads) blocks = mergeRowBlocks(blocks, merged.blocks, row.sourceOrder, source.toolGroupsCollapsed, grouping)
                 blocks = source.role === 'assistant' ? mergeRowBlocks(blocks, source.blocks, row.sourceOrder, source.toolGroupsCollapsed, grouping) : source.blocks
-                const message = source.project(row.id, blocks, previous?.projection.message ?? mergedPayloads[0]?.projection.message)
-                // Count serialized artifacts as well as text: tools and images
-                // can carry much larger payloads than their visible labels.
-                const serialized = JSON.stringify(message)
-                const projection = previous && serialized === JSON.stringify(previous.projection.message)
+                const projection = previous && previous.metadataKey === source.metadataKey && sameBlocks(blocks, previous.blocks)
                     ? previous.projection
-                    : { message }
-                const bytes = serialized.length * 2
+                    : { message: source.project(row.id, blocks, previous?.projection.message ?? mergedPayloads[0]?.projection.message) }
                 const available = new Set(atomicKeys(blocks))
                 const complete = [...row.requiredKeys].every(key => available.has(key))
-                this.payloads.set(row.id, { blocks, metadataKey: source.metadataKey, projection, bytes, touched: ++this.clock, complete, project: source.project })
+                this.payloads.set(row.id, { blocks, metadataKey: source.metadataKey, projection, touched: ++this.clock, complete, project: source.project })
             }
         }
 
@@ -370,7 +365,7 @@ export class StableChatTimeline {
                 const message = payload.project(id, blocks, payload.projection.message)
                 payload.blocks = blocks
                 payload.projection = { message }
-                payload.bytes = JSON.stringify(message).length * 2
+                payload.bytes = undefined
             }
         }
         this.toolGroupsCollapsed = toolGroupsCollapsed
@@ -421,6 +416,9 @@ export class StableChatTimeline {
         let retainedBytes = 0
         const retained = [...this.payloads.entries()].filter(([id]) => !pinned.has(id) && !this.viewportPins.has(id)).sort((a, b) => b[1].touched - a[1].touched)
         for (const [id, payload] of retained) {
+            // Only evictable rows consume the retention budget. Avoid serializing
+            // both the previous and growing live message on every text delta.
+            payload.bytes ??= JSON.stringify(payload.projection.message).length * 2
             retainedBytes += payload.bytes
             if (retainedBytes > this.retainedPayloadBytes) this.payloads.delete(id)
         }

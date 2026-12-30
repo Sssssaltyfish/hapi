@@ -3,6 +3,7 @@ import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage, Session } from '@/types/api'
 import { projectNativeItems } from '@/codex-native/projectNativeItems'
 import { ResponseAnnotationResolver } from './responseAnnotationResolver'
+import { normalizeDecryptedMessage } from '@/chat/normalize'
 import { serializeResponseAnnotations } from './responseAnnotations'
 
 const native = { id: 'session', metadata: { nativeCodex: { threadId: 'thread', endpointId: 'endpoint' } } } as Session
@@ -20,7 +21,7 @@ describe('durable response annotation resolution', () => {
         const getCodexNativeTurnItems = vi.fn().mockResolvedValue({ data: [{ turnId: 'turn', item: { id: 'prompt', type: 'userMessage', content: [{ type: 'text', text: serializeResponseAnnotations('question', selections) }] } }], nextCursor: null })
         const api = { getCodexNativeTurnItems } as unknown as ApiClient
         const resolver = new ResponseAnnotationResolver(api, native)
-        resolver.observe(projectNativeItems([{ turnId: 'turn', item: { id: 'answer', type: 'agentMessage', text: 'reply :codex-annotation{index="1"}' } }], []).messages)
+        resolver.observe(projectNativeItems([{ turnId: 'turn', item: { id: 'answer', type: 'agentMessage', text: 'reply :codex-annotation{index="1"}' } }], []).messages.map(row => normalizeDecryptedMessage(row)!))
         const id = 'agent-text:native:answer'
         expect(await resolver.readAnnotations(id)).toEqual(selections)
         expect(await resolver.readAnnotations(id)).toEqual(selections)
@@ -79,7 +80,7 @@ describe('durable response annotation resolution', () => {
         const getRunnerMessageContext = vi.fn().mockResolvedValue(context)
         const getMessages = vi.fn().mockResolvedValue(page([user]))
         const resolver = new ResponseAnnotationResolver({ getRunnerMessageContext, getMessages } as unknown as ApiClient, runner)
-        resolver.observe([answer])
+        resolver.observe([normalizeDecryptedMessage(answer)!])
         expect(resolver.sourceForPart('agent-text:answer:0')).toEqual({ messageId: 'answer', partId: 'agent-text:answer:0' })
         expect(await resolver.readAnnotations('agent-text:answer:0')).toEqual(selections)
         expect(getMessages).toHaveBeenCalledTimes(1)

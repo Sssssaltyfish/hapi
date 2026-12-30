@@ -257,6 +257,7 @@ export type ChatToolCall = {
 
 export type UserTextBlock = {
     kind: 'user-text'
+    userText?: import('./userText').UserTextParts
     id: string
     localId: string | null
     createdAt: number

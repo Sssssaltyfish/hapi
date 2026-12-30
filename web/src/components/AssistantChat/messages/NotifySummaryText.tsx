@@ -1,15 +1,14 @@
-import { useRef } from 'react'
+import { useMemo, useRef } from 'react'
 import type { TextMessagePartComponent, TextMessagePartProps } from '@assistant-ui/react'
 import type { ReactNode } from 'react'
-import { splitNotifySummary, stripNotifySummaryFooter, type NotifySummary } from '@hapi/protocol/messages'
+import type { NotifySummary } from '@hapi/protocol/messages'
+import { parseAssistantText, type AssistantTextPresentation } from '@/chat/assistantText'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { MarkdownText } from '@/components/assistant-ui/markdown-text'
 import { CheckIcon } from '@/components/icons'
 import { useSessionSummaryInChat } from '@/hooks/useSessionSummaryInChat'
 import { useTranslation } from '@/lib/use-translation'
-import { parseScheduledMessage } from '@/lib/scheduledMessage'
 import { ScheduledMessageCard } from './ScheduledMessageCard'
-import { getBrowserCompletionTitle } from '@/chat/browserCompletion'
 import { BrowserCompletion } from './BrowserCompletion'
 import { WritingBlocks } from './WritingBlocks'
 
@@ -108,6 +107,7 @@ export function NotifySummaryFooter({ summary }: { summary: NotifySummary }) {
 }
 
 type SourceAwareTextMessagePartProps = TextMessagePartProps & {
+    assistantText?: AssistantTextPresentation
     sourceMessageId?: string
     sourceMessageIds?: string[]
 }
@@ -135,8 +135,8 @@ function withSearchSourceMarker(source: SearchSourceMarker, content: ReactNode, 
 /** Render the machine footer as a compact row when display is on; otherwise strip it. */
 export const NotifySummaryText: TextMessagePartComponent = (props) => {
     const { text, status } = props
-    const sourceMessageId = (props as SourceAwareTextMessagePartProps).sourceMessageId
-    const sourceMessageIds = (props as SourceAwareTextMessagePartProps).sourceMessageIds
+    const { sourceMessageId, sourceMessageIds, assistantText } = props as SourceAwareTextMessagePartProps
+    const presentation = useMemo(() => assistantText ?? parseAssistantText(text), [assistantText, text])
     const searchSource: SearchSourceMarker = { id: sourceMessageId, ids: sourceMessageIds }
     const showInChat = useSessionSummaryInChat()
     const completedTextRef = useRef<string | null>(null)
@@ -161,9 +161,8 @@ export const NotifySummaryText: TextMessagePartComponent = (props) => {
         && (runStartedWithRunningRef.current || hasTextChangedDuringRunRef.current)
 
     previousTextRef.current = text
-    const browserTitle = getBrowserCompletionTitle(text)
+    const { browserTitle, scheduled, summary, visibleEnd } = presentation
     if (browserTitle) return withSearchSourceMarker(searchSource, <BrowserCompletion title={browserTitle} className="-mx-1" />, false)
-    const scheduled = parseScheduledMessage(text)
     if (scheduled) return <ScheduledMessageCard message={scheduled} />
 
     // A new send can temporarily mark the previous response running. Preserve
@@ -175,44 +174,24 @@ export const NotifySummaryText: TextMessagePartComponent = (props) => {
         completedTextRef.current = null
     }
 
-    const renderText = (value: string) => value.includes(':::writing')
-        ? <WritingBlocks text={value} />
-        : value === text
+    const completed = status.type === 'complete' || (status.type === 'running' && completedTextRef.current === text)
+    const raw = showInChat && !completed
+    const visibleText = raw || visibleEnd === undefined ? text : text.slice(0, visibleEnd)
+    const writing = raw && visibleEnd !== undefined ? presentation.streamingWriting : presentation.writing
+    const body = writing
+        ? <WritingBlocks parts={writing} />
+        : visibleText === text
             ? <MarkdownText smooth={smooth} inlineMedia inlineVisualizations />
-            : <MarkdownRenderer content={value} inlineMedia inlineVisualizations />
+            : <MarkdownRenderer content={visibleText} inlineMedia inlineVisualizations />
 
-    if (!showInChat) {
-        const stripped = stripNotifySummaryFooter(text)
-        if (!stripped) return null
-        return withSearchSourceMarker(searchSource, renderText(stripped))
-    }
-
-    if (status.type !== 'complete' && !(status.type === 'running' && completedTextRef.current === text)) {
-        return withSearchSourceMarker(searchSource, renderText(text))
-    }
-
-    const display = splitNotifySummary(text)
-    if (!display) {
-        // No summary to show, but a near-miss footer still has to be hidden.
-        const stripped = stripNotifySummaryFooter(text)
-        if (!stripped) return null
-        return withSearchSourceMarker(searchSource, renderText(stripped))
-    }
-
-    const hasDisplayableSummary = Boolean(
-        display.summary.summary?.trim()
-        || display.summary.action?.trim()
-        || display.summary.status?.trim()
-    )
-    if (!hasDisplayableSummary) {
-        if (!display.visibleText) return null
-        return withSearchSourceMarker(searchSource, renderText(display.visibleText))
+    if (!showInChat || !completed || !summary || !(summary.summary?.trim() || summary.action?.trim() || summary.status?.trim())) {
+        return visibleText || raw ? withSearchSourceMarker(searchSource, body) : null
     }
 
     return withSearchSourceMarker(searchSource, (
         <>
-            {display.visibleText ? <div data-hapi-quote-body="true">{renderText(display.visibleText)}</div> : null}
-            <NotifySummaryFooter summary={display.summary} />
+            {visibleText ? <div data-hapi-quote-body="true">{body}</div> : null}
+            <NotifySummaryFooter summary={summary} />
         </>
     ), false)
 }

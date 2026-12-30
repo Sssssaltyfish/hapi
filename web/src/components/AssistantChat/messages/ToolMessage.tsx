@@ -13,13 +13,14 @@ import { MessageStatusIndicator } from '@/components/AssistantChat/messages/Mess
 import { ToolCard } from '@/components/ToolCard/ToolCard'
 import { useHappyChatContext } from '@/components/AssistantChat/context'
 import { CliOutputBlock } from '@/components/CliOutputBlock'
+import { getCliOutput } from '@/chat/reducerCliOutput'
 import { UserBubbleContent, getUserBubbleClassName, shouldShowMessageStatus } from '@/components/AssistantChat/messages/user-bubble'
 import { ImagePreview } from '@/components/ImagePreview'
 import { FileIcon } from '@/components/FileIcon'
 import { useTranslation } from '@/lib/use-translation'
 import { inlineMediaLabelKey, isInlineAudioMimeType, isInlineImageMimeType, isInlineVideoMimeType } from '@/lib/generatedInlineMedia'
 import { InlineMediaPlayer } from './InlineMediaPlayer'
-import { getBrowserCompletionTitle } from '@/chat/browserCompletion'
+import { getBlockBrowserTitle } from '@/chat/assistantText'
 import { BrowserCompletion } from './BrowserCompletion'
 import { mediaSourceCacheKey, useMediaSource } from '@/hooks/useMediaSource'
 
@@ -233,7 +234,7 @@ function HappyNestedBlockList(props: {
                 }
 
                 if (block.kind === 'agent-text') {
-                    const browserTitle = getBrowserCompletionTitle(block.text)
+                    const browserTitle = getBlockBrowserTitle(block)
                     return (
                         <div key={`agent:${block.id}`} className={browserTitle ? 'py-1' : 'px-1'}>
                             {browserTitle ? <BrowserCompletion title={browserTitle} /> : <MarkdownRenderer content={block.text} />}
@@ -246,7 +247,7 @@ function HappyNestedBlockList(props: {
                     return (
                         <div key={`cli:${block.id}`} className="px-1 min-w-0 max-w-full overflow-x-hidden">
                             <div className={alignClass}>
-                                <CliOutputBlock text={block.text} />
+                                <CliOutputBlock output={getCliOutput(block)} />
                             </div>
                         </div>
                     )

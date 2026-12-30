@@ -910,7 +910,18 @@ function SessionChatInner(props: SessionChatProps) {
     // is likewise gated on `session.active`.
     const canViewAgentTerminal =
         props.session.metadata?.startingMode === 'pty' && props.session.active
-    const normalizedCacheRef = useRef<Map<string, { source: DecryptedMessage; normalized: NormalizedMessage | null }>>(new Map())
+    // The timeline, goal state and quote resolver share immutable source
+    // messages. Cache null results too, and let evicted source rows expire.
+    const normalize = useMemo(() => {
+        const cache = new WeakMap<DecryptedMessage, NormalizedMessage | null>()
+        return (message: DecryptedMessage) => {
+            const cached = cache.get(message)
+            if (cached !== undefined) return cached
+            const next = normalizeDecryptedMessage(message)
+            cache.set(message, next)
+            return next
+        }
+    }, [props.session.id])
     const focusComposerRef = useRef<(() => void) | null>(null)
     const blocksByIdRef = useRef<Map<string, ChatBlock>>(new Map())
     const visibleGroupsRef = useRef<ToolGroupBlock[]>([])
@@ -1850,7 +1861,6 @@ function SessionChatInner(props: SessionChatProps) {
     const prevSessionIdRef = useRef<string | null>(null)
 
     useEffect(() => {
-        normalizedCacheRef.current.clear()
         blocksByIdRef.current.clear()
         visibleGroupsRef.current = []
         setOutlineOpen(false)
@@ -1865,13 +1875,11 @@ function SessionChatInner(props: SessionChatProps) {
     const normalizedMessages: NormalizedMessage[] = useMemo(() => {
         // Clear caches immediately when session changes (before useEffect runs)
         if (prevSessionIdRef.current !== null && prevSessionIdRef.current !== props.session.id) {
-            normalizedCacheRef.current.clear()
             blocksByIdRef.current.clear()
             visibleGroupsRef.current = []
         }
         prevSessionIdRef.current = props.session.id
 
-        const cache = normalizedCacheRef.current
         const normalized: NormalizedMessage[] = []
         const seen = new Set<string>()
         for (const message of visibleMessages) {
@@ -1879,22 +1887,11 @@ function SessionChatInner(props: SessionChatProps) {
                 continue
             }
             seen.add(message.id)
-            const cached = cache.get(message.id)
-            if (cached && cached.source === message) {
-                if (cached.normalized) normalized.push(cached.normalized)
-                continue
-            }
-            const next = normalizeDecryptedMessage(message)
-            cache.set(message.id, { source: message, normalized: next })
+            const next = normalize(message)
             if (next) normalized.push(next)
         }
-        for (const id of cache.keys()) {
-            if (!seen.has(id)) {
-                cache.delete(id)
-            }
-        }
         return normalized
-    }, [visibleMessages])
+    }, [visibleMessages, normalize])
 
     const goalStateSourceMessages = useMemo(
         () => buildGoalStateMessages(props.messages),
@@ -1904,11 +1901,11 @@ function SessionChatInner(props: SessionChatProps) {
     const normalizedGoalStateMessages: NormalizedMessage[] = useMemo(() => {
         const normalized: NormalizedMessage[] = []
         for (const message of goalStateSourceMessages) {
-            const next = normalizeDecryptedMessage(message)
+            const next = normalize(message)
             if (next) normalized.push(next)
         }
         return normalized
-    }, [goalStateSourceMessages])
+    }, [goalStateSourceMessages, normalize])
 
     const reduced = useMemo(
         () => reduceChatBlocks(normalizedMessages, props.session.agentState, {
@@ -2499,7 +2496,7 @@ function SessionChatInner(props: SessionChatProps) {
     const annotationCacheScope = props.api.getConversationCacheScope?.().key
     const annotationResolver = useMemo(() => new ResponseAnnotationResolver(props.api, props.session), [annotationCacheScope, props.session.id, props.conversationHistoryRevision, historyEpoch, rewindRevision])
     annotationResolver.updateApi(props.api)
-    useMemo(() => annotationResolver.observe(visibleMessages), [annotationResolver, visibleMessages])
+    useMemo(() => annotationResolver.observe(normalizedMessages), [annotationResolver, normalizedMessages])
     const isLatestCompletedBoundary = useCallback((messageId: string) => {
         if (!latestCompletedBoundaryId) return false
         const extras = runtime.thread.getState().extras as HappyRuntimeExtras | undefined

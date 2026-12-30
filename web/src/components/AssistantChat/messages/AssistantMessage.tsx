@@ -1,4 +1,4 @@
-import { MessagePrimitive, useAuiState, type TextMessagePart } from '@assistant-ui/react'
+import { MessagePrimitive, useAuiState } from '@assistant-ui/react'
 import { Reasoning, ReasoningGroup } from '@/components/assistant-ui/reasoning'
 import { HappyToolMessage } from '@/components/AssistantChat/messages/ToolMessage'
 import { CliOutputBlock } from '@/components/CliOutputBlock'
@@ -66,18 +66,12 @@ export function HappyAssistantMessage() {
         const custom = s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
         return custom?.sourceMessageIds
     })
-    const isCliOutput = useAuiState((s) => {
-        const custom = s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
-        return custom?.kind === 'cli-output'
-    })
+    const cliOutput = useAuiState((s) => (
+        s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
+    )?.cliOutput)
     const codexReview = useAuiState((s) => {
         const custom = s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
         return custom?.kind === 'codex-review' ? custom.review : undefined
-    })
-    const cliText = useAuiState((s) => {
-        const custom = s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
-        if (custom?.kind !== 'cli-output') return ''
-        return s.message.content.find((part): part is TextMessagePart => part.type === 'text')?.text ?? ''
     })
     const toolOnly = useAuiState((s) => {
         if (s.message.role !== 'assistant') return false
@@ -128,8 +122,8 @@ export function HappyAssistantMessage() {
             data-hapi-source-message-ids={sourceMessageIds?.join(' ') || undefined}
             className={`happy-message ${rootClass} scroll-mt-4`}
         >
-            {isCliOutput
-                ? <CliOutputBlock text={cliText} />
+            {cliOutput
+                ? <CliOutputBlock output={cliOutput} />
                 : codexReview
                     ? <CodexReviewCard review={codexReview} />
                     : <MessagePrimitive.Content components={MESSAGE_PART_COMPONENTS} />}

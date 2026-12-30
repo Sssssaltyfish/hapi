@@ -1,5 +1,5 @@
 import type { ChatBlock, UserTextBlock } from '@/chat/types'
-import { codexInputDisplayText } from '@/lib/codexInputContext'
+import { userTextParts } from './userText'
 
 export type ConversationOutlineItem = {
     id: string
@@ -50,7 +50,7 @@ export function truncateOutlineLabel(value: string, maxLength = MAX_OUTLINE_LABE
 }
 
 function userBlockToOutlineItem(block: UserTextBlock): ConversationOutlineItem {
-    const label = truncateOutlineLabel(codexInputDisplayText(block.text)) || 'Empty message'
+    const label = truncateOutlineLabel((block.userText ?? userTextParts(block, block.text)).displayText) || 'Empty message'
     return {
         id: `outline:user-text:${block.id}`,
         targetMessageId: `user-text:${block.id}`,

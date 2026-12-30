@@ -1,47 +1,8 @@
+import type { Draft } from '@/chat/assistantText'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { CheckIcon, CopyIcon } from '@/components/icons'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
 import { useTranslation } from '@/lib/use-translation'
-
-type Draft = { body: string; attributes: Record<string, string> }
-
-// Only standalone fences in assistant prose are drafts. Code examples can
-// contain either a whole directive or a line that looks like its terminator.
-function splitDrafts(text: string): (string | Draft)[] {
-    const parts: (string | Draft)[] = []
-    let attributes: Draft['attributes'] | undefined
-    let start = 0
-    let code = ''
-    for (const match of text.matchAll(/^ {0,3}(`{3,}|~{3,}|:::)(.*)$/gm)) {
-        const [, marker, tail] = match
-        if (code) {
-            if (marker.startsWith(code) && !tail.trim()) code = ''
-            continue
-        }
-        if (marker !== ':::') {
-            if (marker[0] !== '`' || !tail.includes('`')) code = marker
-            continue
-        }
-        if (!attributes) {
-            const header = /^writing\{(.*)\}\s*$/.exec(tail)
-            if (!header) continue
-            const values = Object.fromEntries(Array.from(header[1].matchAll(/(?:^|\s)([\w-]+)="((?:\\.|[^"\\])*)"/g),
-                ([, name, value]) => [name, value.replace(/\\(["\\])/g, '$1')]))
-            if (!values.variant) continue
-            if (match.index > start) parts.push(text.slice(start, match.index))
-            attributes = values
-            start = match.index + match[0].length
-        } else if (!tail.trim()) {
-            parts.push({ body: text.slice(start, match.index).replace(/^\r?\n|\r?\n$/g, ''), attributes })
-            attributes = undefined
-            start = match.index + match[0].length
-        }
-    }
-    // Render an in-progress draft in place as the assistant streams it.
-    if (attributes) parts.push({ body: text.slice(start).replace(/^\r?\n/, ''), attributes })
-    else if (start < text.length) parts.push(text.slice(start))
-    return parts
-}
 
 function WritingBlock({ body, attributes }: Draft) {
     const { copy, copied } = useCopyToClipboard()
@@ -68,8 +29,8 @@ function WritingBlock({ body, attributes }: Draft) {
     )
 }
 
-export function WritingBlocks({ text }: { text: string }) {
-    return <>{splitDrafts(text).map((part, index) => typeof part === 'string'
+export function WritingBlocks({ parts }: { parts: readonly (string | Draft)[] }) {
+    return <>{parts.map((part, index) => typeof part === 'string'
         ? part.trim() && <MarkdownRenderer key={index} content={part} inlineMedia inlineVisualizations />
         : <WritingBlock key={index} {...part} />)}</>
 }

@@ -1035,7 +1035,7 @@ export default {
   'terminal.toAgent.buffer': '发送给 Agent',
   'terminal.toAgent.selection': '选区发送给 Agent',
   'terminal.toAgent.fueTitle': '把终端发给 Agent',
-  'terminal.toAgent.fueBody': '点「发送给 Agent」将终端输出作为卡片带回会话。先选中文字就只引用选区。可以展开检查，写好问题后再发送。',
+  'terminal.toAgent.fueBody': '点「发送给 Agent」将终端输出作为卡片带回会话。只想引用一部分时，选中文字再点「选区发送给 Agent」。可以展开检查，写好问题后再发送。',
   'terminal.card.output': '终端输出',
   'terminal.card.selection': '终端选区',
   'terminal.card.lines': '{count} 行',

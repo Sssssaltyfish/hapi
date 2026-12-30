@@ -10,7 +10,9 @@ import {
 } from '@/lib/messageDelivery'
 import { isObject, safeStringify } from '@hapi/protocol'
 import { renderEventLabel } from '@/chat/presentation'
+import { getAssistantTextPresentation, type AssistantTextPresentation } from '@/chat/assistantText'
 import type { ChatBlock, CliOutputBlock, CodexReview, RoundSummary, UsageData } from '@/chat/types'
+import { getCliOutput, type CliOutput } from '@/chat/reducerCliOutput'
 import type { AgentEvent, AgentReasoningBlock, ToolCallBlock } from '@/chat/types'
 import type { ToolGroupBlock, ToolGroupingPreferences, VisibleChatBlock } from '@/chat/toolGroups'
 import { getToolGroupEntries, isActiveNativeCodexReasoning, isNativeCodexReasoning, visibleBlockRole } from '@/chat/toolGroups'
@@ -18,8 +20,7 @@ import type { AttachmentMetadata, MessageStatus as HappyMessageStatus, Session }
 import type { MessageAttachment } from '@/chat/types'
 import { orderItemsById } from '@/lib/attachmentOrder'
 import { type ResponseAnnotation, type ResponseAnnotationTarget } from '@/lib/responseAnnotations'
-import { splitCodexInputContext } from '@/lib/codexInputContext'
-import { parseNativeQuestionReply } from '@/lib/nativeQuestionReply'
+import { userTextParts, type UserTextParts } from '@/chat/userText'
 import { getNativeResponseGroupingKey, isTransientNativeRequest } from '@/lib/native-response-groups'
 import {
     StableChatTimeline,
@@ -57,9 +58,11 @@ export type HappyChatMessageMetadata = {
     translationFailed?: boolean
     responseAnnotationTargets?: ResponseAnnotationTarget[]
     responseAnnotations?: ResponseAnnotation[]
+    userText?: UserTextParts
     toolCallId?: string
     event?: AgentEvent
     source?: CliOutputBlock['source']
+    cliOutput?: CliOutput
     attachments?: MessageAttachment[]
     invokedAt?: number | null
     steered?: boolean
@@ -455,6 +458,7 @@ function getSourceMessageIdsForBlock(block: VisibleChatBlock): string[] {
 type SourceAwareTextMessagePart = {
     type: 'text'
     text: string
+    assistantText?: AssistantTextPresentation
     sourceMessageId?: string
     sourceMessageIds?: string[]
 }
@@ -477,6 +481,7 @@ function createTextMessagePart(block: VisibleChatBlock, text: string): SourceAwa
     return {
         type: 'text',
         text,
+        ...(block.kind === 'agent-text' ? { assistantText: getAssistantTextPresentation(block) } : {}),
         ...(sourceMessageId ? { sourceMessageId } : {}),
         ...(sourceMessageIds.length > 0 ? { sourceMessageIds } : {})
     }
@@ -537,25 +542,6 @@ export function buildSourceMessageIdsByBlock(
     return sourceIdsByBlock
 }
 
-/** Associate reply references with their user prompt, never an earlier ordinary turn. */
-export function getResponseAnnotations(blocks: readonly VisibleChatBlock[]): Map<VisibleChatBlock, ResponseAnnotation[]> {
-    const result = new Map<VisibleChatBlock, ResponseAnnotation[]>()
-    let annotations: ResponseAnnotation[] = []
-    let inResponse = false
-    for (const block of blocks) {
-        if (block.kind === 'user-text' && !parseNativeQuestionReply(block.text)) {
-            annotations = splitCodexInputContext(block.text).annotations
-        }
-        if (visibleBlockRole(block) !== 'assistant') {
-            inResponse = false
-        } else if (!inResponse) {
-            if (annotations.length) result.set(block, annotations)
-            inResponse = true
-        }
-    }
-    return result
-}
-
 /** Custom metadata on the first block survives assistant-ui's assistant join. */
 export function getResponseAnnotationTargets(blocks: readonly VisibleChatBlock[]): Map<VisibleChatBlock, ResponseAnnotationTarget[]> {
     const targets = new Map<VisibleChatBlock, ResponseAnnotationTarget[]>()
@@ -598,8 +584,6 @@ export function getTimelineBlockSourceIds(block: VisibleChatBlock): string[] {
 export function buildMaterializedTimelineRows(blocks: readonly VisibleChatBlock[], toolGroupsCollapsed?: boolean): MaterializedTimelineRow[] {
     const aggregates = aggregateResponseGroups(blocks)
     const timestamps = getResponseGroupTimestamps(blocks)
-    const targets = getResponseAnnotationTargets(blocks)
-    const annotations = getResponseAnnotations(blocks)
     const groups: VisibleChatBlock[][] = []
     for (const block of blocks) {
         const previous = groups.at(-1)
@@ -609,26 +593,30 @@ export function buildMaterializedTimelineRows(blocks: readonly VisibleChatBlock[
         else if (!groupingKey && !previousKey && visibleBlockRole(block) === 'assistant' && previous && visibleBlockRole(previous[0]) === 'assistant') previous.push(block)
         else groups.push([block])
     }
+    // An ordinary prompt (even an unquoted one) replaces the current context.
+    // A question reply within the turn does not. Native commentary and the
+    // final answer can be different rows with the same prompt.
+    let prompt: ResponseAnnotation[] | undefined
     return groups.map(group => {
         const first = group[0]
         const groupingKey = getNativeResponseGroupingKey(first)
         const role = visibleBlockRole(first)
         const timestamp = timestamps.get(first) ?? getBlockPresentationTimestamp(first)
         const aggregate = aggregates.get(first.id)
-        const annotationTargets = targets.get(first)
-        const responseAnnotations = annotations.get(first)
-        const derived = {
-            ...(aggregate ?? {}),
-            ...(annotationTargets?.length ? { responseAnnotationTargets: annotationTargets } : {}),
-            ...(responseAnnotations?.length ? { responseAnnotations } : {}),
+        if (first.kind === 'user-text') {
+            const input = first.userText ?? userTextParts(first, first.text)
+            if (!input.replies) prompt = input.annotations
         }
+        const responseAnnotations = role === 'assistant' ? prompt : undefined
         return {
             role,
             groupingKey,
             blocks: group,
             sourceIds: group.flatMap(getTimelineBlockSourceIds),
             createdAt: Math.min(...group.map(block => block.createdAt)),
-            metadataKey: JSON.stringify([timestamp, derived, toolGroupsCollapsed]),
+            // Targets derive entirely from the materialized blocks. Their text
+            // must not be serialized into a second key on each stream update.
+            metadataKey: JSON.stringify([timestamp, aggregate, responseAnnotations, toolGroupsCollapsed]),
             toolGroupsCollapsed,
             transient: isTransientNativeRequest(first) || (first.kind === 'user-text' && first.status !== undefined &&
                 (first.status !== 'sent' || first.id === first.localId)),
@@ -638,10 +626,15 @@ export function buildMaterializedTimelineRows(blocks: readonly VisibleChatBlock[
                     : timestamp
                 const completeAggregate = aggregateResponseGroups(materialized).get(materialized[0].id) ?? aggregate
                 const completeTargets = getResponseAnnotationTargets(materialized).get(materialized[0])
+                // Only carry quote context across a trimmed page. Retaining
+                // the whole previous metadata leaves removed cards and stale
+                // translation/attachment fields after authoritative updates.
+                const prior = previous?.metadata?.custom as Partial<HappyChatMessageMetadata> | undefined
+                const quotes = role === 'assistant' ? responseAnnotations ?? prior?.responseAnnotations : undefined
                 const completeDerived = {
                     ...(completeAggregate ?? {}),
                     ...(completeTargets?.length ? { responseAnnotationTargets: completeTargets } : {}),
-                    ...(responseAnnotations?.length ? { responseAnnotations } : {}),
+                    ...(quotes?.length ? { responseAnnotations: quotes } : {}),
                 }
                 const outputs = materialized.map(block => toThreadMessageLike(block, `${block.kind}:${block.id}`, materializedTimestamp))
                 const initial = outputs[0]
@@ -663,7 +656,6 @@ export function buildMaterializedTimelineRows(blocks: readonly VisibleChatBlock[
                     metadata: {
                         ...initial.metadata,
                         custom: {
-                            ...previous?.metadata?.custom,
                             ...initial.metadata?.custom,
                             ...completeDerived,
                             sourceMessageIds: [...new Set(materialized.flatMap(getSourceMessageIdsForBlock))],
@@ -793,6 +785,7 @@ export function toThreadMessageLike(
             metadata: {
                 custom: {
                     kind: 'user',
+                    userText: block.userText ?? userTextParts(block, block.text),
                     status: block.status,
                     localId: block.localId,
                     sourceMessageId: block.id,
@@ -935,6 +928,7 @@ export function toThreadMessageLike(
             metadata: {
                 custom: {
                     kind: 'cli-output',
+                    cliOutput: getCliOutput(block),
                     source: block.source,
                     invokedAt: block.invokedAt,
                     durationMs: block.durationMs,

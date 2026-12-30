@@ -3,11 +3,19 @@ import { render, screen } from '@testing-library/react'
 import { I18nProvider } from '@/lib/i18n-context'
 import { CliOutputBlock } from '@/components/CliOutputBlock'
 
+const output = {
+    commandName: 'npm test',
+    sections: [
+        { tag: 'command-name', text: 'npm test' },
+        { tag: 'local-command-stdout', text: 'ok' }
+    ]
+}
+
 describe('CliOutputBlock', () => {
     it('does not render a nested copy button inside the preview trigger', () => {
         render(
             <I18nProvider>
-                <CliOutputBlock text={'<command-name>npm test</command-name><local-command-stdout>ok</local-command-stdout>'} />
+                <CliOutputBlock output={output} />
             </I18nProvider>
         )
 
@@ -21,7 +29,7 @@ describe('CliOutputBlock', () => {
         // interactive elements (invalid HTML / hydration violation).
         render(
             <I18nProvider>
-                <CliOutputBlock text={'<command-name>npm test</command-name><local-command-stdout>ok</local-command-stdout>'} />
+                <CliOutputBlock output={output} />
             </I18nProvider>
         )
 

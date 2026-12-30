@@ -2,6 +2,7 @@ import { codexResultFailed, mergeCommandInput, normalizeAgentTool } from './code
 import type { AgentEventBlock, AgentReasoningBlock, AgentTextBlock, ChatBlock, CliOutputBlock, CodexReviewBlock, RoundSummary, ToolCallBlock, ToolPermission, UserTextBlock } from '@/chat/types'
 import type { TracedMessage } from '@/chat/tracer'
 import { createCliOutputBlock, isCliOutputText, mergeCliOutputBlocks } from '@/chat/reducerCliOutput'
+import { userTextParts } from './userText'
 import { parseMessageAsEvent } from '@/chat/reducerEvents'
 import { collectTitleChanges, ensureToolBlock, extractTitleFromChangeTitleInput, isChangeTitleToolName, isPlaceholderToolName, type PermissionEntry } from '@/chat/reducerTools'
 import { isAgyPtcToolName } from '@/chat/agyPtc'
@@ -858,6 +859,7 @@ export function reduceTimeline(
             }
             blocks.push({
                 kind: 'user-text',
+                userText: userTextParts(msg.content, msg.content.text),
                 id: msg.id,
                 localId: msg.localId,
                 createdAt: msg.createdAt,

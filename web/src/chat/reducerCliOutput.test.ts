@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { mergeCliOutputBlocks, createCliOutputBlock } from './reducerCliOutput'
+import { mergeCliOutputBlocks, createCliOutputBlock, getCliOutput, isCliOutputText } from './reducerCliOutput'
 import type { CliOutputBlock } from './types'
 
 function makeBlock(props: Partial<CliOutputBlock> & Pick<CliOutputBlock, 'id' | 'text'>): CliOutputBlock {
@@ -15,6 +15,32 @@ function makeBlock(props: Partial<CliOutputBlock> & Pick<CliOutputBlock, 'id' | 
         meta: props.meta
     })
 }
+
+describe('CLI output', () => {
+    it('keeps tagged user prose out of the CLI and preserves raw text when merging output', () => {
+        const command = makeBlock({ id: 'cmd', text: 'before <COMMAND-NAME><br> ls </command-name>' })
+        const stdout = makeBlock({ id: 'out', text: '<local-command-stdout>\x1b[32mok\x1b[0m</local-command-stdout> tail ' })
+        expect(isCliOutputText(command.text, { sentFrom: 'web' })).toBe(false)
+        expect(isCliOutputText(command.text, { sentFrom: 'cli' })).toBe(true)
+        const [merged] = mergeCliOutputBlocks([command, stdout])
+        if (merged.kind !== 'cli-output') throw new Error('expected cli-output')
+        expect(merged.text).toBe(command.text + '\n' + stdout.text)
+        expect(getCliOutput(merged)).toEqual({
+            commandName: 'ls',
+            sections: [
+                { tag: null, text: 'before' },
+                { tag: 'command-name', text: '\n ls ' },
+                { tag: 'local-command-stdout', text: 'ok' },
+                { tag: null, text: ' tail' }
+            ]
+        })
+    })
+
+    it('keeps incomplete command output visible while streaming', () => {
+        const text = '<local-command-stdout>partial\n'
+        expect(getCliOutput(makeBlock({ id: 'out', text })).sections).toEqual([{ tag: null, text }])
+    })
+})
 
 describe('mergeCliOutputBlocks', () => {
     it('prefers the command-name block (prev) metadata over the stdout follow-up (block)', () => {

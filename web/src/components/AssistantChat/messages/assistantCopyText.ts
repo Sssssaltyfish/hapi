@@ -1,6 +1,5 @@
 import type { ThreadAssistantMessagePart } from '@assistant-ui/react'
-import { stripNotifySummaryFooter } from '@hapi/protocol/messages'
-import { getBrowserCompletionTitle } from '@/chat/browserCompletion'
+import { getAssistantTextPresentation } from '@/chat/assistantText'
 import { isToolGroupBlock } from '@/chat/toolGroups'
 
 export function getAssistantCopyText(
@@ -9,14 +8,15 @@ export function getAssistantCopyText(
 ): string {
     const strip = options?.stripNotifySummary === true
     return parts
-        .flatMap((part) => {
-            if (part.type === 'text') return [part.text]
+        .flatMap((part): { text: string }[] => {
+            if (part.type === 'text') return [part]
             if (part.type !== 'tool-call' || part.toolName !== 'ToolGroup' || !isToolGroupBlock(part.artifact)) return []
-            return part.artifact.steps?.flatMap(({ block }) => block.kind === 'agent-text' ? [block.text] : []) ?? []
+            return part.artifact.steps?.flatMap(({ block }) => block.kind === 'agent-text' ? [block] : []) ?? []
         })
-        .map((text) => {
-            const trimmed = getBrowserCompletionTitle(text) ?? text.trim()
-            return strip ? stripNotifySummaryFooter(trimmed) : trimmed
+        .map((source) => {
+            const { browserTitle, visibleEnd } = getAssistantTextPresentation(source)
+            if (browserTitle) return browserTitle
+            return (strip && visibleEnd !== undefined ? source.text.slice(0, visibleEnd) : source.text).trim()
         })
         .filter((text) => text.length > 0)
         .join('\n\n')

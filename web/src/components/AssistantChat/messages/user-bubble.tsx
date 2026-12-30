@@ -1,11 +1,9 @@
 import { TerminalExcerptCards } from '@/components/AssistantChat/TerminalExcerptCards'
-import { splitTerminalExcerpts } from '@/lib/terminal-composer'
+import { useMemo } from 'react'
+import { projectUserText, type UserTextParts } from '@/chat/userText'
 import type { MessageStatus } from '@/types/api'
 import { LazyRainbowText } from '@/components/LazyRainbowText'
 import { cn } from '@/lib/utils'
-import { parseNativeQuestionReply } from '@/lib/nativeQuestionReply'
-import { splitCodexInputContext } from '@/lib/codexInputContext'
-import { parseScheduledMessage } from '@/lib/scheduledMessage'
 import { ScheduledMessageCard } from './ScheduledMessageCard'
 import { UserInputContext } from './UserInputContext'
 import { DirectiveChip } from './DirectiveChip'
@@ -50,18 +48,16 @@ export function extractLeadingDirectives(text: string, nativeSkillLinks = false)
     }
 }
 
-export function UserBubbleContent(props: { text: string; nativeSkillLinks?: boolean }) {
-    const scheduled = parseScheduledMessage(props.text)
+export function UserBubbleContent(props: { text: string; nativeSkillLinks?: boolean; input?: UserTextParts }) {
+    const annotated = useMemo(() => props.input?.raw === props.text ? props.input : projectUserText(props.text), [props.input, props.text])
+    const { scheduled, replies, terminals, body } = annotated
     if (scheduled) return <ScheduledMessageCard message={scheduled} />
-    const replies = parseNativeQuestionReply(props.text)
     if (replies) return <div className="flex min-w-0 flex-col gap-3" data-testid="question-reply-content">
         {replies.map((reply, index) => <div key={`${reply.questionItemId}:${index}`} className="min-w-0">
             <div className="mb-1 text-xs text-[var(--app-hint)] whitespace-pre-wrap break-words">{reply.question}</div>
             <LazyRainbowText text={reply.answer} preserveSingleLineBreaks />
         </div>)}
     </div>
-    const annotated = splitCodexInputContext(props.text)
-    const { terminals, body } = splitTerminalExcerpts(annotated.body)
     if (terminals.length || annotated.sections.length > 0 || annotated.references.length > 0) return <div className="flex min-w-0 flex-col gap-2">
         <UserInputContext sections={annotated.sections} />
         {terminals.length > 0 && <TerminalExcerptCards terminals={terminals} />}

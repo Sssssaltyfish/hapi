@@ -10,7 +10,7 @@ import {
     getBlockPresentationTimestamp,
     getResponseGroupTimestamps,
     getResponseAnnotationTargets,
-    getResponseAnnotations,
+    buildMaterializedTimelineRows,
     toThreadMessageLike,
     getMessagePartScrollAnchors
 } from './assistant-runtime'
@@ -49,10 +49,14 @@ it('attaches quote context to the joined response and clears it for the next ord
     const tool = toolCall('tool')
     const reply = agentText('reply')
     const later = agentText('later')
-    const result = getResponseAnnotations([user, tool, reply, userText('plain', { text: 'Next question' }), later])
-    expect(result.get(tool)).toEqual(annotations)
-    expect(result.get(reply)).toBeUndefined()
-    expect(result.get(later)).toBeUndefined()
+    const final = agentText('final', { meta: { nativeCodexRecord: true, codexTurnId: 't', nativeCodexMessagePhase: 'final_answer' } })
+    const rows = buildMaterializedTimelineRows([user, tool, reply, final, userText('plain', { text: 'Next question' }), later])
+    const messages = rows.map(row => row.project(row.sourceIds[0], row.blocks))
+    expect(messages[1].metadata?.custom?.responseAnnotations).toEqual(annotations)
+    expect(messages[2].metadata?.custom?.responseAnnotations).toEqual(annotations)
+    expect(messages[4].metadata?.custom?.responseAnnotations).toBeUndefined()
+    const refreshed = rows[4].project('same-row', rows[4].blocks, messages[2])
+    expect(refreshed.metadata?.custom?.responseAnnotations).toBeUndefined()
 })
 
 it('preserves each verified native text source across joined assistant blocks', () => {
