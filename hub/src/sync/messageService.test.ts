@@ -1390,6 +1390,35 @@ describe('MessageService.sendMessage deliveryMode', () => {
         expect(gateChecks).toBe(0)
     })
 
+    it('keeps image previews in SSE and history while sending file metadata to live and reconnecting runners', async () => {
+        const store = makeStore()
+        const session = makeSession(store, 'runner-image-preview')
+        const publisher = makePublisher()
+        const { io, cliEmitted } = makeTrackingIo()
+        const service = new MessageService(store, io, publisher as unknown as EventPublisher)
+        const image = { id: 'img', filename: 'a.png', path: '/uploads/a.png', mimeType: 'image/png', size: 3 }
+        const file = { id: 'doc', filename: 'b.txt', path: '/uploads/b.txt', mimeType: 'text/plain', size: 2 }
+        const previewUrl = 'data:image/png;base64,AAAA'
+        const attachments = [{ ...image, previewUrl }, file]
+        await service.sendMessage(session.id, { text: 'inspect', localId: 'with-preview', attachments })
+
+        expect(service.replayImmediateQueuedMessages(session.id)).toBe(1)
+        expect(cliEmitted).toHaveLength(2)
+        const runnerBody = { type: 'text', text: 'inspect', attachments: [image, file] }
+        for (const update of cliEmitted) {
+            expect((update as { body: { message: { content: { content: unknown } } } }).body.message.content.content)
+                .toEqual(runnerBody)
+        }
+        const [backfill] = service.getDeliverableMessagesAfter(session.id, { afterSeq: 0, limit: 10, now: Date.now() })
+        expect(backfill?.content).toEqual({ role: 'user', content: runnerBody, meta: { sentFrom: 'webapp', deliveryMode: 'queue' } })
+
+        const webBody = { ...runnerBody, attachments: [{ ...image, previewUrl }, file] }
+        expect(publisher.events.find(event => event.type === 'message-received')).toMatchObject({
+            message: { content: { content: webBody } }
+        })
+        expect(service.getMessages(session.id)[0]?.content).toMatchObject({ content: webBody })
+    })
+
     it('persists Pi steer provenance but downgrades every deferred CLI delivery to queue', async () => {
         const store = makeStore()
         const session = store.sessions.getOrCreateSession(

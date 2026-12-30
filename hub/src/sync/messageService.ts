@@ -182,13 +182,6 @@ function getNormalizedDeliveryMode(
     return isObject(metadata) && metadata.flavor === 'pi' ? 'steer' : 'queue'
 }
 
-/**
- * Native steer is scoped to the Pi turn active at the initial live emit. Once
- * a durable row is delivered through reconnect, backfill, a clear gate, or a
- * scheduled scan, that turn identity is no longer provable. Preserve stored
- * provenance for Web diagnostics, but make deferred CLI delivery an ordinary
- * queue item so it cannot steer a later generation.
- */
 export type RetryIndeterminateMessageResult =
     | { status: 'retried'; localId: string }
     | { status: 'already-queued'; localId: string | null }
@@ -196,22 +189,24 @@ export type RetryIndeterminateMessageResult =
     | { status: 'invoked'; message: DecryptedMessage }
     | { status: 'not-found' }
 
-function contentForDeferredDelivery(content: unknown): unknown {
-    if (!isObject(content) || content.role !== 'user' || !isObject(content.meta)) {
-        return content
-    }
-    // Replay paths (replayImmediateQueuedMessages, releaseDeliverableQueuedMessages)
-    // also surface stragglers that never had delivery metadata, e.g. legacy rows
-    // written before meta became mandatory (aliveEvents "queued-before-attach").
-    if (!Object.keys(content.meta).length) return content
-    if (content.meta.deliveryMode !== 'steer') return content
-    return {
-        ...content,
-        meta: {
-            ...content.meta,
-            deliveryMode: 'queue' as const
-        }
-    }
+/** Build the runner's view without changing the stored message or Web SSE payload. */
+function contentForCliDelivery(content: unknown, delivery: 'live' | 'deferred'): unknown {
+    if (!isObject(content) || content.role !== 'user') return content
+
+    // A deferred Pi steer must never target a later turn. Older rows may have no meta.
+    const result = delivery === 'deferred' && isObject(content.meta) && content.meta.deliveryMode === 'steer'
+        ? { ...content, meta: { ...content.meta, deliveryMode: 'queue' } }
+        : content
+
+    // Runners read the uploaded file by path. Inline previews can be many megabytes.
+    const body = content.content
+    if (!isObject(body) || body.type !== 'text' || !Array.isArray(body.attachments)) return result
+    const attachments = body.attachments.map((file: unknown) => {
+        if (!isObject(file) || !('previewUrl' in file)) return file
+        const { previewUrl: _preview, ...metadata } = file
+        return metadata
+    })
+    return { ...result, content: { ...body, attachments } }
 }
 
 export class MessageService {
@@ -620,7 +615,7 @@ export class MessageService {
             id: message.id,
             seq: message.seq,
             localId: message.localId,
-            content: contentForDeferredDelivery(message.content),
+            content: contentForCliDelivery(message.content, 'deferred'),
             createdAt: message.createdAt,
             invokedAt: message.invokedAt,
             scheduledAt: message.scheduledAt,
@@ -898,7 +893,7 @@ export class MessageService {
                     seq: message.seq,
                     createdAt: message.createdAt,
                     localId: message.localId,
-                    content: contentForDeferredDelivery(message.content)
+                    content: contentForCliDelivery(message.content, 'deferred')
                 }
             }
         }
@@ -1122,9 +1117,7 @@ export class MessageService {
         // original Pi turn still exists. Its stored row may retain steer
         // provenance from a POST whose response was lost, so deliver the
         // duplicate through the same turn-safe deferred view as reconnect.
-        const cliContent = inserted.inserted
-            ? msg.content
-            : contentForDeferredDelivery(msg.content)
+        const cliContent = contentForCliDelivery(msg.content, inserted.inserted ? 'live' : 'deferred')
         const shouldEmitToCli = msg.deliveryState !== 'indeterminate'
         this.onSessionActivity?.(actualSessionId, msg.createdAt)
 
@@ -1246,7 +1239,7 @@ export class MessageService {
                         seq: msg.seq,
                         createdAt: msg.createdAt,
                         localId: msg.localId,
-                        content: contentForDeferredDelivery(msg.content)
+                        content: contentForCliDelivery(msg.content, 'deferred')
                     }
                 }
             }
@@ -1273,7 +1266,7 @@ export class MessageService {
                         seq: msg.seq,
                         createdAt: msg.createdAt,
                         localId: msg.localId,
-                        content: contentForDeferredDelivery(msg.content)
+                        content: contentForCliDelivery(msg.content, 'deferred')
                     }
                 }
             }
@@ -1325,7 +1318,7 @@ export class MessageService {
                         seq: msg.seq,
                         createdAt: msg.createdAt,
                         localId: msg.localId,
-                        content: contentForDeferredDelivery(msg.content)
+                        content: contentForCliDelivery(msg.content, 'deferred')
                     }
                 }
             }
