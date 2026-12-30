@@ -27,7 +27,19 @@ function latestActiveReasoning(entries: NativeItemEntry[], activeTurnId?: string
     return undefined
 }
 
-type ProjectionCache = WeakMap<NativeItemEntry, { messages: DecryptedMessage[]; activeReasoningId?: string; planStreaming: boolean }>
+type PendingRequests = NonNullable<NonNullable<Session['agentState']>['requests']>
+type QuestionState = {
+    requestId: string
+    canAsk: boolean
+    replies: Map<string, string | undefined>
+    request?: PendingRequests[string]
+}
+type ProjectionCache = WeakMap<NativeItemEntry, {
+    messages: DecryptedMessage[]
+    activeReasoningId?: string
+    planStreaming: boolean
+    question?: QuestionState
+}>
 
 /** Reuse the projection of immutable entries retained by this native chat. */
 export function createNativeItemProjector() {
@@ -36,7 +48,13 @@ export function createNativeItemProjector() {
         entries: NativeItemEntry[], requests: NativeRequest[], canAnswerAsync?: boolean,
         observedReplies?: ReadonlyMap<string, string>, activeTurnId?: string,
         dismissed?: ReadonlySet<string>,
-    ) => projectNativeItems(entries, requests, canAnswerAsync, observedReplies, activeTurnId, cache, dismissed)
+    ) => {
+        // A reply may be visible before its question, or survive a page
+        // eviction in observedReplies. Resolve the current window only once.
+        const windowReplies = nativeQuestionReplies(entries)
+        const projection = projectNativeItems(entries, requests, canAnswerAsync, observedReplies, activeTurnId, cache, dismissed, windowReplies)
+        return { ...projection, windowReplies }
+    }
 }
 
 /** Presentation only. No native record is imported into HAPI storage. */
@@ -48,13 +66,21 @@ export function projectNativeItems(
     activeTurnId?: string,
     cache?: ProjectionCache,
     dismissed?: ReadonlySet<string>,
+    windowReplies?: ReadonlyMap<string, string>,
 ) {
     const messages: DecryptedMessage[] = []
-    const pending: NonNullable<NonNullable<Session['agentState']>['requests']> = {}
-    let replies: Map<string, string> | undefined
+    const pending: PendingRequests = {}
     const activeReasoning = latestActiveReasoning(entries, activeTurnId)
     // Older turns remain readable, but their questions must never steer a newer turn.
     const questionTurn = activeTurnId ?? entries.findLast(entry => entry.turnId)?.turnId
+    const canAsk = (entry: NativeItemEntry, requestId: string) =>
+        canAnswerAsync && !dismissed?.has(requestId) && (!entry.turnId || entry.turnId === questionTurn)
+    const answerFor = (id: string) => (windowReplies ??= nativeQuestionReplies(entries)).get(id) ?? observedReplies.get(id)
+    const questionCurrent = (entry: NativeItemEntry, state: QuestionState) => {
+        if (state.canAsk !== canAsk(entry, state.requestId)) return false
+        for (const [id, answer] of state.replies) if (answerFor(id) !== answer) return false
+        return true
+    }
     const add = (id: string, timestamp: number, body: NativeRecord, user = false, localId = id) => {
         messages.push({
             id,
@@ -111,17 +137,19 @@ export function projectNativeItems(
     for (const entry of entries) {
         const { item } = entry
         const activeReasoningId = activeReasoning?.entry === entry ? activeReasoning.id : undefined
-        const completed = nativeItemFinished(entry)
         // Older plan items may have neither a status nor a timestamp.
         const planStreaming = item.type === 'plan' && activeTurnId !== undefined && entry.turnId === activeTurnId
-            && !completed
+            && !nativeItemFinished(entry)
         // Question tools depend on replies and runtime state outside this entry.
-        const entryCache = item.type === 'agentMessage' && Array.isArray(item.questions) ? undefined : cache
-        const cached = entryCache?.get(entry)
-        if (cached && cached.activeReasoningId === activeReasoningId && cached.planStreaming === planStreaming) {
+        const cached = cache?.get(entry)
+        if (cached && cached.activeReasoningId === activeReasoningId && cached.planStreaming === planStreaming &&
+            (!cached.question || questionCurrent(entry, cached.question))) {
+            if (cached.question?.request) pending[cached.question.requestId] = cached.question.request
             for (const message of cached.messages) messages.push(message)
             continue
         }
+        let questionState: QuestionState | undefined
+        const completed = nativeItemFinished(entry)
         const messageStart = messages.length
         const id = `native:${item.id}`
         const at = entry.startedAtMs ?? entry.observedAtMs ?? entry.completedAtMs ?? 0
@@ -142,7 +170,8 @@ export function projectNativeItems(
                 nativeMessagePhase: item.phase,
             })
             if (Array.isArray(item.questions)) {
-                const currentReplies = replies ??= new Map([...observedReplies, ...nativeQuestionReplies(entries)])
+                const requestId = `native-async:${item.id}`
+                questionState = { requestId, canAsk: canAsk(entry, requestId), replies: new Map() }
                 const questions = item.questions.map((value, index) => {
                     const question = record(value)
                     return {
@@ -158,20 +187,16 @@ export function projectNativeItems(
                             : [],
                     }
                 })
-                const answers = Object.fromEntries(
-                    questions
-                        .filter((question) => currentReplies.has(question.id))
-                        .map((question) => [question.id, { answers: [currentReplies.get(question.id)!] }])
-                )
-                const unanswered = questions.some((question) => !currentReplies.has(question.id))
-                const requestId = `native-async:${item.id}`
-                const actionable = unanswered && canAnswerAsync && !dismissed?.has(requestId) &&
-                    (!entry.turnId || entry.turnId === questionTurn)
-                const input = {
-                    questions: unanswered
-                        ? questions.filter((question) => !currentReplies.has(question.id))
-                        : questions,
+                const answers: Record<string, { answers: string[] }> = {}
+                const unanswered: typeof questions = []
+                for (const question of questions) {
+                    const answer = answerFor(question.id)
+                    questionState.replies.set(question.id, answer)
+                    if (answer === undefined) unanswered.push(question)
+                    else answers[question.id] = { answers: [answer] }
                 }
+                const actionable = unanswered.length > 0 && questionState.canAsk
+                const input = { questions: unanswered.length ? unanswered : questions }
                 tool(
                     requestId,
                     at,
@@ -182,13 +207,15 @@ export function projectNativeItems(
                     entry.turnId,
                     end
                 )
-                if (actionable)
+                if (actionable) {
                     pending[requestId] = {
                         tool: 'request_user_input',
                         toolCallId: requestId,
                         arguments: input,
                         createdAt: at,
                     }
+                    questionState.request = pending[requestId]
+                }
             }
         } else if (savedPath) {
             const fileName = savedPath.split(/[\\/]/).pop() || 'generated-image'
@@ -254,7 +281,7 @@ export function projectNativeItems(
                 codexToolFailed(item)
             )
         }
-        entryCache?.set(entry, { messages: messages.slice(messageStart), activeReasoningId, planStreaming })
+        cache?.set(entry, { messages: messages.slice(messageStart), activeReasoningId, planStreaming, question: questionState })
     }
     for (const request of requests) {
         const id = String(request.id)

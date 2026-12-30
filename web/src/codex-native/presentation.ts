@@ -1,6 +1,6 @@
 import { codexToolFailed } from '@/chat/codexTools'
 import type { NativeItemEntry, NativeRecord, NativeThread } from './types'
-import { parseNativeQuestionReply } from '@/lib/nativeQuestionReply'
+import { userTextParts, type UserTextParts } from '@/chat/userText'
 import { appendBlockquote } from '@/lib/responseAnnotations'
 
 export function record(value: unknown): NativeRecord {
@@ -73,6 +73,10 @@ export function nativeToolSummary(item: NativeRecord): string {
     return String(item.type ?? 'Tool')
 }
 
+// Native items are immutable across text batches. Avoid joining all prior
+// input parts on every frame just to identify the few question replies.
+const replyCache = new WeakMap<NativeRecord, { input: unknown; replies: UserTextParts['replies'] }>()
+
 export function nativeQuestionReplies(entries: NativeItemEntry[]): Map<string, string> {
     const answers = new Map<string, string>()
     for (const { item } of entries) {
@@ -81,7 +85,16 @@ export function nativeQuestionReplies(entries: NativeItemEntry[]): Map<string, s
             !(item.type === 'steeringUserMessage' && item.status === 'accepted')
         )
             continue
-        for (const reply of parseNativeQuestionReply(nativeText(item.content ?? item.input)) ?? [])
+        const input = item.content ?? item.input
+        let cached = replyCache.get(item)
+        if (!cached || cached.input !== input) {
+            const text = nativeText(input)
+            const replies = text.trimStart().startsWith('<') ? userTextParts(item, text).replies : null
+            cached = { input, replies }
+            replyCache.set(item, cached)
+        }
+        if (!cached.replies) continue
+        for (const reply of cached.replies)
             answers.set(reply.questionItemId, reply.answer)
     }
     return answers

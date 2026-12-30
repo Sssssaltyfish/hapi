@@ -91,6 +91,18 @@ it('shows a pending send, then accepts its daemon echo even if the POST response
     expect(ui.props!.sendError).toBeNull()
 })
 
+it('retains the upload preview locally but submits only the native attachment path', async () => {
+    const api = setup()
+    const post = Promise.withResolvers<unknown>()
+    api.codexNativeAction.mockReturnValue(post.promise)
+    const image = { id: 'image', path: '/native/file', filename: 'a.png', mimeType: 'image/png', size: 1, previewUrl: 'data:image/png;base64,AA==' }
+    let submission!: ReturnType<ChatProps['onSend']>
+    await act(async () => { submission = ui.props!.onSend('', [image]) })
+    expect(ui.props!.messages).toMatchObject([{ content: { content: { attachments: [image] } } }])
+    expect(api.codexNativeAction.mock.calls[0][2].attachments).toEqual([{ path: image.path }])
+    await act(async () => { post.resolve({}); await submission })
+})
+
 it('dispatches the four native commands without chat input or discovery refresh and rejects extra text', async () => {
     const post = vi.fn().mockImplementation(async (_id, request) => ({ ...request.command,
         ...(request.command.command === 'compact' ? { accepted: true }

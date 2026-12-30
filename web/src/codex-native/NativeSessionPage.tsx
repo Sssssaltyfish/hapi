@@ -7,7 +7,7 @@ import type { ComposerSendError } from '@/components/AssistantChat/HappyComposer
 import { normalizeDecryptedMessage } from '@/chat/normalize'
 import { reduceChatBlocks } from '@/chat/reducer'
 import type { NormalizedMessage } from '@/chat/types'
-import { nativeAsyncReplyTurn, nativeQuestionReplies, nativeState, record } from './presentation'
+import { nativeAsyncReplyTurn, nativeState, record } from './presentation'
 import { createNativeItemProjector, projectNativeItems } from './projectNativeItems'
 import { nativeReasoningMessageId, nativeReasoningParts } from './nativeReasoning'
 import { useNativeThread } from './useNativeThread'
@@ -114,10 +114,6 @@ function NativeSessionChat({
     const dismissAsyncQuestion = useCallback((id: string) => {
         setDismissed(dismissals.add(id))
     }, [dismissals])
-    for (const [id, answer] of nativeQuestionReplies(thread.items))
-        observedReplies.current.set(id, answer)
-    while (observedReplies.current.size > 300)
-        observedReplies.current.delete(observedReplies.current.keys().next().value!)
     const turnStateKnown = thread.detail.activeTurn !== undefined
     const activeTurn = record(thread.detail.activeTurn)
     const activeTurnId = activeTurn.status === 'inProgress' && typeof activeTurn.id === 'string' ? activeTurn.id : undefined
@@ -136,6 +132,13 @@ function NativeSessionChat({
             ),
         [projectLiveItems, thread.items, thread.requests, turnStateKnown, thread.includesLiveTail, reasoningTurnId, dismissed]
     )
+    // Retain answers when their rows leave the window. A discarded render
+    // must not answer a question in the committed view.
+    useLayoutEffect(() => {
+        const observed = observedReplies.current
+        for (const [id, answer] of projected.windowReplies) observed.set(id, answer)
+        while (observed.size > 300) observed.delete(observed.keys().next().value!)
+    }, [projected.windowReplies])
     const [sending, setSending] = useState(false)
     const preview = useNativeSendPreview(thread.items, queue.items)
     const previewMessage = thread.includesLiveTail ? preview.message : null
@@ -389,11 +392,12 @@ function NativeSessionChat({
                 setSending(true)
                 setSendError(null)
                 try {
+                    // The daemon already owns the upload. Keep previews local.
+                    const files = attachments?.length ? { attachments: attachments.map(({ path }) => ({ path })) } : {}
                     if (command?.command === 'plan' && command.prompt) {
                         const prompt = await nativeThreadReferenceMessage(api, native, serializeComposerDraft({ ...annotated, body: command.prompt }), nativeEndpoints.data?.endpoints)
                         commandPosted = true
-                        await commands.execute({ command: { ...command, prompt }, clientId: attemptId,
-                            ...(attachments?.length ? { attachments: attachments.map(({ path }) => ({ path })) } : {}) })
+                        await commands.execute({ command: { ...command, prompt }, clientId: attemptId, ...files })
                         return accept()
                     }
                     // Bind the intent to the turn visible at submit time, even while loading the Hub setting.
@@ -412,7 +416,7 @@ function NativeSessionChat({
                     const result = await api.codexNativeAction(native.threadId, 'messages', {
                         text: message,
                         clientId: attemptId,
-                        ...(attachments?.length ? { attachments } : {}),
+                        ...files,
                         ...(expectedTurnId ? { expectedTurnId, queueIfTurnEnded: true } : {}),
                     })
                     if (result.startError)

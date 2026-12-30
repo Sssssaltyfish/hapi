@@ -651,6 +651,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             for (const listener of eventListeners.current) listener(event)
             if (event.method.startsWith('item/') || event.method === 'turn/started' || event.method === 'turn/completed') tailRevision.current += 1
             if (event.method === 'hapi/heartbeat') {
+                if (event.params.progress === true) lastProgress = Date.now()
                 // The Hub heartbeat may survive a silent daemon subscription.
                 if (streamReady && activeLiveTurn.current && document.visibilityState === 'visible' && Date.now() - lastProgress >= 15_000) {
                     refreshStatus(() => invalidate())

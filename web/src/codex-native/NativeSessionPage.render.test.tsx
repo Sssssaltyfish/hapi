@@ -107,8 +107,8 @@ it('renders native content after the native model catalogue reaches the existing
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(codexNativeAction).toHaveBeenCalledWith('native-thread', 'messages', expect.objectContaining({
         text: '', attachments: expect.arrayContaining([
-            expect.objectContaining({ filename: 'notes.txt', path: 'native-upload:notes.txt' }),
-            expect.objectContaining({ filename: 'proof.png', path: 'native-upload:proof.png' }),
+            { path: 'native-upload:notes.txt' },
+            { path: 'native-upload:proof.png' },
         ])
     })))
     expect(await screen.findByText('Sending…')).toBeVisible()

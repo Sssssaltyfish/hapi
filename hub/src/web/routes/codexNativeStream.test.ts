@@ -5,7 +5,7 @@ import type { NativeEvent } from '../../codexNative/transport'
 import type { WebAppEnv } from '../middleware/auth'
 import { nativeEventResponse } from './codexNativeStream'
 
-async function connect(kind: 'catalog' | 'thread' = 'thread', encoding = 'identity') {
+async function connect(kind: 'catalog' | 'thread' = 'thread', encoding = 'identity', path = '/') {
     let emit!: (event: NativeEvent) => void
     let released = 0
     const app = new Hono<WebAppEnv>()
@@ -16,13 +16,25 @@ async function connect(kind: 'catalog' | 'thread' = 'thread', encoding = 'identi
             return () => { released++ }
         },
     }))
-    const response = await app.request('/', { headers: { 'Accept-Encoding': encoding } })
+    const response = await app.request(path, { headers: { 'Accept-Encoding': encoding } })
     return { response, emit, released: () => released }
 }
 
 const delta = (value: string, index = 0, turnId = 'turn') => ({
     method: 'item/reasoning/summaryTextDelta',
     params: { threadId: 'thread', turnId, itemId: 'i', summaryIndex: index, delta: value },
+})
+
+test('only the display stream drops unused deltas and preserves summaries and final results', async () => {
+    for (const path of ['/', '/?deltas=display']) {
+        const { emit, response } = await connect('thread', 'identity', path)
+        const tool = { ...delta('preview'), method: 'item/commandExecution/outputDelta' }
+        const final = { method: 'item/completed', params: { item: { id: 'i', aggregatedOutput: 'complete' } } }
+        const events = [tool, delta('summary'), final, { method: 'hapi/disconnected' }]
+        events.forEach(emit)
+        const received = (await response.text()).trim().split('\n\n').map(frame => JSON.parse(frame.slice(6)))
+        expect(received).toEqual(path === '/' ? events : events.slice(1))
+    }
 })
 
 test('native deltas flush on the timer, across parts and turns, and before control events', async () => {

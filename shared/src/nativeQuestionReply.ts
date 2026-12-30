@@ -23,6 +23,7 @@ export function parseNativeQuestionReply(text: string): NativeQuestionReply[] | 
     }
 }
 
-export function nativeQuestionReplyDisplayText(text: string): string {
-    return parseNativeQuestionReply(text)?.map(reply => `${reply.question}\n${reply.answer}`).join('\n\n') ?? text
+export function nativeQuestionReplyDisplayText(input: string | NativeQuestionReply[]): string {
+    const replies = typeof input === 'string' ? parseNativeQuestionReply(input) : input
+    return replies?.map(reply => `${reply.question}\n${reply.answer}`).join('\n\n') ?? String(input)
 }

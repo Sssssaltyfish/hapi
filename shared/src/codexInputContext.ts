@@ -293,8 +293,8 @@ export function codexAnnotatedRequest(message: string, prefixBody?: string): { t
     return { text: `\n${header}\n${request}`, body: request }
 }
 
-export function codexInputDisplayText(text: string): string {
-    const { body, sections } = splitCodexInputContext(text)
+export function codexInputDisplayText(input: string | ReturnType<typeof splitCodexInputContext>): string {
+    const { body, sections } = typeof input === 'string' ? splitCodexInputContext(input) : input
     const fileText = (file: CodexInputFileReference) => `${file.label}: ${file.path}${file.startLine === undefined ? '' : file.endLine === file.startLine ? ` (line ${file.startLine})` : ` (lines ${file.startLine}-${file.endLine})`}`
     return nativeQuestionReplyDisplayText([
         ...sections.flatMap(section => {

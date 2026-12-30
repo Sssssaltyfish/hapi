@@ -6,13 +6,18 @@ import { compressSseResponse } from '../sseCompression'
 const WINDOW_MS = 28
 const MAX_DELTA_CHARS = 16 * 1024
 const QUEUE_BYTES = 256 * 1024
+// Web displays tool results on item/completed and uses the reasoning summary.
+// Other clients can still consume the original unfiltered stream.
+const hiddenDeltas = new Set([
+    'item/reasoning/textDelta',
+    'item/commandExecution/outputDelta',
+    'item/fileChange/outputDelta',
+])
 const textMethods = new Set([
     'item/agentMessage/delta',
     'item/plan/delta',
     'item/reasoning/summaryTextDelta',
-    'item/reasoning/textDelta',
-    'item/commandExecution/outputDelta',
-    'item/fileChange/outputDelta',
+    ...hiddenDeltas,
 ])
 
 type Listener = (event: NativeEvent) => void
@@ -82,6 +87,7 @@ type NativeStream = {
 
 export function nativeEventResponse(c: Context<WebAppEnv>, source: NativeStream): Response {
     const signal = c.req.raw.signal
+    const displayOnly = source.kind === 'thread' && c.req.query('deltas') === 'display'
     const encoder = new TextEncoder()
     const frame = (event: NativeEvent) => encoder.encode(`data: ${JSON.stringify(event)}\n\n`)
     let cleanup: () => void
@@ -136,14 +142,22 @@ export function nativeEventResponse(c: Context<WebAppEnv>, source: NativeStream)
             }
             if (signal.aborted) return close()
             signal.addEventListener('abort', close, { once: true })
+            let progress = false
             const send: Listener = event => {
                 if (closed) return
                 // Raw and legacy copies can contain the entire growing answer.
                 if (event.method.startsWith('codex/event/') || event.method === 'rawResponseItem/completed') return
+                if (displayOnly && hiddenDeltas.has(event.method)) {
+                    progress = true
+                    return
+                }
                 if (batch) batch.send(event)
                 else write(event)
             }
-            heartbeat = setInterval(() => send({ method: 'hapi/heartbeat', params: { timestamp: Date.now() } }), 15_000)
+            heartbeat = setInterval(() => {
+                send({ method: 'hapi/heartbeat', params: { timestamp: Date.now(), ...(progress ? { progress: true } : {}) } })
+                progress = false
+            }, 15_000)
             heartbeat.unref()
             async function attach() {
                 try {

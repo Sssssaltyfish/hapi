@@ -74,6 +74,13 @@ it('reuses retained messages while active reasoning and async replies stay curre
     const messages = new Map(initial.messages.map(message => [message.id, message]))
     expect(initial.requests['native-async:question']).toBeDefined()
 
+    const live = project([tool, question, { ...reasoning }], [], true, undefined, 'active')
+    expect(live.messages.find(message => message.id === 'native-async:question:call')).toBe(messages.get('native-async:question:call'))
+    expect(live.requests['native-async:question']).toBe(initial.requests['native-async:question'])
+    const dismissed = project([tool, question, reasoning], [], true, undefined, 'active', new Set(['native-async:question']))
+    expect(dismissed.requests['native-async:question']).toBeUndefined()
+    expect(project([tool, question, reasoning], [], true, undefined, 'active').requests['native-async:question']).toBeDefined()
+
     const nextReasoning = { turnId: 'active', item: { id: 'next', type: 'reasoning', summary: ['Checking'] } }
     const updated = project([tool, question, reasoning, nextReasoning], [], true,
         new Map([[JSON.stringify(['request_user_input_async', 'question', 0]), 'Yes']]), 'active')

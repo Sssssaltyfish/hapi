@@ -781,7 +781,7 @@ export class ApiClient {
     }
 
     async streamCodexNativeEvents(id: string, signal: AbortSignal, onEvent: (event: NativeEvent) => void): Promise<void> {
-        return this.streamCodexNativePath(`/api/codex-native/threads/${encodeURIComponent(id)}/events`, signal, onEvent)
+        return this.streamCodexNativePath(`/api/codex-native/threads/${encodeURIComponent(id)}/events?deltas=display`, signal, onEvent)
     }
 
     async streamCodexNativeCatalog(endpointId: string, signal: AbortSignal, onEvent: (event: NativeEvent) => void): Promise<void> {
