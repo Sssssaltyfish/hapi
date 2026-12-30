@@ -1,12 +1,61 @@
-import { useState, type ChangeEvent } from 'react'
+import { useState, useSyncExternalStore, type ChangeEvent } from 'react'
 import { PROTOCOL_VERSION } from '@hapi/protocol'
 import { useTranslation } from '@/lib/use-translation'
 import { downloadBlob } from '@/lib/file-download'
 import { exportSettings, importSettings } from '@/lib/settingsTransfer'
 import { NativeAppStoreLinks } from '@/components/NativeAppPromo'
-import { SettingsPageContent, SettingsRow, SettingsSection } from '@/components/settings/SettingsPrimitives'
+import { SettingsPageContent, SettingsRow, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
+import {
+    clearHistoryMetrics, exportHistoryMetrics, historyMetricsEnabled,
+    setHistoryMetricsEnabled, subscribeHistoryMetrics,
+} from '@/lib/history-metrics'
 
 const buttonClassName = 'cursor-pointer rounded-lg bg-[var(--app-button)] px-3 py-2 text-sm font-medium text-[var(--app-button-text)]'
+
+function HistoryMetricsSettings() {
+    const { t } = useTranslation()
+    const enabled = useSyncExternalStore(subscribeHistoryMetrics, historyMetricsEnabled, () => false)
+    const [status, setStatus] = useState<'error' | 'cleared' | null>(null)
+
+    async function apply(action: boolean | 'clear' | 'export') {
+        setStatus(null)
+        try {
+            if (action === 'export') {
+                const file = await exportHistoryMetrics()
+                const blob = new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' })
+                downloadBlob(`hapi-history-${file.exportedAt.slice(0, 10)}.json`, blob)
+            } else if (action === 'clear') {
+                await clearHistoryMetrics()
+                setStatus('cleared')
+            } else {
+                await setHistoryMetricsEnabled(action)
+            }
+        } catch {
+            setStatus('error')
+        }
+    }
+
+    return (
+        <SettingsSection>
+            <SettingsSwitch
+                label={t('settings.about.historyMetrics.title')}
+                description={t('settings.about.historyMetrics.description')}
+                checked={enabled}
+                onChange={value => void apply(value)}
+            />
+            <div className="flex flex-wrap items-center gap-2 px-3 pb-2">
+                <button type="button" onClick={() => void apply('export')} className={buttonClassName}>
+                    {t('settings.about.historyMetrics.export')}
+                </button>
+                <button type="button" onClick={() => void apply('clear')} className="cursor-pointer rounded-lg px-3 py-2 text-sm text-[var(--app-link)]">
+                    {t('settings.about.historyMetrics.clear')}
+                </button>
+                {status === 'error' && <span role="alert" className="text-xs text-red-600 dark:text-red-400">{t('settings.about.historyMetrics.error')}</span>}
+                {status === 'cleared' && <span role="status" className="text-xs text-[var(--app-hint)]">{t('settings.about.historyMetrics.cleared')}</span>}
+            </div>
+        </SettingsSection>
+    )
+}
 
 export default function SettingsAboutPage() {
     const { t } = useTranslation()
@@ -61,6 +110,7 @@ export default function SettingsAboutPage() {
                     {importError ? <div role="alert" className="mt-0.5 text-xs text-red-600 dark:text-red-400">{t('settings.about.backup.importError')}</div> : null}
                 </SettingsRow>
             </SettingsSection>
+            <HistoryMetricsSettings />
         </SettingsPageContent>
     )
 }

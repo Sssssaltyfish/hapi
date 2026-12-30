@@ -26,3 +26,34 @@ test('source resolution checks session access before reading persisted content',
     expect((await app('other').request('/api/sessions/session/messages/source/source-context')).status).toBe(403)
     expect(calls).toEqual([['session', 'source'], ['session', 'missing']])
 })
+
+test('runner command previews are opt-in, session-scoped and recover only at the same revision', async () => {
+    const stdout = 'start' + 'x'.repeat(5000) + 'end'
+    const row = (exit_code: number) => ({
+        id: 'result', contentRevision: 3, content: { role: 'agent', content: { type: 'codex', data: {
+            type: 'tool-call-result', callId: 'call', output: { type: 'exec_command_end', stdout, output: stdout, exit_code }
+        } } }
+    })
+    const messages = [row(0), row(1)]
+    const engine = {
+        resolveSessionAccess: (id: string) => id === 'owner'
+            ? { ok: true, sessionId: id }
+            : { ok: false, reason: 'access-denied' },
+        getMessagesPage: () => ({ messages }),
+        getVisibleMessage: (id: string, key: string) => id === 'owner' && key === 'result' ? messages[0] : null
+    } as unknown as SyncEngine
+    const app = createMessagesRoutes(() => engine)
+    const path = '/sessions/owner/messages'
+    const preview = await (await app.request(path + '?output=preview')).json() as { messages: typeof messages }
+    const result = preview.messages[0]!.content.content.data.output
+    expect(result.stdout).toMatch(/^start.*\n…\n.*end$/)
+    expect(result.output).toBe(result.stdout)
+    expect(result).toMatchObject({ historyOutput: { source: 'runner', messageId: 'result', revision: 3 } })
+    expect(preview.messages[1]).toEqual(row(1))
+    expect(await (await app.request(path)).json()).toEqual({ messages: [row(0), row(1)] })
+    const detail = path + '/result/output?revision='
+    expect(await (await app.request(detail + '3')).json()).toEqual({ stdout })
+    expect((await app.request(detail + '2')).status).toBe(409)
+    expect((await app.request(detail + 'bad')).status).toBe(400)
+    expect((await app.request(detail.replace('owner', 'other') + '3')).status).toBe(403)
+})

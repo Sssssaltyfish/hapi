@@ -9,6 +9,7 @@ import { nativeFilePath } from '../../codexNative/files'
 import { uploadAttachment, deleteAttachment, attachmentInputs } from '../../codexNative/attachments'
 import { record, type NativeRecord } from '../../codexNative/transport'
 import { nativeEventResponse } from './codexNativeStream'
+import { previewNativeOutput } from './nativeHistoryOutput'
 import { createNativeMachinesRoutes, nativeMachineStatus } from './nativeMachines'
 import { createNativeMentionsRoutes } from './nativeMentions'
 import { createNativeCreationRoutes } from './nativeCreation'
@@ -210,15 +211,15 @@ export function createCodexNativeRoutes(
     app.get('/codex-native/threads/:id/active-turn', async (c) => {
         return c.json(await getService(c).turnControlState(c.req.param('id')))
     })
-    app.get('/codex-native/threads/:id/items', async (c) =>
-        c.json(
-            (await getService(c).items(c.req.param('id'), {
-                cursor: c.req.query('cursor'),
-                limit: limit(c.req.query('limit')),
-                sortDirection: c.req.query('sortDirection') === 'asc' ? 'asc' : 'desc',
-            }, 'shared')) as NativeRecord
-        )
-    )
+    app.get('/codex-native/threads/:id/items', async (c) => {
+        const page = await getService(c).items(c.req.param('id'), {
+            cursor: c.req.query('cursor'),
+            limit: limit(c.req.query('limit')),
+            sortDirection: c.req.query('sortDirection') === 'asc' ? 'asc' : 'desc',
+        }, 'shared') as NativeRecord
+        if (c.req.query('output') !== 'preview' || !Array.isArray(page.data)) return c.json(page)
+        return c.json({ ...page, data: page.data.map(previewNativeOutput) })
+    })
     app.get('/codex-native/threads/:id/items/:itemId', async (c) => {
         const parsed = z.object({
             turnId: z.string().min(1).max(500), itemId: z.string().min(1).max(500),

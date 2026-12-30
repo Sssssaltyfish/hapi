@@ -152,6 +152,8 @@ export function projectNativeItems(
         const completed = nativeItemFinished(entry)
         const messageStart = messages.length
         const id = `native:${item.id}`
+        const historyOutput = item.historyOutput && entry.turnId
+            ? { source: 'native', turnId: entry.turnId, itemId: item.id } : undefined
         const at = entry.startedAtMs ?? entry.observedAtMs ?? entry.completedAtMs ?? 0
         // When the daemon omits both timestamps, use the two local observations
         // together rather than reporting the start time as the completion.
@@ -238,6 +240,7 @@ export function projectNativeItems(
             tool(id, at, 'CodexBash', input, {
                 ...input,
                 type: 'exec_command_end',
+                ...(historyOutput ? { historyOutput } : {}),
                 status: item.status,
                 error: item.error,
                 stdout: item.aggregatedOutput ?? item.aggregated_output ?? item.output ?? item.stdout ?? '',
@@ -255,7 +258,8 @@ export function projectNativeItems(
                 stderr: item.stderr, error: item.error,
             }, completed, entry.turnId, end, codexToolFailed(item))
         } else if (item.type === 'mcpToolCall') {
-            tool(id, at, `mcp__${item.server}__${item.tool}`, item.arguments ?? {}, item.error ?? item.result,
+            tool(id, at, `mcp__${item.server}__${item.tool}`, item.arguments ?? {},
+                item.error ?? (historyOutput ? { ...record(item.result), historyOutput } : item.result),
                 completed, entry.turnId, end, codexToolFailed(item))
         } else if (item.type === 'subAgentActivity') {
             const event = nativeSubagentEvent(item)

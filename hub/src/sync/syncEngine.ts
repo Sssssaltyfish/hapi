@@ -1800,6 +1800,10 @@ export class SyncEngine {
         return this.messageService.getMessageContext(sessionId, messageId)
     }
 
+    getVisibleMessage(sessionId: string, messageId: string) {
+        return this.messageService.getVisibleMessage(sessionId, messageId)
+    }
+
     getSourceMessageContext(sessionId: string, messageId: string) {
         return this.messageService.getSourceMessageContext(sessionId, messageId)
     }

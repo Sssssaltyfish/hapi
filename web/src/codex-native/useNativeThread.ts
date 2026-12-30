@@ -4,6 +4,7 @@ import { subscribeNativeStream } from '@/api/nativeEventStream'
 import type { NativeEvent, NativeItemEntry, NativePage, NativeRecord, NativeRequest, NativeTurnContextPage } from './types'
 import { mergeNativeItems, nativeItemFinished, nativeState, record } from './presentation'
 import { clearConversationReadingPosition, getConversationReadingPosition } from '@/lib/conversation-reading-position'
+import { recordHistoryMetric } from '@/lib/history-metrics'
 import { historyNetwork } from '@/lib/history-network'
 import { historyPrefetchDepth, HistoryPageCache, type HistoryDirection } from '@/lib/history-page-cache'
 import { codexContextUsage, type ContextUsage } from '@/lib/contextUsage'
@@ -110,7 +111,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         const generation = historyGeneration.current
         const version = tailRevision.current
         const page = await historyPages.current.read(JSON.stringify([api.getConversationCacheScope?.().key, id, direction, pageCursor, 50]),
-            signal => api.getCodexNativeItems(id, pageCursor, direction === 'older' ? 'desc' : 'asc', signal).then(page => {
+            signal => api.getCodexNativeItems(id, pageCursor, direction === 'older' ? 'desc' : 'asc', signal, 'preview').then(page => {
                 pageTailVersions.current.set(page, version)
                 return page
             }),
@@ -246,7 +247,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             const pending = opening && windowKey ? takeNativeTail(windowKey, request.controller.signal) : undefined
             const warm = pending && await pending
             if (!isCurrent()) return
-            const page = warm ?? await api.getCodexNativeItems(id, undefined, 'desc', request.controller.signal)
+            const page = warm ?? await api.getCodexNativeItems(id, undefined, 'desc', request.controller.signal, 'preview')
             if (!isCurrent()) return
             // A snapshot may already include deltas waiting for the next batch.
             // Apply those first so they aren't appended twice after the read.
@@ -410,7 +411,6 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                     const forward = lastBoundary?.newer === undefined ? oppositeCursor : lastBoundary.newer
                     setNewerCursor(forward)
                     setHasNewer(Boolean(forward))
-                    void prefetchFrom('newer', forward)
                 }
             } else {
                 // Keep the server-issued end cursor reusable if new messages
@@ -422,7 +422,6 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 if (previousStart && !nextItems.some(entry => entry.item.id === previousStart)) {
                     const backward = firstBoundary?.older === undefined ? oppositeCursor : firstBoundary.older
                     setCursor(backward)
-                    void prefetchFrom('older', backward)
                 }
             }
             if (pageCursor && pageCursor !== initialCursor) void prefetchFrom(direction, pageCursor)
@@ -594,6 +593,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         if (!enabled) { setLoading(false); return }
         alive.current = true
         const hasWindow = Boolean(cached)
+        recordHistoryMetric(hasWindow ? 'windowHit' : 'windowMiss', historyNetwork.group)
         let waitingForReady = hasWindow || hasInitialStatus
         // A cold view still needs history immediately. With a visible window,
         // prefer a single snapshot taken after the stream starts covering gaps.

@@ -1,5 +1,5 @@
 import type { NativeItemEntry } from './types'
-import { mergeNativeItems, nativeItemFinished, record } from './presentation'
+import { mergeNativeItems, nativeItemFinished, preferredToolSnapshot, record } from './presentation'
 import { reconcileNativeReasoning } from './nativeReasoning'
 
 export function reconcileLiveItem(current: NativeItemEntry, incoming: NativeItemEntry): NativeItemEntry {
@@ -11,7 +11,7 @@ export function reconcileLiveItem(current: NativeItemEntry, incoming: NativeItem
         ...current, ...incoming,
         observedAtMs: current.observedAtMs ?? incoming.observedAtMs,
         startedAtMs: incoming.startedAtMs ?? current.startedAtMs,
-        item: { ...current.item, ...incoming.item },
+        item: preferredToolSnapshot(current, incoming) ?? { ...current.item, ...incoming.item },
     }
     if (nativeItemFinished(incoming)) {
         // A completed REST row can still contain an earlier prefix of the

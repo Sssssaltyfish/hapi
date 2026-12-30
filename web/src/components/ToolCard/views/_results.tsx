@@ -1,4 +1,5 @@
 import type { ToolViewComponent, ToolViewProps } from '@/components/ToolCard/views/_all'
+import { DeferredToolResult, outputReference } from './DeferredToolResult'
 import type { ToolCallBlock } from '@/chat/types'
 import type { ReactNode } from 'react'
 import { isObject, safeStringify } from '@hapi/protocol'
@@ -1149,9 +1150,29 @@ const GoalResultView: ToolViewComponent = (props) => {
         : <GenericResultView {...props} />
 }
 
+function OutputPreview(props: ToolViewProps) {
+    const { block } = props
+    const reference = outputReference(block)
+    const View = resolveResultView(block.tool.name, block)
+    if (!reference) return <View {...props} />
+    if (props.surface !== 'inline') return <DeferredToolResult {...props} reference={reference} View={View} />
+    // Truncated markup is not a valid document. Keep previews inert, including
+    // the copy action, until the user opens the complete result.
+    const result = block.tool.result
+    const text = block.tool.name === 'CodexBash'
+        ? extractCodexBashDisplay(result)?.stdout
+        : extractTextFromResult(result) ?? (isObject(result) ? safeStringify(result.structuredContent) : undefined)
+    return <CodeBlock code={text ?? '…'} language="text" title={block.tool.name === 'CodexBash' ? 'stdout' : undefined}
+        collapseLongContent showWrapToggle={false} showCopyButton={false} />
+}
+
+export function getToolResultViewComponent(toolName: string, block?: ToolCallBlock): ToolViewComponent {
+    return block && outputReference(block) ? OutputPreview : resolveResultView(toolName, block)
+}
+
 // Skill, todowrite, patch and question deliberately stay unaliased: their
 // dedicated views read Claude-shaped input or result fields.
-export function getToolResultViewComponent(toolName: string, block?: ToolCallBlock): ToolViewComponent {
+function resolveResultView(toolName: string, block?: ToolCallBlock): ToolViewComponent {
     if (isGoalToolName(toolName)) return GoalResultView
     if (resolveToolNameAlias(toolName) === 'AgyPTC') return AgyPtcResultView
     if (toolName.startsWith('mcp__')) {

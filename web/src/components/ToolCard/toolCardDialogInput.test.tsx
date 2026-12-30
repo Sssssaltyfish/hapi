@@ -1,8 +1,11 @@
-import { render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { describe, expect, it, vi } from 'vitest'
 import type { ReactElement } from 'react'
 import type { ChatToolCall, ToolCallBlock } from '@/chat/types'
 import { ToolDetailDialogContent } from '@/components/ToolCard/ToolCard'
+import { getToolResultViewComponent } from './views/_results'
+import { HappyChatProvider, type HappyChatContextValue } from '@/components/AssistantChat/context'
 import { I18nProvider } from '@/lib/i18n-context'
 
 function renderWithI18n(ui: ReactElement) {
@@ -34,6 +37,43 @@ function makeBlock(tool: Partial<ChatToolCall>): ToolCallBlock {
 }
 
 describe('ToolDetailDialogContent — shell input rendering', () => {
+    it.each(['native', 'runner'])('keeps %s previews inert and retries the correct full result in the dialog', async source => {
+        const native = source === 'native'
+        const historyOutput = native ? { source, turnId: 'turn', itemId: 'item' } : { source, messageId: 'msg', revision: 3 }
+        const block = makeBlock(native ? {
+            name: 'mcp__fastctx__run', id: 'native:item',
+            result: { historyOutput, content: [{ type: 'text', text: 'preview' }] }
+        } : {
+            name: 'CodexBash', result: { type: 'exec_command_end', historyOutput, stdout: 'preview' }
+        })
+        const fetch = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(native ? {
+            entry: { turnId: 'turn', item: { type: 'mcpToolCall', server: 'fastctx', tool: 'run', id: 'item',
+                result: { content: [{ type: 'text', text: 'complete' }] } } }
+        } : { stdout: 'complete' })
+        const value = {
+            sessionId: 'session', metadata: native ? { nativeCodex: { threadId: 'thread' } } : null,
+            api: { getConversationCacheScope: () => ({ key: 'scope' }), getMessageOutput: fetch, getCodexNativeItem: fetch }
+        } as unknown as HappyChatContextValue
+        const queryClient = new QueryClient()
+        const Result = getToolResultViewComponent(block.tool.name, block)
+        const ui = (open: boolean) => <QueryClientProvider client={queryClient}>
+            <I18nProvider><HappyChatProvider value={value}>
+                <Result block={block} metadata={value.metadata} surface="inline" />
+                {open && <ToolDetailDialogContent block={block} metadata={value.metadata} />}
+            </HappyChatProvider></I18nProvider>
+        </QueryClientProvider>
+        const view = render(ui(false))
+        expect(screen.getByText('preview')).toBeTruthy()
+        expect(view.container.querySelector('[data-hapi-code-copy]')).toBeNull()
+        expect(fetch).not.toHaveBeenCalled()
+        view.rerender(ui(true))
+        fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+        expect(await screen.findByText('complete')).toBeTruthy()
+        expect(fetch).toHaveBeenCalledTimes(2)
+        expect(fetch.mock.calls[1].slice(0, 3)).toEqual(native ? ['thread', 'turn', 'item'] : ['session', 'msg', 3])
+        view.unmount()
+    })
+
     it('renders the OpenCode bash command as a Command code block (not raw JSON)', () => {
         renderWithI18n(
             <ToolDetailDialogContent

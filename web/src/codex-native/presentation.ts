@@ -39,6 +39,15 @@ export function nativeText(value: unknown): string {
     return ''
 }
 
+// Preview and full results share an item id. The two snapshots are atomic:
+// merging their fields would retain the preview locator on a full result.
+export function preferredToolSnapshot(current: NativeItemEntry, incoming: NativeItemEntry) {
+    if (current.item.type !== incoming.item.type ||
+        (!current.item.historyOutput && !incoming.item.historyOutput)) return
+    if (incoming.item.historyOutput && !current.item.historyOutput && nativeItemFinished(current)) return current.item
+    return nativeItemFinished(incoming) ? incoming.item : current.item
+}
+
 export function mergeNativeItems(
     current: NativeItemEntry[],
     incoming: NativeItemEntry[],
@@ -56,7 +65,7 @@ export function mergeNativeItems(
         const fields = Object.fromEntries(
             Object.entries(entry).filter(([, value]) => value !== undefined)
         )
-        seen.set(entry.item.id, { ...previous, ...fields, item: entry.item } as NativeItemEntry)
+        seen.set(entry.item.id, { ...previous, ...fields, item: preferredToolSnapshot(previous, entry) ?? entry.item } as NativeItemEntry)
     }
     const entries = [...seen.values()]
     return direction === 'older' ? entries.slice(0, limit) : entries.slice(-limit)

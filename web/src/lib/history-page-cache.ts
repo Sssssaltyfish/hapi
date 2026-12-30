@@ -1,5 +1,6 @@
 import { historyBudget, historyBytes } from './history-budget'
-import { historyNetwork } from './history-network'
+import { recordHistoryMetric, type HistoryClass } from './history-metrics'
+import { historyNetwork, transferredBytes } from './history-network'
 
 export type HistoryDirection = 'older' | 'newer'
 export const HISTORY_PREFETCH_MAX_PAGES = 4
@@ -7,7 +8,7 @@ export const HISTORY_PREFETCH_MAX_PAGES = 4
 export function historyPrefetchDepth(pages: number): number {
     // Leave room for the visible request. A speculative fill must never evict
     // a page the reader used. Recheck the allowance between pages of a fling.
-    const space = Math.floor(historyBudget.availableForPrefetch / (128 * 1024))
+    const space = Math.floor(historyBudget.availableForPrefetch / Math.max(128 * 1024, historyNetwork.pageBytes))
     return Math.min(HISTORY_PREFETCH_MAX_PAGES, historyNetwork.depth, space, pages)
 }
 
@@ -29,6 +30,7 @@ export class TailPrefetch<T> {
         // same turn, so never defer the network request to a later microtask.
         let request: Promise<T>
         try { request = load(controller.signal) } catch { return }
+        recordHistoryMetric('tailStart', historyNetwork.group)
         const result = request.then(value => {
             if (this.current?.controller === controller) {
                 historyBudget.retain(controller, historyBytes(value), () => this.clear(key), true)
@@ -44,6 +46,7 @@ export class TailPrefetch<T> {
         this.current = undefined
         clearTimeout(slot.expiry)
         historyBudget.forget(slot.controller)
+        recordHistoryMetric('tailTake', historyNetwork.group)
         if (!signal) return slot.result
         const abort = () => slot.controller.abort()
         signal.addEventListener('abort', abort, { once: true })
@@ -56,6 +59,7 @@ export class TailPrefetch<T> {
         this.current = undefined
         clearTimeout(slot.expiry)
         historyBudget.forget(slot.controller)
+        recordHistoryMetric('tailDrop', historyNetwork.group)
         slot.controller.abort()
     }
 }
@@ -67,6 +71,7 @@ export class HistoryPageCache<T> {
         items: number
         bytes: number
         expires: number
+        predicted?: HistoryClass
         scope: string
     }>()
     private pending = new Map<string, {
@@ -84,10 +89,16 @@ export class HistoryPageCache<T> {
         ttlMs?: number
     }) {}
 
+    private evict(key: string): void {
+        const page = this.pages.get(key)
+        if (page?.predicted) recordHistoryMetric('unused', page.predicted, undefined, transferredBytes(page.value))
+        this.pages.delete(key)
+    }
+
     private drop(key: string): void {
         const page = this.pages.get(key)
         if (page) historyBudget.forget(page)
-        this.pages.delete(key)
+        this.evict(key)
     }
 
     clear(scope?: string): void {
@@ -114,38 +125,67 @@ export class HistoryPageCache<T> {
         scope = '',
         speculative = false
     ): Promise<T> {
+        const started = performance.now()
+        const group = historyNetwork.group
         const cached = this.pages.get(key)
         if (cached && cached.expires > Date.now() && valid(cached.value)) {
             if (!speculative) {
                 this.pages.delete(key)
                 this.pages.set(key, cached)
                 historyBudget.touch(cached)
+                recordHistoryMetric(cached.predicted ? 'prefetchHit' : 'hit', cached.predicted ?? group, 0, transferredBytes(cached.value))
+                cached.predicted = undefined
+                recordHistoryMetric('foreground', group, 0)
             }
             return cached.value
         }
         this.drop(key)
         const pending = this.pending.get(key)
-        if (pending) {
-            if (!speculative) pending.demanded = true
-            return pending.promise
+        if (pending && !pending.controller.signal.aborted) {
+            if (speculative) return pending.promise
+            const joined = !pending.demanded
+            pending.demanded = true
+            historyNetwork.promote(pending.controller)
+            const value = await pending.promise
+            const wait = performance.now() - started
+            recordHistoryMetric(joined ? 'prefetchJoin' : 'join', group, wait, transferredBytes(value))
+            recordHistoryMetric('foreground', group, wait)
+            return value
         }
-        // A trimmed window may need both neighbors. Don't queue speculation
-        // behind those two reads ahead of real navigation.
-        if (speculative && this.active >= 2) throw new Error('History prefetch busy')
         const controller = new AbortController()
+        if (speculative && (this.active >= 2 || !historyNetwork.reserve(controller))) {
+            recordHistoryMetric('busy', group)
+            throw new Error('History prefetch busy')
+        }
+        if (speculative) recordHistoryMetric('prefetch', group)
         const request = this.run(load, controller.signal).then(value => {
-            if (!controller.signal.aborted && this.pending.get(key)?.promise === request && retain(value)) {
+            const duration = performance.now() - started
+            recordHistoryMetric(speculative ? 'admitted' : 'miss', group, duration, transferredBytes(value))
+            if (!speculative) recordHistoryMetric('foreground', group, duration)
+            let kept = false
+            const owner = this.pending.get(key)
+            if (!controller.signal.aborted && owner?.promise === request && retain(value)) {
                 const bytes = historyBytes(value)
                 const items = size(value)
                 if (items <= this.budget.items && bytes <= this.budget.bytes) {
-                    const page = { value, items, bytes, expires: Date.now() + (this.budget.ttlMs ?? 30_000), scope }
+                    const page = { value, items, bytes, predicted: owner.demanded ? undefined : group, expires: Date.now() + (this.budget.ttlMs ?? 30_000), scope }
                     this.pages.set(key, page)
-                    historyBudget.retain(page, bytes, () => this.pages.delete(key), !this.pending.get(key)?.demanded)
+                    kept = true
+                    historyBudget.retain(page, bytes, () => this.evict(key), !owner.demanded)
                     this.trim()
                 }
             }
+            if (!kept && speculative && !owner?.demanded) recordHistoryMetric('unused', group, undefined, transferredBytes(value))
             return value
+        }, error => {
+            if (controller.signal.aborted) {
+                if (speculative) recordHistoryMetric('cancel', group, performance.now() - started)
+            } else {
+                recordHistoryMetric('failure', group)
+            }
+            throw error
         }).finally(() => {
+            historyNetwork.release(controller)
             if (this.pending.get(key)?.promise === request) {
                 this.pending.delete(key)
             }
@@ -254,6 +294,7 @@ export class HistoryScrollPrefetch {
     }
 
     recordLoad(durationMs: number): void {
+        recordHistoryMetric('boundary', historyNetwork.group, durationMs)
         // React quickly to a slow page, but do not let one cache hit erase the
         // lead time needed by the next network request.
         this.measuredLoad = Math.min(1500, Math.max(250, durationMs, this.measuredLoad * 0.9))
@@ -284,12 +325,17 @@ export class HistoryScrollPrefetch {
         const delta = top - previous.top
         const direction = delta < 0 ? 'older' : 'newer'
         const speed = Math.abs(delta) / Math.max(16, now - previous.time)
-        this.speed = direction === this.direction ? this.speed * 0.4 + speed * 0.6 : speed
+        const sustained = direction === this.direction
+        this.speed = sustained ? this.speed * 0.4 + speed * 0.6 : speed
         this.direction = direction
         this.lastMovementAt = now
+        // On a transfer-bound link wait for sustained intent or a nearby
+        // boundary. A single distant flick frequently reverses direction.
         const horizon = Math.min(viewport * 6, Math.max(viewport, this.speed * (this.responseTime * 2 + 300)))
         const distance = direction === 'older' ? top : height - top - viewport
         const pages = Math.min(HISTORY_PREFETCH_MAX_PAGES, Math.max(1, Math.ceil(this.speed * this.responseTime / Math.max(1, viewport))))
+        if (historyNetwork.depth === 1 && historyNetwork.group !== 'unknown' && distance > viewport &&
+            (!sustained || distance > viewport * 2)) return null
         return distance <= horizon ? { direction, pages } : null
     }
 }

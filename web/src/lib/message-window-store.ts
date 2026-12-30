@@ -6,11 +6,13 @@ import { reduceChatBlocks } from '@/chat/reducer'
 import { buildVisibleChatBlocks, isEligibleForToolGrouping } from '@/chat/toolGroups'
 import type { NormalizedMessage } from '@/chat/types'
 import type { DecryptedMessage, MessageStatus, MessagesResponse } from '@/types/api'
-import { isQueuedForInvocation, mergeMessages } from '@/lib/messages'
+import { isQueuedForInvocation, mergeMessages, preferCompleteOutput } from '@/lib/messages'
 import { buildConversationOutline, type ConversationHistoryPage } from '@/chat/outline'
 import { getTimelineBlockSourceIds } from '@/lib/assistant-runtime'
 import { clearConversationReadingPosition, getConversationReadingPosition } from '@/lib/conversation-reading-position'
 import { historyBudget, historyBytes } from '@/lib/history-budget'
+import { historyNetwork } from './history-network'
+import { recordHistoryMetric } from './history-metrics'
 import { historyPrefetchDepth, HistoryPageCache, TailPrefetch, type HistoryDirection } from '@/lib/history-page-cache'
 import type { TimelineHistoryLocator } from '@/lib/stable-chat-timeline'
 import type { ContextUsage } from '@/lib/contextUsage'
@@ -169,9 +171,11 @@ function readHistoryPage(api: ApiClient, sessionId: string, direction: HistoryDi
     const client = apiCacheId(api)
     const key = JSON.stringify([client, api.getConversationCacheScope?.().key, sessionId, epoch, direction, position.at, position.seq, PAGE_SIZE])
     const tailRevision = getState(sessionId).tailRevision
-    return historyPages.read(key, signal => api.getMessages(sessionId, direction === 'older'
+    const options = direction === 'older'
         ? { beforeAt: position.at, beforeSeq: position.seq, limit: PAGE_SIZE }
-        : { afterAt: position.at, afterSeq: position.seq, epoch, limit: PAGE_SIZE }, signal).then(response => {
+        : { afterAt: position.at, afterSeq: position.seq, epoch, limit: PAGE_SIZE }
+    return historyPages.read(key, signal => api.getMessages(sessionId,
+        speculative ? { ...options, output: 'preview' } : options, signal).then(response => {
             historyPageTailVersions.set(response, tailRevision)
             return response
         }),
@@ -1020,6 +1024,7 @@ function applyLatestResponse(
     )
     const retainedResponseMessages = response.messages
         .filter(shouldRetainWindowMessage)
+        .map(message => preferCompleteOutput(options.requestBaseline.get(message.id), message))
         .map((message) => (
             dismissedIds.has(message.id)
             && message.invokedAt === null
@@ -1193,7 +1198,7 @@ export function prefetchRunnerTail(api: ApiClient, sessionId: string): void {
     const client = runnerTailIdentity(api)
     if (runnerTailClient !== client) runnerTail.clear()
     runnerTailClient = client
-    runnerTail.start(sessionId, signal => api.getMessages(sessionId, { limit: INITIAL_PAGE_SIZE }, signal))
+    runnerTail.start(sessionId, signal => api.getMessages(sessionId, { limit: INITIAL_PAGE_SIZE, output: 'preview' }, signal))
 }
 
 async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
@@ -1554,6 +1559,7 @@ export function activateMessageWindow(sessionId: string): void {
     if (messageWindowTargetLocks.has(sessionId)) {
         return
     }
+    recordHistoryMetric(getState(sessionId).messages.length ? 'windowHit' : 'windowMiss', historyNetwork.group)
     // A file preview remounts the conversation. Preserve the bounded history
     // window while its saved anchor is being read instead of replacing it.
     if (getState(sessionId).viewMode === 'history'
@@ -1925,10 +1931,8 @@ export async function fetchOlderMessages(
         if (applyRejected || historyVersion === 0) {
             return { kind: 'stopped', reason: 'invalidated' }
         }
-        const afterApply = getState(sessionId)
         if (response.page.hasMore && nextBefore && comparePosition(nextBefore, before) < 0)
             void prefetchMessageHistory(api, sessionId, 'older')
-        if (getNewestCursor(afterApply)?.seq !== getNewestCursor(initial)?.seq) void prefetchMessageHistory(api, sessionId, 'newer')
         return {
             kind: 'applied',
             historyVersion,
@@ -2303,8 +2307,6 @@ export async function fetchNewerHistoryPage(
         if (historyVersion) {
             if (hasMore && nextAfter && comparePosition(nextAfter, after) > 0)
                 void prefetchMessageHistory(api, sessionId, 'newer')
-            if (getState(sessionId).oldestPositionSeq !== initial.oldestPositionSeq)
-                void prefetchMessageHistory(api, sessionId, 'older')
         }
         return historyVersion
             ? { kind: 'applied', historyVersion, hasMore, addedRenderableCount }

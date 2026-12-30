@@ -1,9 +1,43 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { MessagesQuerySchema, QueuedStateRequestSchema, SendMessageRequestSchema } from '@hapi/protocol'
+import type { DecryptedMessage } from '@hapi/protocol/types'
+import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject, MessagesQuerySchema, QueuedStateRequestSchema, SendMessageRequestSchema } from '@hapi/protocol'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
+import { historyPreview } from './historyOutput'
+
+// Only project the structured command completion produced by the Codex runner.
+// Its result row can be on a different page from the call. Leave unrecognized
+// envelopes, failures and distinct output channels intact.
+function runnerCommand(message: DecryptedMessage) {
+    const record = message.content
+    if (!isObject(record) || record.role !== 'agent') return
+    const payload = record.content
+    if (!isObject(payload) || payload.type !== AGENT_MESSAGE_PAYLOAD_TYPE) return
+    const data = payload.data
+    if (!isObject(data) || data.type !== 'tool-call-result' || typeof data.callId !== 'string' || data.is_error) return
+    const output = data.output
+    if (!isObject(output) || output.type !== 'exec_command_end' || output.error || output.success === false
+        || (output.status != null && output.status !== 'completed')
+        || (output.exit_code != null && output.exit_code !== 0) || (output.exitCode != null && output.exitCode !== 0)
+        || (output.status !== 'completed' && output.exit_code !== 0 && output.exitCode !== 0)
+        || typeof output.stdout !== 'string' || (output.output != null && output.output !== output.stdout)) return
+    return { record, payload, data, output, stdout: output.stdout }
+}
+
+function previewCommand(message: DecryptedMessage): DecryptedMessage {
+    const command = runnerCommand(message)
+    if (!command) return message
+    const { record, payload, data, output, stdout } = command
+    const preview = historyPreview(stdout)
+    if (preview === stdout) return message
+    const result = {
+        ...output, stdout: preview, ...(output.output === stdout ? { output: preview } : {}),
+        historyOutput: { source: 'runner', messageId: message.id, revision: message.contentRevision ?? 0 }
+    }
+    return { ...message, content: { ...record, content: { ...payload, data: { ...data, output: result } } } }
+}
 
 export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
@@ -35,13 +69,31 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
         const until = parsed.data.untilAt !== undefined && parsed.data.untilSeq !== undefined
             ? { at: parsed.data.untilAt, seq: parsed.data.untilSeq }
             : null
-        return c.json(engine.getMessagesPage(sessionId, {
+        const page = engine.getMessagesPage(sessionId, {
             limit,
             before,
             after,
             until,
             epoch: parsed.data.epoch ?? null
-        }))
+        })
+        return c.json(c.req.query('output') === 'preview' ? { ...page, messages: page.messages.map(previewCommand) } : page)
+    })
+
+    app.get('/sessions/:id/messages/:messageId/output', (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const session = requireSessionFromParam(c, engine)
+        if (session instanceof Response) return session
+        const revision = c.req.query('revision')
+        if (!revision || !/^\d+$/.test(revision) || !Number.isSafeInteger(Number(revision))) {
+            return c.json({ error: 'Invalid output revision' }, 400)
+        }
+        const message = engine.getVisibleMessage(session.sessionId, c.req.param('messageId'))
+        if (!message) return c.json({ error: 'Message unavailable' }, 404)
+        if ((message.contentRevision ?? 0) !== Number(revision)) return c.json({ error: 'Message changed' }, 409)
+        const command = runnerCommand(message)
+        if (!command) return c.json({ error: 'Command output unavailable' }, 404)
+        return c.json({ stdout: command.stdout })
     })
 
     app.get('/sessions/:id/messages/:messageId/context', async (c) => {

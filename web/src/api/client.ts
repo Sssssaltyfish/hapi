@@ -364,6 +364,20 @@ export class ApiClient {
         attempt: number = 0,
         overrideToken?: string | null
     ): Promise<T> {
+        if ((!init?.method || init.method === 'GET') && /\/(?:items|messages)(?:\?|$)/.test(path)) {
+            return historyNetwork.track(init?.signal, received =>
+                this.requestJson<T>(path, init, attempt, overrideToken, received))
+        }
+        return this.requestJson<T>(path, init, attempt, overrideToken)
+    }
+
+    private async requestJson<T>(
+        path: string,
+        init: RequestInit | undefined,
+        attempt: number,
+        overrideToken?: string | null,
+        received?: (res: Response) => void
+    ): Promise<T> {
         const headers = new Headers(init?.headers)
         const liveToken = this.getToken ? this.getToken() : null
         const authToken = overrideToken !== undefined
@@ -378,7 +392,6 @@ export class ApiClient {
             headers.set('content-type', 'application/json')
         }
 
-        const started = performance.now()
         const res = await fetchThroughAuthProxy(this.buildUrl(path), {
             ...init,
             headers
@@ -386,7 +399,7 @@ export class ApiClient {
             if (!init?.signal?.aborted && error instanceof TypeError) historyNetwork.failure()
             throw error
         })
-        const headersAt = performance.now()
+        received?.(res)
         if (res.status === 429 || res.status === 503) historyNetwork.failure()
 
         if (res.status === 401) {
@@ -394,7 +407,7 @@ export class ApiClient {
                 const refreshed = await this.onUnauthorized()
                 if (refreshed) {
                     this.token = refreshed
-                    return await this.request<T>(path, init, attempt + 1, refreshed)
+                    return await this.requestJson<T>(path, init, attempt + 1, refreshed, received)
                 }
             }
             throw new Error('Session expired. Please sign in again.')
@@ -412,12 +425,7 @@ export class ApiClient {
         }
 
         reportHubReachable()
-        const result = await res.json() as T
-        if (!init?.method || init.method === 'GET') {
-            const history = /\/(?:items|messages)(?:\?|$)/.test(path)
-            historyNetwork.observe(headersAt - started, history ? performance.now() - headersAt : undefined)
-        }
-        return result
+        return await res.json() as T
     }
 
     async authenticate(
@@ -717,8 +725,9 @@ export class ApiClient {
         })
     }
 
-    async getCodexNativeItems(id: string, cursor?: string, sortDirection: 'asc' | 'desc' = 'desc', signal?: AbortSignal): Promise<NativePage<NativeItemEntry>> {
+    async getCodexNativeItems(id: string, cursor?: string, sortDirection: 'asc' | 'desc' = 'desc', signal?: AbortSignal, output?: 'preview'): Promise<NativePage<NativeItemEntry>> {
         const params = new URLSearchParams({ limit: '50' })
+        if (output) params.set('output', output)
         if (cursor) params.set('cursor', cursor)
         if (sortDirection === 'asc') params.set('sortDirection', sortDirection)
         return await this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/items?${params}`, { signal })
@@ -1043,9 +1052,15 @@ export class ApiClient {
         )
     }
 
+    async getMessageOutput(sessionId: string, messageId: string, revision: number, signal?: AbortSignal): Promise<{ stdout: string }> {
+        const params = new URLSearchParams({ revision: String(revision) })
+        return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/output?${params}`, { signal })
+    }
+
     async getMessages(
         sessionId: string,
         options: {
+            output?: 'preview'
             beforeSeq?: number | null
             beforeAt?: number | null
             afterSeq?: number | null
@@ -1058,6 +1073,7 @@ export class ApiClient {
         signal?: AbortSignal
     ): Promise<MessagesResponse> {
         const params = new URLSearchParams()
+        if (options.output) params.set('output', options.output)
         if (options.beforeAt !== undefined && options.beforeAt !== null) {
             params.set('beforeAt', `${options.beforeAt}`)
         }

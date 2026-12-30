@@ -28,6 +28,26 @@ it('adapts lookahead to measured transfer time and backs off on failure', () => 
     expect(network.depth).toBe(0)
 })
 
+it('separates the cost of a wrong prediction from time to readiness', async () => {
+    const distant = new HistoryNetwork()
+    const narrow = new HistoryNetwork()
+    distant.observe(525, 25, 128 * 1024)
+    narrow.observe(25, 525, 128 * 1024)
+    expect(distant.pageMs).toBe(narrow.pageMs)
+    expect(distant.depth).toBeGreaterThan(narrow.depth)
+    const prediction = new AbortController()
+    expect(narrow.reserve(prediction)).toBe(true)
+    await narrow.track(undefined, async () => {})
+    expect(prediction.signal.aborted).toBe(true)
+    narrow.release(prediction)
+    const adopted = new AbortController()
+    expect(narrow.reserve(adopted)).toBe(true)
+    narrow.promote(adopted)
+    await narrow.track(undefined, async () => {})
+    expect(adopted.signal.aborted).toBe(false)
+    expect(narrow.reserve(new AbortController())).toBe(false)
+})
+
 it('hands a selected tail to one cold read only, never to another session or recovery', async () => {
     const handoff = new TailPrefetch<number[]>()
     const load = vi.fn(async () => [1])

@@ -381,11 +381,16 @@ export class MessageService {
         }
     }
 
+    getVisibleMessage(sessionId: string, messageId: string): DecryptedMessage | null {
+        const stored = this.store.messages.getMessageById(sessionId, messageId)
+        return stored && isWebVisibleStoredMessage(stored) ? toDecryptedMessage(stored) : null
+    }
+
     /** Resolve a persisted source directly, with bounded context for rendering and navigation. */
     getSourceMessageContext(sessionId: string, messageId: string) {
-        const stored = this.store.messages.getMessageById(sessionId, messageId)
-        if (!stored || !isWebVisibleStoredMessage(stored)) return null
-        const position = messagePosition(stored)
+        const message = this.getVisibleMessage(sessionId, messageId)
+        if (!message || message.seq === null) return null
+        const position = { at: message.invokedAt ?? message.createdAt, seq: message.seq }
         const epoch = this.store.messages.getMessageEpoch(sessionId)
         // The composite cursor is exclusive. The next seq at the same timestamp
         // includes this exact row without relying on wall-clock rounding.
@@ -394,10 +399,10 @@ export class MessageService {
         })
         const after = this.getMessagesPage(sessionId, { limit: 25, after: position, epoch })
         const messages = new Map(before.messages.map(message => [message.id, message]))
-        messages.set(stored.id, toDecryptedMessage(stored))
+        messages.set(message.id, message)
         for (const message of after.messages) messages.set(message.id, message)
         return {
-            message: toDecryptedMessage(stored), position, epoch,
+            message, position, epoch,
             page: {
                 messages: [...messages.values()],
                 page: {

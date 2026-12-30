@@ -33,6 +33,7 @@ import { isSubagentToolName } from '@/chat/subagentTool'
 import { getMinimalToolPreview } from './toolPreview'
 import { isCodexPatchTool } from './codexPatch'
 import { getCompactCodexAgentTool } from './codexAgents'
+import { useToolMetrics } from './useToolMetrics'
 
 const ELAPSED_INTERVAL_MS = 1000
 // Canonical spellings only; flavor ids resolve through resolveToolNameAlias.
@@ -516,6 +517,11 @@ export function CompactCodexAgentToolRow(props: {
 function ToolCardInner(props: ToolCardProps) {
     const { t } = useTranslation()
     const [detailsOpen, setDetailsOpen] = useState(false)
+    const metric = useToolMetrics(props.block)
+    const changeDetails = (open: boolean) => {
+        if (open) metric?.open()
+        setDetailsOpen(open)
+    }
     const presentation = useMemo(() => getToolPresentation({
         toolName: props.block.tool.name,
         input: props.block.tool.input,
@@ -639,8 +645,8 @@ function ToolCardInner(props: ToolCardProps) {
 
     return (
         <Card data-hapi-source-message-id={`tool-call:${props.block.id}`} data-hapi-scroll-anchor={`tool:${props.block.id}`} className="overflow-hidden rounded-[20px] bg-[var(--app-tool-card-bg)] shadow-none">
-            <CardHeader className={cn('space-y-0', useMinimalCard ? 'px-3 py-2' : 'p-3', !useMinimalCard && subtitle ? 'pb-2' : null)}>
-                <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
+            <CardHeader ref={metric?.ref} className={cn('space-y-0', useMinimalCard ? 'px-3 py-2' : 'p-3', !useMinimalCard && subtitle ? 'pb-2' : null)}>
+                <Dialog open={detailsOpen} onOpenChange={changeDetails}>
                     <DialogTrigger asChild>
                         <button
                             type="button"
@@ -690,7 +696,7 @@ function ToolCardInner(props: ToolCardProps) {
                             className={inlineBodySpacing}
                             onOpenDetails={invoker => {
                                 inlineDetailInvokerRef.current = invoker
-                                setDetailsOpen(true)
+                                changeDetails(true)
                             }}
                         />
                     ) : null}

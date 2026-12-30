@@ -1590,7 +1590,7 @@ describe('history view and older pagination', () => {
         await warm
         expect((await demand).kind).toBe('applied')
         expect(getMessages).toHaveBeenCalledTimes(3)
-        expect(getMessages).toHaveBeenLastCalledWith(id, { beforeAt: 19000, beforeSeq: 19, limit: 200 }, expect.any(AbortSignal))
+        expect(getMessages).toHaveBeenLastCalledWith(id, { beforeAt: 19000, beforeSeq: 19, limit: 200, output: 'preview' }, expect.any(AbortSignal))
         expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual(['neighbor', 'current'])
         const nextDemand = fetchOlderMessages(api, id)
         nextResponse.resolve(beforeResponse([nextNeighbor], { epoch: 1, hasMore: false, nextBeforeAt: null, nextBeforeSeq: null }))
@@ -1613,11 +1613,11 @@ describe('history view and older pagination', () => {
         expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual(['middle', 'queued-tail'])
         expect((await fetchNewerHistoryPage(api, id)).kind).toBe('applied')
         expect(getMessages).toHaveBeenNthCalledWith(2, id, { afterAt: 10000, afterSeq: 10, epoch: 1, limit: 200 }, expect.any(AbortSignal))
-        expect(getMessages).toHaveBeenNthCalledWith(3, id, { afterAt: 11000, afterSeq: 11, epoch: 1, limit: 200 }, expect.any(AbortSignal))
+        expect(getMessages).toHaveBeenNthCalledWith(3, id, { afterAt: 11000, afterSeq: 11, epoch: 1, limit: 200, output: 'preview' }, expect.any(AbortSignal))
         ingestIncomingMessages(id, [makeUserMessage({ id: 'queued-tail', seq: 100, createdAt: 100000, invokedAt: 100000 })])
         expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual(['middle', 'next'])
         expect((await fetchNewerHistoryPage(api, id)).kind).toBe('applied')
-        expect(getMessages).toHaveBeenLastCalledWith(id, { afterAt: 12000, afterSeq: 12, epoch: 1, limit: 200 }, expect.any(AbortSignal))
+        expect(getMessages).toHaveBeenLastCalledWith(id, { afterAt: 12000, afterSeq: 12, epoch: 1, limit: 200, output: 'preview' }, expect.any(AbortSignal))
     })
 
     it('reads newer records back after older pagination evicts the tail, preserving a bounded continuous window', async () => {
@@ -1640,9 +1640,11 @@ describe('history view and older pagination', () => {
         for (let i = 0; i < 3; i++) expect((await fetchOlderMessages(api, id)).kind).toBe('applied')
         expect(getMessageWindowState(id).messages.at(-1)?.id).toBe('m-1000')
         expect(hasNewerMessagesOutsideWindow(id)).toBe(true)
+        // Eviction alone gives no indication the reader intends to reverse.
         const warmedCalls = getMessages.mock.calls.length
+        expect(getMessages.mock.calls.some(([, options]) => options?.afterSeq === 1000)).toBe(false)
         expect((await fetchNewerHistoryPage(api, id)).kind).toBe('applied')
-        expect(getMessages).toHaveBeenCalledTimes(warmedCalls)
+        expect(getMessages).toHaveBeenCalledTimes(warmedCalls + 1)
         expect(getMessages).toHaveBeenLastCalledWith(id, { afterAt: 1000000, afterSeq: 1000, epoch: 1, limit: 200 }, expect.any(AbortSignal))
         expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual(range(401, 1200).map(message => message.id))
         expect(hasNewerMessagesOutsideWindow(id)).toBe(false)

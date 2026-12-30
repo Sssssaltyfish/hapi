@@ -54,7 +54,7 @@ export function storeNativeWindow(key: string, snapshot: NativeWindowSnapshot, r
 export function prefetchNativeTail(api: ApiClient, sessionId: string, endpointId: string, threadId: string): void {
     const key = nativeWindowKey(api, sessionId)
     if (readNativeWindow(key)) return
-    tail.start(key, async signal => api.withCodexNativeEndpoint(endpointId).getCodexNativeItems(threadId, undefined, 'desc', signal))
+    tail.start(key, async signal => api.withCodexNativeEndpoint(endpointId).getCodexNativeItems(threadId, undefined, 'desc', signal, 'preview'))
 }
 
 export function takeNativeTail(key: string, signal: AbortSignal) {

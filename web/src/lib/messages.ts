@@ -1,3 +1,4 @@
+import { isObject } from '@hapi/protocol'
 import type { DecryptedMessage } from '@/types/api'
 import { randomId } from '@/lib/randomId'
 
@@ -60,6 +61,25 @@ function clearStaleQueuedStatus(list: DecryptedMessage[]): DecryptedMessage[] {
     )
 }
 
+// A speculative response can overlap live rows. Never downgrade the same
+// revision to an excerpt, even if the response finished after the SSE event.
+export function preferCompleteOutput(existing: DecryptedMessage | undefined, incoming: DecryptedMessage): DecryptedMessage {
+    if (!existing || existing === incoming || existing.id !== incoming.id ||
+        (existing.contentRevision ?? 0) !== (incoming.contentRevision ?? 0)) return incoming
+    const command = (message: DecryptedMessage) => {
+        const record = message.content
+        if (!isObject(record) || !isObject(record.content) || !isObject(record.content.data)) return
+        const output = record.content.data.output
+        return isObject(output) && output.type === 'exec_command_end' ? output : undefined
+    }
+    const next = command(incoming)
+    if (!next?.historyOutput) return incoming
+    const full = command(existing)
+    return full && !full.historyOutput && typeof full.stdout === 'string'
+        ? { ...incoming, content: existing.content }
+        : incoming
+}
+
 export function mergeMessages(existing: DecryptedMessage[], incoming: DecryptedMessage[]): DecryptedMessage[] {
     if (existing.length === 0) {
         return clearStaleQueuedStatus([...incoming]).sort(compareMessages)
@@ -92,7 +112,8 @@ export function mergeMessages(existing: DecryptedMessage[], incoming: DecryptedM
             ) {
                 preserved.queueDismissed = true
             }
-            byId.set(msg.id, Object.keys(preserved).length > 0 ? { ...msg, ...preserved } : msg)
+            const next = preferCompleteOutput(existing, msg)
+            byId.set(msg.id, Object.keys(preserved).length > 0 ? { ...next, ...preserved } : next)
         } else {
             byId.set(msg.id, msg)
         }

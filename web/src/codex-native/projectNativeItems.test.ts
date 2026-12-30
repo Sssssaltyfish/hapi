@@ -5,6 +5,8 @@ import { buildVisibleChatBlocks } from '@/chat/toolGroups'
 import type { NormalizedMessage } from '@/chat/types'
 import { buildMaterializedTimelineRows } from '@/lib/assistant-runtime'
 import { StableChatTimeline } from '@/lib/stable-chat-timeline'
+import { mergeNativeItems } from './presentation'
+import { reconcileLiveItem } from './nativeItemWindow'
 import { createNativeItemProjector, projectNativeItems } from './projectNativeItems'
 import type { NativeItemEntry, NativeRequest } from './types'
 
@@ -106,6 +108,24 @@ it('feeds native text, tools, timestamps and idle asynchronous questions through
     expect(reduced.blocks.some(block => block.kind === 'agent-text')).toBe(true)
     expect(reduced.blocks.some(block => block.kind === 'tool-call' && block.tool.name === 'mcp__github__search')).toBe(true)
     expect(projected.requests['native-async:text'].tool).toBe('request_user_input')
+})
+
+it('preserves a command locator through chat projection without downgrading a complete result', () => {
+    const historyOutput = { source: 'native', turnId: 'turn', itemId: 'cmd' }
+    const item = { id: 'cmd', type: 'commandExecution', exitCode: 0, command: 'ls' }
+    const preview = { turnId: 'turn', item: { ...item, stdout: 'a…z', historyOutput } }
+    const full = { turnId: 'turn', item: { ...item, stdout: 'abcdefz' } }
+    const ref = { ...historyOutput, itemId: 'read' }
+    const { messages } = projectNativeItems([preview, { turnId: 'turn', item: {
+        id: 'read', type: 'mcpToolCall', server: 'fastctx', tool: 'inspect_local_file',
+        status: 'completed', historyOutput: ref, result: { content: [{ type: 'text', text: 'a…z' }] },
+    } }], [])
+    const normalized = messages.map(normalizeDecryptedMessage).filter((message): message is NormalizedMessage => message !== null)
+    expect(reduceChatBlocks(normalized, null).blocks).toMatchObject([{
+        kind: 'tool-call', tool: { name: 'CodexBash', result: { stdout: 'a…z', historyOutput } },
+    }, { kind: 'tool-call', tool: { result: { historyOutput: ref } } }])
+    expect(reconcileLiveItem(preview, full).item).toEqual(full.item)
+    expect(mergeNativeItems([full], [preview], 'latest')[0].item).toEqual(full.item)
 })
 
 it('shows unsuccessful native tools as errors through the shared timeline', () => {

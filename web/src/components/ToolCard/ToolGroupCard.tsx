@@ -23,6 +23,7 @@ import { useTranslation } from '@/lib/use-translation'
 import { formatDuration, formatMessageTimestamp, formatMessageTimestampTitle } from '@/chat/presentation'
 import { getMinimalToolPreview } from './toolPreview'
 import { getCompactCodexAgentTool } from './codexAgents'
+import { useToolMetrics } from './useToolMetrics'
 
 const TIMING_INTERVAL_MS = 1000
 const GroupNowContext = createContext(0)
@@ -208,7 +209,11 @@ function GroupedToolRow(props: {
     const { block, mode, metadata } = props
     const minimal = mode === 'minimal'
     const proposal = isPlanProposalTool(block.tool.name)
-    const openDetails = (invoker: HTMLElement) => props.onSelect(block.id, invoker)
+    const metric = useToolMetrics(block)
+    const openDetails = (invoker: HTMLElement) => {
+        metric?.open()
+        props.onSelect(block.id, invoker)
+    }
     const header = props.exploration && !minimal && block.tool.name !== 'CodexReasoning'
         ? <CodexExplorationRows tool={block} onSelect={openDetails} />
         : (
@@ -230,7 +235,7 @@ function GroupedToolRow(props: {
             </button>
         )
     return (
-        <div className="flex min-w-0 flex-col gap-1" data-hapi-scroll-anchor={getToolGroupEntryAnchor(block)}>
+        <div ref={metric?.ref} className="flex min-w-0 flex-col gap-1" data-hapi-scroll-anchor={getToolGroupEntryAnchor(block)}>
             {header}
             {(proposal || mode === 'detailed') && (
                 <ToolInlinePreview block={block} metadata={metadata} className="mx-2" onOpenDetails={openDetails} />

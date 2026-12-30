@@ -544,6 +544,32 @@ describe('native bridge boundaries', () => {
         ])
         expect(clients[0].closed).toBe(true)
     })
+    test('only opted-in successful commands are excerpted and exact reads keep the full result', async () => {
+        const stdout = 'x'.repeat(767) + '🦊' + 'y'.repeat(4000) + '🦊' + 'z'.repeat(255)
+        const item = { id: 'cmd', type: 'commandExecution', command: 'ls', exitCode: 0, aggregatedOutput: stdout, stderr: 'warning' }
+        const entry = { turnId: 'turn', item }
+        const failed = { turnId: 'turn', item: { ...item, id: 'failed', exitCode: 1 } }
+        const read = { id: 'read', type: 'mcpToolCall', server: 'fastctx', tool: 'inspect_local_file', status: 'completed',
+            result: { content: [], structuredContent: { files: [{ path: 'a', text: stdout }] } } }
+        const other = { turnId: 'turn', item: { ...read, server: 'other', id: 'other' } }
+        const page = { data: [entry, failed, { turnId: 'turn', item: read }, other], nextCursor: 'next' }
+        const { service } = fixture(client => {
+            client.request = async method => method === 'thread/items/list' ? page : { data: [entry] }
+        })
+        const app = routes(service, 'owner')
+        const url = '/api/codex-native/threads/thread/items'
+        expect(await (await app.request(url + '?output=preview')).json()).toEqual({
+            nextCursor: 'next', data: [{ turnId: 'turn', item: {
+                ...item, aggregatedOutput: 'x'.repeat(767) + '\n…\n' + 'z'.repeat(255),
+                historyOutput: { source: 'native', turnId: 'turn', itemId: 'cmd' },
+            } }, failed, { turnId: 'turn', item: {
+                ...read, historyOutput: { source: 'native', turnId: 'turn', itemId: 'read' },
+                result: { content: [], structuredContent: { files: [{ path: 'a', text: 'x'.repeat(767) + '\n…\n' + 'z'.repeat(255) }] } },
+            } }, other],
+        })
+        expect(await (await app.request(url)).json()).toEqual(page)
+        expect(await (await app.request(url + '/cmd?turnId=turn')).json()).toMatchObject({ entry: { item: { aggregatedOutput: stdout } } })
+    })
     test('model changes preserve supported settings and clear a tier the new model cannot use', async () => {
         for (const effort of ['high', 'ultra']) {
             const { service, clients } = fixture(client => {
