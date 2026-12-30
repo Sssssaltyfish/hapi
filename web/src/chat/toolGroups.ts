@@ -74,6 +74,8 @@ type ToolGroupingOptions = ToolGroupingPreferences & {
     hasMoreMessages: boolean
     previousGroups?: ToolGroupBlock[]
     previousGroupingMode?: ToolGroupingMode
+    /** An existing assistant row cannot contain a standalone system message. */
+    insideAssistantRow?: boolean
     codexExplorationCollapsed?: boolean
     toolGroupsCollapsed?: boolean
 }
@@ -500,7 +502,12 @@ export function buildVisibleChatBlocks(
             ? previousGroups.find(group => group.steps?.some(({ block }) => block.kind === 'agent-event' && block.id === entry.id))
             : undefined
         const isStandaloneProposal = entry.kind === 'tool-call' && isPlanProposalTool(entry.tool.name)
-        if (entries.length < 2 && !isStandaloneProposal && groupingFamily !== 'codex-exploration' && !clippedActivityGroup) {
+        // A recovered message can split a cached group. Keep a stranded
+        // activity as a group part so the row retains its event and child link.
+        // The other half of the split can still inherit the original group ID.
+        const isolatedActivityId = options.insideAssistantRow && entries.length === 1 && entry.kind === 'agent-event'
+            ? `tool-group:activity:${entry.id}` : undefined
+        if (entries.length < 2 && !isStandaloneProposal && groupingFamily !== 'codex-exploration' && !clippedActivityGroup && !isolatedActivityId) {
             visibleBlocks.push(block)
             continue
         }
@@ -522,7 +529,8 @@ export function buildVisibleChatBlocks(
             : null
         visibleBlocks.push({
             kind: 'tool-group',
-            id: clippedActivityGroup?.id ?? createToolGroupId(entries, needsOlderHistory, previousGroups, groupingFamily ?? 'default', groupingMode),
+            id: isolatedActivityId ?? clippedActivityGroup?.id
+                ?? createToolGroupId(entries, needsOlderHistory, previousGroups, groupingFamily ?? 'default', groupingMode),
             createdAt: entry.createdAt,
             invokedAt: entry.invokedAt,
             firstToolId: tools[0]?.id,

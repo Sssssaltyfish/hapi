@@ -77,6 +77,32 @@ it('keeps the reasoning source as the live window grows into a group and trims i
     expect(JSON.stringify(appended[0].message.content).match(/"sourceItemId":"activity"/g)).toHaveLength(1)
 })
 
+it('keeps an interaction structured when a recovered commentary splits a cached activity group', () => {
+    const timeline = new StableChatTimeline()
+    const activity = { ...entries[3], item: { ...entries[3].item, id: 'interaction', kind: 'interacted' } }
+    const reasoning = { ...entries[1], startedAtMs: 50, completedAtMs: 51 }
+    const completed = { ...entries[3], startedAtMs: 60, completedAtMs: 61 }
+    updateTimeline(timeline, materialize([entries[0], activity, reasoning, completed]))
+
+    // The new page starts just after the interaction and includes a missed
+    // message before the overlapping reasoning. The interaction stays cached.
+    const [row] = updateTimeline(timeline, materialize([entries[4], reasoning, completed]))
+    const content = row.message.content
+    expect(content).toMatchObject([
+        { type: 'text', text: 'Checking the change' },
+        { type: 'tool-call', toolName: 'ToolGroup', artifact: { steps: [
+            { block: { kind: 'agent-event', event: { activityKind: 'interacted', agentId: 'child' } } },
+        ] } },
+        { type: 'text', text: 'The checks passed' },
+        { type: 'tool-call', toolName: 'ToolGroup', artifact: { steps: [
+            { block: { kind: 'agent-reasoning' } },
+            { block: { kind: 'agent-event', event: { activityKind: 'completed' } } },
+        ] } },
+    ])
+    const ids = Array.isArray(content) ? content.flatMap(part => part.type === 'tool-call' ? [part.toolCallId] : []) : []
+    expect(new Set(ids).size).toBe(2)
+})
+
 it('keeps an unknown-phase response identity when the provider later classifies it as final', () => {
     const timeline = new StableChatTimeline()
     const unknownFinal = { ...entries[5], item: { ...entries[5].item, phase: null } }

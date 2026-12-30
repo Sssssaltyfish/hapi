@@ -133,6 +133,7 @@ function mergeRowBlocks(previous: readonly VisibleChatBlock[], incoming: readonl
     const previousGroups = previous.filter(block => block.kind === 'tool-group')
     return buildVisibleChatBlocks(order.map(id => byKey.get(id)!), {
         hasMoreMessages: groups[0]?.needsOlderHistory ?? false,
+        insideAssistantRow: true,
         previousGroups,
         ...grouping,
         toolGroupsCollapsed: toolGroupsCollapsed ?? !(groups[0]?.defaultOpen ?? previousGroups[0]?.defaultOpen ?? false),
@@ -246,7 +247,10 @@ export class StableChatTimeline {
             } else if (payload) {
                 const kept = flattenGroups(payload.blocks).filter(block => !moved.has(`${block.kind}:${block.id}`))
                 if (!kept.length) { this.payloads.delete(id); continue }
-                const blocks = buildVisibleChatBlocks(kept, { ...grouping, hasMoreMessages: false, toolGroupsCollapsed: this.toolGroupsCollapsed })
+                const blocks = buildVisibleChatBlocks(kept, {
+                    ...grouping, hasMoreMessages: false, toolGroupsCollapsed: this.toolGroupsCollapsed,
+                    insideAssistantRow: row.role === 'assistant',
+                })
                 const message = payload.project(id, blocks)
                 this.payloads.set(id, { ...payload, blocks, projection: { message }, bytes: undefined,
                     complete: kept.length === row.requiredKeys.size })
