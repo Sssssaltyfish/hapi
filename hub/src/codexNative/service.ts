@@ -249,7 +249,8 @@ export class NativeService {
     private async dispatch(method: string, params: unknown, deadline?: number, maxPayload?: number): Promise<unknown> {
         if (deadline !== undefined)
             return this.withConnection((client) => client.request(method, params), deadline, maxPayload)
-        if (maxPayload === undefined && canShareReader(method, params)) return this.read(method, params)
+        if (maxPayload === undefined && canShareReader(method, params))
+            return this.withReader(client => client.request(method, params))
         const client = this.connection(maxPayload)
         try {
             return await client.request(method, params)
@@ -257,7 +258,7 @@ export class NativeService {
             client.close()
         }
     }
-    private async read(method: string, params: unknown): Promise<unknown> {
+    private async withReader<T>(action: (client: NativeConnection) => Promise<T>): Promise<T> {
         // Count handshake waiters and reads still draining on retired sockets.
         if (this.activeReads >= NATIVE_REQUEST_LIMIT) throw new Error('Native request limit reached')
         // Publish before the first await. NativeConnection shares its initialize
@@ -267,7 +268,7 @@ export class NativeService {
         this.activeReads++
         reader.active++
         try {
-            return await reader.client.request(method, params)
+            return await action(reader.client)
         } catch (error) {
             // An RPC error is still a valid reply. Retire on transport failure only.
             if (!(error instanceof NativeRpcError) && this.reader === reader) this.reader = undefined
@@ -326,9 +327,18 @@ export class NativeService {
             client.close()
         }
     }
+    private displayMetadata(threadId: string) {
+        // Only overlapping display requests share this snapshot. Keep the
+        // capability check tied to the socket that answered the metadata read.
+        return this.shareRead(threadId, 'metadata', () => this.withReader(async client => {
+            const state = await client.request('thread/read', { threadId, includeTurns: false })
+            return { state, userAgent: client.initialization?.userAgent }
+        }))
+    }
     async readThread(threadId: string, mode?: 'shared'): Promise<unknown> {
         try {
-            return await this.control(threadId, 'thread/read', { includeTurns: false }, mode)
+            if (mode === 'shared') return (await this.displayMetadata(threadId)).state
+            return await this.control(threadId, 'thread/read', { includeTurns: false })
         } catch (error) {
             // A newly created empty thread may not have a rollout yet. Its creating
             // connection owns the live native metadata until first input is accepted.
@@ -797,19 +807,17 @@ export class NativeService {
     private async readTurnControlState(threadId: string): Promise<{ activeTurn: NativeRecord | null; interruptedTurnId?: string }> {
         const entry = this.subscriptions.get(threadId)
         if (entry?.empty) return { activeTurn: null }
-        return this.withConnection(async client => {
-            const state = record(await client.request('thread/read', { threadId, includeTurns: false }))
-            const status = record(record(state.thread).status).type
-            if (status !== 'active' && (status !== 'idle' || !supportsCodexContinuation(client.initialization?.userAgent)))
-                return { activeTurn: null }
-            const page = record(await client.request('thread/turns/list', {
-                threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
-            }))
-            const turn = record(Array.isArray(page.data) ? page.data[0] : undefined)
-            if (status === 'idle' && turn.status === 'interrupted' && typeof turn.id === 'string')
-                return { activeTurn: null, interruptedTurnId: turn.id }
-            return { activeTurn: status === 'active' && turn.status === 'inProgress' ? turn : null }
-        })
+        const { state, userAgent } = await this.displayMetadata(threadId)
+        const status = record(record(record(state).thread).status).type
+        if (status !== 'active' && (status !== 'idle' || !supportsCodexContinuation(userAgent)))
+            return { activeTurn: null }
+        const page = record(await this.call('thread/turns/list', {
+            threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
+        }))
+        const turn = record(Array.isArray(page.data) ? page.data[0] : undefined)
+        if (status === 'idle' && turn.status === 'interrupted' && typeof turn.id === 'string')
+            return { activeTurn: null, interruptedTurnId: turn.id }
+        return { activeTurn: status === 'active' && turn.status === 'inProgress' ? turn : null }
     }
     async continueTurn(threadId: string, turnId: string): Promise<boolean> {
         if (this.continuing.has(threadId)) return false

@@ -200,6 +200,23 @@ test('only overlapping display reads with the same service, thread and page shar
     }
 })
 
+test('display metadata and active turn share a reader and snapshot while control reads remain fresh', async () => {
+    const { service, timeline, clients } = fixture(client => { client.latestStatus = 'interrupted' })
+    try {
+        const [detail, control] = await Promise.all([
+            service.readThread('thread', 'shared'),
+            service.turnControlState('thread'),
+            service.readThread('thread'),
+        ])
+        expect(detail).toMatchObject({ thread: { status: { type: 'idle' } } })
+        expect(control).toEqual({ activeTurn: null, interruptedTurnId: 'turn' })
+        expect(timeline).toEqual(['thread/read', 'thread/read', 'thread/turns/list'])
+        expect(clients).toHaveLength(1)
+    } finally {
+        service.dispose()
+    }
+})
+
 test('events and writes detach pending reads, and old failures cannot evict a newer request', async () => {
     const reads: ReturnType<typeof Promise.withResolvers<unknown>>[] = []
     const { service, clients, timeline } = fixture(client => {
