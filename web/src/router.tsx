@@ -59,6 +59,7 @@ import { useSendMessage, type SendErrorInfo } from '@/hooks/mutations/useSendMes
 import { resolveQuoteInputCapability } from '@/lib/quoteInputCapabilities'
 import type { ComposerSendError } from '@/components/AssistantChat/HappyComposer'
 import { ApiError } from '@/api/client'
+import type { Session } from '@/types/api'
 import type { MessageDeliveryMode } from '@hapi/protocol'
 import { queryKeys } from '@/lib/query-keys'
 import { useAddToast } from '@/lib/toast-context'
@@ -332,8 +333,9 @@ function SessionsPage() {
                             <div className="text-sm text-red-600">{error}</div>
                         </div>
                     ) : null}
+                    {/* Keep the streams alive when the list remounts after read-state initialization. */}
+                    <NativeSessionCatalog api={api} />
                     <SessionList
-                        footer={<NativeSessionCatalog api={api} onSelect={handleSelectSession} selectedId={selectedSessionId} />}
                         key={initializedHub === baseUrl ? 'last-seen-ready' : 'last-seen-pending'}
                         sessions={sessions}
                         selectedSessionId={selectedSessionId}
@@ -449,14 +451,53 @@ function SessionPage() {
     const { api } = useAppContext()
     const { sessionId } = useParams({ from: '/sessions/$sessionId' })
     const { outline } = useSearch({ from: '/sessions/$sessionId' })
-    const { session, isLoading } = useSession(api, sessionId)
+    const { session, isLoading, isFetching, error: sessionError, refetch: refetchSession } = useSession(api, sessionId)
     const goBack = useAppGoBack()
+    const navigate = useNavigate()
     if (isLoading) return <div className="flex h-full items-center justify-center"><LoadingState /></div>
-    if (session?.metadata?.nativeCodex) return <NativeSessionPage api={api} session={session} onBack={goBack} outline={outline} />
-    return <HapiSessionPage />
+    if (!session) {
+        if (sessionError) {
+            return (
+                <div className="flex h-full flex-col items-center justify-center gap-3 p-4 text-center">
+                    <div className="text-sm font-medium text-[var(--app-fg)]">Session unavailable</div>
+                    <div className="max-w-md text-xs text-[var(--app-hint)]">{sessionError}</div>
+                    <div className="flex gap-2">
+                        <button
+                            type="button"
+                            onClick={() => navigate({ to: '/sessions', replace: true })}
+                            className="rounded-md border border-[var(--app-border)] px-3 py-1.5 text-sm text-[var(--app-fg)] hover:bg-[var(--app-secondary-bg)]"
+                        >
+                            Back to sessions
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => { void refetchSession() }}
+                            className="rounded-md bg-[var(--app-button)] px-3 py-1.5 text-sm text-[var(--app-button-text)]"
+                        >
+                            Retry
+                        </button>
+                    </div>
+                </div>
+            )
+        }
+        return (
+            <div className="flex-1 flex items-center justify-center p-4">
+                <LoadingState label="Loading session…" className="text-sm" />
+            </div>
+        )
+    }
+
+    if (session.metadata?.nativeCodex) return <NativeSessionPage api={api} session={session} onBack={goBack} outline={outline} />
+    return <HapiSessionPage session={session} checkingSession={isFetching} refetchSession={refetchSession} />
 }
 
-function HapiSessionPage() {
+// Reuse the route's observer. Mounting another after the first response would
+// immediately revalidate a disconnected runner a second time.
+function HapiSessionPage({ session, checkingSession, refetchSession }: {
+    session: Session
+    checkingSession: boolean
+    refetchSession: () => Promise<unknown>
+}) {
     const { api, titleSuggestionAvailable = false } = useAppContext()
     const { t } = useTranslation()
     const goBack = useAppGoBack()
@@ -475,12 +516,6 @@ function HapiSessionPage() {
     const hasCompleteInitialMessageTarget = Boolean(
         effectiveInitialMessageId?.trim() && effectiveInitialMessageQuery?.trim()
     )
-    const {
-        session,
-        error: sessionError,
-        isFetching: checkingSession,
-        refetch: refetchSession,
-    } = useSession(api, sessionId)
     const {
         status: cursorChatStoreStatus,
         isApplicable: cursorChatStoreApplicable,
@@ -515,8 +550,6 @@ function HapiSessionPage() {
         skipInitialTailSync: hasCompleteInitialMessageTarget
     })
 
-    // Must stay above the `if (!session)` early return below: declaring it
-    // after that branch changes the hook count once session data resolves.
     const handleLoadNewerMessages = useCallback(async (
         resolvePreserveMessageId?: () => string | null
     ): Promise<boolean> => {
@@ -968,38 +1001,6 @@ function HapiSessionPage() {
             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
     }, [clearConsumedMessageTarget, navigate, sessionId])
-
-    if (!session) {
-        if (sessionError) {
-            return (
-                <div className="flex h-full flex-col items-center justify-center gap-3 p-4 text-center">
-                    <div className="text-sm font-medium text-[var(--app-fg)]">Session unavailable</div>
-                    <div className="max-w-md text-xs text-[var(--app-hint)]">{sessionError}</div>
-                    <div className="flex gap-2">
-                        <button
-                            type="button"
-                            onClick={() => navigate({ to: '/sessions', replace: true })}
-                            className="rounded-md border border-[var(--app-border)] px-3 py-1.5 text-sm text-[var(--app-fg)] hover:bg-[var(--app-secondary-bg)]"
-                        >
-                            Back to sessions
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => { void refetchSession() }}
-                            className="rounded-md bg-[var(--app-button)] px-3 py-1.5 text-sm text-[var(--app-button-text)]"
-                        >
-                            Retry
-                        </button>
-                    </div>
-                </div>
-            )
-        }
-        return (
-            <div className="flex-1 flex items-center justify-center p-4">
-                <LoadingState label="Loading session…" className="text-sm" />
-            </div>
-        )
-    }
 
     return (
         <SessionChat

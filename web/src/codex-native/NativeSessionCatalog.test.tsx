@@ -51,3 +51,47 @@ it('scopes catalog events and refreshes an open importer when a new thread start
     stop()
     client.clear()
 })
+
+it('batches snapshots across endpoints while retaining later and differently scoped updates', async () => {
+    const listeners = new Map<string, (event: NativeEvent) => void>()
+    const api = {
+        getConversationCacheScope: () => ({ key: 'user' }),
+        getCodexNativeEndpoints: async () => ({ endpoints: [{ id: 'one' }, { id: 'two' }] }),
+        streamCodexNativeCatalog: (id: string, _signal: AbortSignal, callback: (event: NativeEvent) => void) => {
+            listeners.set(id, callback)
+            return new Promise<void>(() => {})
+        },
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })
+    const read = vi.fn().mockResolvedValue({ sessions: [] })
+    client.setQueryData(queryKeys.sessions, { sessions: [] })
+    const stop = new QueryObserver(client, { queryKey: queryKeys.sessions, queryFn: read, staleTime: Infinity }).subscribe(() => {})
+    const view = render(<QueryClientProvider client={client}><NativeSessionCatalog api={api as unknown as ApiClient} /></QueryClientProvider>)
+    await waitFor(() => expect(listeners.size).toBe(2))
+    vi.useFakeTimers()
+    for (const emit of listeners.values()) {
+        emit({ method: 'hapi/catalogReady', params: {} })
+        emit({ method: 'hapi/catalogReconciled', params: {} })
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(110) })
+    expect(read).toHaveBeenCalledTimes(1)
+
+    const members = (id: string) => ['codex-native-catalog', 'user', 'one', 'members', id]
+    for (const id of ['first', 'second', 'other']) client.setQueryData(members(id), { pages: [] })
+    const emit = listeners.get('one')!
+    emit({ method: 'thread/started', params: { projectId: 'first', threadId: 'a' } })
+    emit({ method: 'thread/started', params: { projectId: 'second', threadId: 'b' } })
+    listeners.get('two')!({ method: 'hapi/catalogReconciled', params: {} })
+    await act(async () => { await vi.advanceTimersByTimeAsync(110) })
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(client.getQueryState(members('first'))?.isInvalidated).toBe(true)
+    expect(client.getQueryState(members('second'))?.isInvalidated).toBe(true)
+    expect(client.getQueryState(members('other'))?.isInvalidated).toBe(false)
+
+    emit({ method: 'hapi/catalogReady', params: {} })
+    view.unmount()
+    await vi.advanceTimersByTimeAsync(110)
+    expect(read).toHaveBeenCalledTimes(2)
+    stop()
+    client.clear()
+})

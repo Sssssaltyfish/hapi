@@ -1,6 +1,6 @@
 import { subscribeNativeStream } from '@/api/nativeEventStream'
 import { useEffect } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { type Query, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import type { SessionsResponse } from '@/types/api'
 import type { NativeEvent } from './types'
@@ -10,12 +10,29 @@ import { nativeCatalogKey } from './catalogQueries'
 import { queryKeys } from '@/lib/query-keys'
 
 /** Observe metadata changes; the home list itself contains every tracked row. */
-export function NativeSessionCatalog({ api }: { api: ApiClient; onSelect?: (id: string) => void; selectedId?: string | null }) {
+export function NativeSessionCatalog({ api }: { api: ApiClient }) {
     const client = useQueryClient()
     const endpoints = useQuery({ queryKey: ['codex-native', 'endpoints'], queryFn: () => api.getCodexNativeEndpoints(), staleTime: 30_000, retry: false })
     const endpointIds = endpoints.data?.endpoints.map(endpoint => endpoint.id).join('\0') ?? ''
     useEffect(() => {
         const controller = new AbortController()
+        // Ready and a retained reconciliation can arrive back-to-back from
+        // several endpoints. Batch once per window without delaying later updates.
+        let refreshTimer: ReturnType<typeof setTimeout> | undefined
+        let refreshHome = false
+        const pendingCatalog = new Map<string, Array<(query: Query) => boolean>>()
+        const flushRefreshes = () => {
+            refreshTimer = undefined
+            if (refreshHome) void client.invalidateQueries({ queryKey: queryKeys.sessions })
+            refreshHome = false
+            for (const [endpointId, predicates] of pendingCatalog) {
+                void client.invalidateQueries({
+                    queryKey: nativeCatalogKey(api, endpointId),
+                    predicate: query => predicates.some(matches => matches(query)),
+                })
+            }
+            pendingCatalog.clear()
+        }
         const refreshes = new Map<string, ReturnType<typeof setTimeout>>()
         const latestImportActivity = new Map<string, string>()
         const refreshImportOnActivity = (endpointId: string, threadId: string) => {
@@ -76,12 +93,10 @@ export function NativeSessionCatalog({ api }: { api: ApiClient; onSelect?: (id: 
             const home = ['hapi/catalogReady', 'hapi/catalogReconciled', 'hapi/visibility/updated', 'project/changed'].includes(method) || Boolean(known) || Boolean(selectedProject)
             const catalog = method !== 'thread/status/changed'
             if (!home && !catalog) return
-            const key = `${endpointId}:${method}:${threadId ?? projectId ?? ''}`
-            clearTimeout(refreshes.get(key))
-            refreshes.set(key, setTimeout(() => {
-                refreshes.delete(key)
-                if (home) void client.invalidateQueries({ queryKey: queryKeys.sessions })
-                if (catalog) void client.invalidateQueries({ queryKey: nativeCatalogKey(api, endpointId), predicate: query => {
+            if (home) refreshHome = true
+            if (catalog) {
+                const predicates = pendingCatalog.get(endpointId) ?? []
+                predicates.push(query => {
                     if (['hapi/catalogReady', 'hapi/catalogReconciled', 'hapi/visibility/updated', 'project/changed'].includes(method)) return true
                     if (query.queryKey[3] === 'visibility') return Boolean(known)
                     if (query.queryKey[3] === 'import-projects') return method === 'thread/started'
@@ -95,8 +110,10 @@ export function NativeSessionCatalog({ api }: { api: ApiClient; onSelect?: (id: 
                     if (method === 'thread/name/updated' && query.queryKey[4] !== 'background') return true
                     const data = query.state.data as { pages?: Array<{ data?: Array<{ id?: string }> }> } | undefined
                     return Boolean(threadId && data?.pages?.some(page => page.data?.some(thread => thread.id === threadId)))
-                } })
-            }, 100))
+                })
+                pendingCatalog.set(endpointId, predicates)
+            }
+            refreshTimer ??= setTimeout(flushRefreshes, 100)
         }
         const streams = typeof api.streamCodexNativeCatalog === 'function'
             ? endpointIds.split('\0').filter(Boolean).map(endpointId => subscribeNativeStream({
@@ -107,6 +124,7 @@ export function NativeSessionCatalog({ api }: { api: ApiClient; onSelect?: (id: 
             : []
         return () => {
             controller.abort()
+            clearTimeout(refreshTimer)
             for (const stop of streams) stop()
             for (const timer of refreshes.values()) clearTimeout(timer)
         }

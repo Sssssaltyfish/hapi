@@ -41,11 +41,16 @@ export function useNativeQueue(api: ApiClient, id: string, enabled: boolean,
         }
         refreshRef.current = enabled ? load : async () => {}
         if (!enabled) { setItems([]); setError(''); return }
+        // The first ready snapshot covers events replayed during attach. If
+        // the stream stalls, still show the queue and reconcile on late ready.
+        const fallback = setTimeout(() => { if (!revision) void load() }, 750)
         const unsubscribe = subscribe(event => {
-            if (['hapi/ready', 'thread/queue/changed', 'turn/started', 'turn/completed'].includes(event.method)) void load()
+            if (event.method === 'hapi/ready') {
+                clearTimeout(fallback)
+                void load()
+            } else if (revision && ['thread/queue/changed', 'turn/started', 'turn/completed'].includes(event.method)) void load()
         })
-        void load()
-        return () => { disposed = true; unsubscribe(); refreshRef.current = async () => {} }
+        return () => { disposed = true; clearTimeout(fallback); unsubscribe(); refreshRef.current = async () => {} }
     }, [api, id, enabled, subscribe])
     return { items, error, refresh }
 }
