@@ -1,5 +1,64 @@
+import { historyBudget, historyBytes } from './history-budget'
+import { historyNetwork } from './history-network'
+
 export type HistoryDirection = 'older' | 'newer'
 export const HISTORY_PREFETCH_MAX_PAGES = 4
+
+export function historyPrefetchDepth(pages: number): number {
+    // Leave room for the visible request. A speculative fill must never evict
+    // a page the reader used. Recheck the allowance between pages of a fling.
+    const space = Math.floor(historyBudget.availableForPrefetch / (128 * 1024))
+    return Math.min(HISTORY_PREFETCH_MAX_PAGES, historyNetwork.depth, space, pages)
+}
+
+/** One short-lived handoff from row selection to the normal cold read.
+ * Never reuse the result for post-subscription reconciliation or retries. */
+export class TailPrefetch<T> {
+    private current?: {
+        key: string
+        controller: AbortController
+        result: Promise<T | undefined>
+        expiry: ReturnType<typeof setTimeout>
+    }
+
+    start(key: string, load: (signal: AbortSignal) => Promise<T>): void {
+        if (this.current?.key === key || !historyPrefetchDepth(1)) return
+        this.clear()
+        const controller = new AbortController()
+        // Begin before navigation. A handshake can clear this slot in the
+        // same turn, so never defer the network request to a later microtask.
+        let request: Promise<T>
+        try { request = load(controller.signal) } catch { return }
+        const result = request.then(value => {
+            if (this.current?.controller === controller) {
+                historyBudget.retain(controller, historyBytes(value), () => this.clear(key), true)
+            }
+            return value
+        }).catch(() => undefined)
+        this.current = { key, controller, result, expiry: setTimeout(() => this.clear(key), 3000) }
+    }
+
+    take(key: string, signal?: AbortSignal): Promise<T | undefined> | undefined {
+        const slot = this.current
+        if (!slot || key !== slot.key) return undefined
+        this.current = undefined
+        clearTimeout(slot.expiry)
+        historyBudget.forget(slot.controller)
+        if (!signal) return slot.result
+        const abort = () => slot.controller.abort()
+        signal.addEventListener('abort', abort, { once: true })
+        return slot.result.finally(() => signal.removeEventListener('abort', abort))
+    }
+
+    clear(key?: string): void {
+        const slot = this.current
+        if (!slot || (key !== undefined && key !== slot.key)) return
+        this.current = undefined
+        clearTimeout(slot.expiry)
+        historyBudget.forget(slot.controller)
+        slot.controller.abort()
+    }
+}
 
 /** Short-lived transport pages, separate from the rendered message window. */
 export class HistoryPageCache<T> {
@@ -14,6 +73,7 @@ export class HistoryPageCache<T> {
         promise: Promise<T>
         controller: AbortController
         scope: string
+        demanded: boolean
     }>()
     private active = 0
     private waiting: Array<() => void> = []
@@ -24,10 +84,16 @@ export class HistoryPageCache<T> {
         ttlMs?: number
     }) {}
 
+    private drop(key: string): void {
+        const page = this.pages.get(key)
+        if (page) historyBudget.forget(page)
+        this.pages.delete(key)
+    }
+
     clear(scope?: string): void {
         for (const [key, page] of this.pages) {
             if (scope === undefined || page.scope === scope) {
-                this.pages.delete(key)
+                this.drop(key)
             }
         }
         for (const [key, pending] of this.pending) {
@@ -45,26 +111,36 @@ export class HistoryPageCache<T> {
         size: (value: T) => number,
         retain: (value: T) => boolean = () => true,
         valid: (value: T) => boolean = () => true,
-        scope = ''
+        scope = '',
+        speculative = false
     ): Promise<T> {
         const cached = this.pages.get(key)
         if (cached && cached.expires > Date.now() && valid(cached.value)) {
-            this.pages.delete(key)
-            this.pages.set(key, cached)
+            if (!speculative) {
+                this.pages.delete(key)
+                this.pages.set(key, cached)
+                historyBudget.touch(cached)
+            }
             return cached.value
         }
-        this.pages.delete(key)
+        this.drop(key)
         const pending = this.pending.get(key)
         if (pending) {
+            if (!speculative) pending.demanded = true
             return pending.promise
         }
+        // A trimmed window may need both neighbors. Don't queue speculation
+        // behind those two reads ahead of real navigation.
+        if (speculative && this.active >= 2) throw new Error('History prefetch busy')
         const controller = new AbortController()
         const request = this.run(load, controller.signal).then(value => {
             if (!controller.signal.aborted && this.pending.get(key)?.promise === request && retain(value)) {
-                const bytes = new TextEncoder().encode(JSON.stringify(value)).byteLength
+                const bytes = historyBytes(value)
                 const items = size(value)
                 if (items <= this.budget.items && bytes <= this.budget.bytes) {
-                    this.pages.set(key, { value, items, bytes, expires: Date.now() + (this.budget.ttlMs ?? 30_000), scope })
+                    const page = { value, items, bytes, expires: Date.now() + (this.budget.ttlMs ?? 30_000), scope }
+                    this.pages.set(key, page)
+                    historyBudget.retain(page, bytes, () => this.pages.delete(key), !this.pending.get(key)?.demanded)
                     this.trim()
                 }
             }
@@ -74,7 +150,7 @@ export class HistoryPageCache<T> {
                 this.pending.delete(key)
             }
         })
-        this.pending.set(key, { promise: request, controller, scope })
+        this.pending.set(key, { promise: request, controller, scope, demanded: !speculative })
         return request
     }
 
@@ -133,7 +209,7 @@ export class HistoryPageCache<T> {
         const now = Date.now()
         for (const [key, page] of this.pages) {
             if (page.expires <= now) {
-                this.pages.delete(key)
+                this.drop(key)
             } else {
                 items += page.items
                 bytes += page.bytes
@@ -145,7 +221,7 @@ export class HistoryPageCache<T> {
         // Reclaim a reserve at once, rather than evicting one page on every
         // alternating boundary read. Recently used pages stay at the MRU end.
         for (const [key, page] of this.pages) {
-            this.pages.delete(key)
+            this.drop(key)
             items -= page.items
             bytes -= page.bytes
             if (items <= this.budget.items * 0.75 && bytes <= this.budget.bytes * 0.75 && this.pages.size <= 36) {
@@ -165,7 +241,10 @@ export class HistoryScrollPrefetch {
     } | null = null
     private speed = 0
     private direction: HistoryDirection | null = null
-    private responseTime = 500
+    private measuredLoad = 0
+    private get responseTime(): number {
+        return Math.max(this.measuredLoad, Math.min(2000, historyNetwork.pageMs))
+    }
     private lastMovementAt = 0
 
     beginGesture(top: number, height: number, viewport: number, now: number): void {
@@ -177,7 +256,7 @@ export class HistoryScrollPrefetch {
     recordLoad(durationMs: number): void {
         // React quickly to a slow page, but do not let one cache hit erase the
         // lead time needed by the next network request.
-        this.responseTime = Math.min(1500, Math.max(250, durationMs, this.responseTime * 0.9))
+        this.measuredLoad = Math.min(1500, Math.max(250, durationMs, this.measuredLoad * 0.9))
     }
 
     loadMargin(direction: HistoryDirection, viewport: number, now: number): number {

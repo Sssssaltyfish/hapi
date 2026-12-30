@@ -1,5 +1,43 @@
 import { describe, expect, it, vi } from 'vitest'
-import { HistoryPageCache, HistoryScrollPrefetch } from './history-page-cache'
+import { HistoryBudget } from './history-budget'
+import { HistoryNetwork } from './history-network'
+import { HistoryPageCache, HistoryScrollPrefetch, TailPrefetch } from './history-page-cache'
+
+it('protects revisited windows from a scan and never evicts a user read for speculation', () => {
+    const budget = new HistoryBudget(100)
+    const hot = {}
+    const evicted = vi.fn()
+    budget.retain(hot, 60, evicted)
+    budget.touch(hot)
+    for (let i = 0; i < 6; i++) budget.retain({}, 30, () => {})
+    const discarded = vi.fn()
+    budget.retain({}, 20, discarded, true)
+    expect(discarded).toHaveBeenCalledOnce()
+    expect(evicted).not.toHaveBeenCalled()
+    budget.forget(hot)
+    expect(budget.availableForPrefetch).toBe(70)
+})
+
+it('adapts lookahead to measured transfer time and backs off on failure', () => {
+    const network = new HistoryNetwork()
+    network.observe(50, 60)
+    expect(network.depth).toBeGreaterThan(1)
+    for (let i = 0; i < 5; i++) network.observe(250, 1600)
+    expect(network.depth).toBe(1)
+    network.failure()
+    expect(network.depth).toBe(0)
+})
+
+it('hands a selected tail to one cold read only, never to another session or recovery', async () => {
+    const handoff = new TailPrefetch<number[]>()
+    const load = vi.fn(async () => [1])
+    handoff.start('a', load)
+    handoff.start('a', load)
+    expect(handoff.take('b')).toBeUndefined()
+    expect(await handoff.take('a')).toEqual([1])
+    expect(handoff.take('a')).toBeUndefined()
+    expect(load).toHaveBeenCalledOnce()
+})
 
 describe('neighboring history pages', () => {
     it('keeps a recently revisited page while reclaiming a bounded reserve', async () => {

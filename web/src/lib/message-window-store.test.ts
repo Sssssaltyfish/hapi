@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { historyBudget } from '@/lib/history-budget'
 import { normalizeDecryptedMessage } from '@/chat/normalize'
 import { reduceChatBlocks } from '@/chat/reducer'
 import type { NormalizedMessage } from '@/chat/types'
@@ -19,6 +20,7 @@ import {
     OLDER_LOAD_WINDOW_SIZE,
     fetchNewerHistoryPage,
     prefetchMessageHistory,
+    prefetchRunnerTail,
     hasNewerMessagesOutsideWindow,
     getMessageWindowState,
     getQueuedReconcileCandidateLocalIds,
@@ -3164,6 +3166,108 @@ describe('stream snapshot compaction', () => {
         const state = getMessageWindowState(id)
         expect(state.oldestSeq).toBe(2)
         expect(state.newestSeq).toBe(3)
+    })
+})
+
+describe('runner history residency', () => {
+    it('adopts the list request once and keeps in-place stream updates newer than that request', async () => {
+        const id = sessionId('prefetched')
+        const opening = deferred<MessagesResponse>()
+        const getMessages = vi.fn(() => opening.promise)
+        const api = createApi(getMessages)
+        prefetchRunnerTail(api, id)
+        prefetchRunnerTail(api, id)
+        expect(getMessages).toHaveBeenCalledTimes(1)
+        expect(getMessageWindowState(id).messages).toEqual([])
+        const sync = syncTailMessages(api, id)
+        const row = makeAgentMessage({ id: 'row', seq: 1, at: 100 })
+        const update = { ...row, content: makeAgentMessage({ id: 'updated', seq: 1, at: 100 }).content }
+        ingestIncomingMessages(id, [update])
+        opening.resolve(latestResponse([row]))
+        await sync
+
+        expect(getMessages).toHaveBeenCalledTimes(1)
+        expect(getMessageWindowState(id).messages[0]?.content).toEqual(update.content)
+        prefetchRunnerTail(api, id)
+        expect(getMessages).toHaveBeenCalledTimes(1)
+    })
+
+    it('retries a failed click request and bypasses pre-subscription requests on SSE connect', async () => {
+        const id = sessionId('prefetch-retry')
+        const gap = sessionId('prefetch-gap')
+        const fresh = makeAgentMessage({ id: 'fresh', seq: 1, at: 100 })
+        const getMessages = vi.fn()
+            .mockRejectedValueOnce(new Error('speculative failure'))
+            .mockResolvedValueOnce(latestResponse([fresh]))
+            .mockResolvedValueOnce(latestResponse([]))
+            .mockResolvedValueOnce(latestResponse([fresh]))
+        const api = createApi(getMessages)
+        prefetchRunnerTail(api, id)
+        await syncTailMessages(api, id)
+        expect(getMessageWindowState(id).warning).toBeNull()
+        expect(getMessageWindowState(id).messages).toEqual([fresh])
+
+        prefetchRunnerTail(api, gap)
+        await recoverWindowAfterGapResume(api, gap)
+        expect(getMessages).toHaveBeenCalledTimes(4)
+        expect(getMessageWindowState(gap).messages).toEqual([fresh])
+    })
+
+    it('evicts cold windows and mirrors under shared byte pressure, keeping real visits and local work', () => {
+        vi.useFakeTimers()
+        const active = sessionId('pressure-active')
+        const cold = sessionId('pressure-cold')
+        const hot = sessionId('pressure-hot')
+        const queued = sessionId('pressure-queued')
+        const optimistic = sessionId('pressure-local')
+        const unsubscribe = subscribeMessageWindow(active, () => {})
+        const pressure = {}
+        try {
+            for (const id of [cold, hot, active]) {
+                ingestIncomingMessages(id, [makeAgentMessage({ id: 'msg', seq: 1, at: 100 })])
+            }
+            ingestIncomingMessages(queued, [makeUserMessage({ id: 'server', invokedAt: null })])
+            ingestIncomingMessages(optimistic, [makeUserMessage({ id: 'local', localId: 'local', status: 'sent' })])
+            subscribeMessageWindow(hot, () => {})()
+            ingestIncomingMessages(cold, [makeAgentMessage({ id: 'newer', seq: 2, at: 200 })])
+            vi.advanceTimersByTime(300)
+            expect(sessionStorage.getItem(`hapi:message-window:v2:${cold}`)).toBeTruthy()
+
+            historyBudget.retain(pressure, historyBudget.limit, () => {})
+            expect(sessionStorage.getItem(`hapi:message-window:v2:${cold}`)).toBeNull()
+            expect(getMessageWindowState(cold).messages).toEqual([])
+            for (const id of [hot, active, queued, optimistic]) {
+                expect(getMessageWindowState(id).messages).toHaveLength(1)
+            }
+        } finally {
+            historyBudget.forget(pressure)
+            unsubscribe()
+            vi.useRealTimers()
+        }
+    })
+
+    it('bounds combined storage and saves only pending rows when a transcript exceeds the mirror cap', () => {
+        vi.useFakeTimers()
+        try {
+            const ids = [sessionId('large-1'), sessionId('large-2')]
+            const large = { ...makeUserMessage({ id: 'large', seq: 1, invokedAt: 100 }), originalText: 'x'.repeat(850_000) }
+            for (const id of ids) {
+                ingestIncomingMessages(id, [large])
+                vi.advanceTimersByTime(300)
+            }
+            const keys = ids.map(id => `hapi:message-window:v2:${id}`)
+            expect(sessionStorage.getItem(keys[0]!)).toBeNull()
+            expect(sessionStorage.getItem(keys[1]!)).toBeTruthy()
+            const pending = makeUserMessage({ id: 'local', localId: 'local', status: 'sending', invokedAt: null })
+            ingestIncomingMessages(ids[1]!, [{ ...large, id: 'large-2', seq: 2 }, pending])
+            vi.advanceTimersByTime(300)
+            expect(getMessageWindowState(ids[1]!).messages).toHaveLength(3)
+            expect(JSON.parse(sessionStorage.getItem(keys[1]!)!)).toMatchObject({
+                messages: [{ id: pending.id }], epoch: null, newestPositionSeq: null
+            })
+        } finally {
+            vi.useRealTimers()
+        }
     })
 })
 

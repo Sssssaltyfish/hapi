@@ -14,6 +14,9 @@ import {
     sessionMatchesQuery,
     sortSessionsBySearchRelevance,
 } from '@/lib/sessionListSearch'
+import { prefetchNativeTail } from '@/codex-native/nativeHistoryCache'
+import { getConversationReadingPosition } from '@/lib/conversation-reading-position'
+import { prefetchRunnerTail } from '@/lib/message-window-store'
 import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
@@ -2265,6 +2268,17 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     ? s.pendingRequests?.[0]?.id
                     : undefined
                 pendingRequestPressedRef.current = false
+                // A confirmed selection overlaps the first history page with
+                // route resolution. Scrolling and long-press menus do no I/O.
+                if (api && !selected && !targetMessageId && !pendingRequestId &&
+                    getConversationReadingPosition(s.id)?.atBottom !== false) {
+                    const native = s.metadata?.nativeCodex
+                    if (native && native.available !== false) {
+                        prefetchNativeTail(api, s.id, native.endpointId, native.threadId)
+                    } else if (!native) {
+                        prefetchRunnerTail(api, s.id)
+                    }
+                }
                 if (pendingRequestId) {
                     onSelect(s.id, undefined, undefined, pendingRequestId)
                 } else {

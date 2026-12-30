@@ -87,7 +87,7 @@ function NativeSessionChat({
     ), [mentionSessions, native.endpointId, native.threadId])
     const catalogThinking = catalogRow?.thinking
     const thread = useNativeThread(api, native.threadId, native.available !== false, session.id,
-        getConversationReadingPosition(session.id)?.atBottom === false, catalogThinking)
+        getConversationReadingPosition(session.id)?.atBottom === false, catalogThinking, typeof session.thinking === 'boolean' || catalogThinking !== undefined)
     const queryClient = useQueryClient()
     // An unavailable detail disables the thread subscription itself. Retry
     // once when the catalog has an available row, and on fresh row evidence.
@@ -305,6 +305,7 @@ function NativeSessionChat({
             hasMoreMessages={Boolean(thread.cursor)}
             hasNewerMessages={thread.hasNewer}
             isSyncingTail={thread.loading}
+            cachedTailFirstFrame={thread.cachedTailFirstFrame}
             isLoadingMoreMessages={thread.olderLoading}
             isSending={sending}
             viewMode={viewMode}
@@ -378,7 +379,7 @@ function NativeSessionChat({
             }}
             onViewModeChange={(mode) => {
                 setViewMode(mode)
-                if (mode === 'tail') void thread.latest(true)
+                if (mode === 'tail') thread.followTail()
                 else thread.browseHistory()
             }}
             onJumpToTail={() => { setViewMode('tail'); void thread.latest(true) }}

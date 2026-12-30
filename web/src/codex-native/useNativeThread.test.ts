@@ -16,6 +16,46 @@ const deferredPage = () => {
 }
 
 describe('native thread window', () => {
+    it('fills a cold view immediately, covers the attach gap, then reopens from cache with one fresh read', async () => {
+        vi.useFakeTimers()
+        let emit!: (event: NativeEvent) => void
+        const api = {
+            getCodexNativeThread: vi.fn().mockResolvedValue({ thread: { status: 'idle' } }),
+            getCodexNativeActiveTurn: vi.fn().mockResolvedValue({ activeTurn: null }),
+            getCodexNativeItems: vi.fn().mockResolvedValueOnce({ data: [entry('cold')], nextCursor: null })
+                .mockResolvedValueOnce({ data: [entry('gap')], nextCursor: null })
+                .mockResolvedValue({ data: [entry('fresh')], nextCursor: null }),
+            streamCodexNativeEvents: (_: string, __: AbortSignal, next: typeof emit) => { emit = next; return new Promise<void>(() => {}) },
+        }
+        const open = () => renderHook(() => useNativeThread(api as unknown as ApiClient, 'reopen', true, 'reopen-cache', false, false))
+        const attach = () => act(async () => {
+            emit({ method: 'hapi/ready', params: {} })
+            await vi.advanceTimersByTimeAsync(2000)
+        })
+        let view = open()
+        try {
+            await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+            expect(view.result.current.items.at(-1)?.item.id).toBe('cold')
+            await attach()
+            expect(view.result.current.items.at(-1)?.item.id).toBe('gap')
+            expect(api.getCodexNativeThread).toHaveBeenCalledTimes(1)
+            expect(api.getCodexNativeActiveTurn).toHaveBeenCalledTimes(1)
+            view.unmount()
+            view = open()
+            expect(view.result.current.items.at(-1)?.item.id).toBe('gap')
+            act(() => { view.result.current.followTail(); view.result.current.followTail() })
+            expect(api.getCodexNativeItems).toHaveBeenCalledTimes(2)
+            await attach()
+            expect(view.result.current.items.at(-1)?.item.id).toBe('fresh')
+            expect(api.getCodexNativeItems).toHaveBeenCalledTimes(3)
+            expect(api.getCodexNativeThread).toHaveBeenCalledTimes(2)
+            expect(api.getCodexNativeActiveTurn).toHaveBeenCalledTimes(2)
+        } finally {
+            view.unmount()
+            vi.useRealTimers()
+        }
+    })
+
     it('rechecks stale active metadata without a turn ID, then stops probing after idle', async () => {
         vi.useFakeTimers()
         let emit!: (event: NativeEvent) => void

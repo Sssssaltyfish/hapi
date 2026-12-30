@@ -1,19 +1,17 @@
-import { startTransition, useCallback, useEffect, useRef, useState } from 'react'
+import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ApiClient } from '@/api/client'
 import { subscribeNativeStream } from '@/api/nativeEventStream'
 import type { NativeEvent, NativeItemEntry, NativePage, NativeRecord, NativeRequest, NativeTurnContextPage } from './types'
 import { mergeNativeItems, nativeItemFinished, nativeState, record } from './presentation'
 import { clearConversationReadingPosition, getConversationReadingPosition } from '@/lib/conversation-reading-position'
-import { HISTORY_PREFETCH_MAX_PAGES, HistoryPageCache, type HistoryDirection } from '@/lib/history-page-cache'
+import { historyNetwork } from '@/lib/history-network'
+import { historyPrefetchDepth, HistoryPageCache, type HistoryDirection } from '@/lib/history-page-cache'
 import { codexContextUsage, type ContextUsage } from '@/lib/contextUsage'
 import { nativeReasoningParts } from './nativeReasoning'
 import { completeTurnReplies, prependHistory, reconcileLiveItem, reconcileWindow, withLiveText } from './nativeItemWindow'
 
-type NativeWindowSnapshot = { items: NativeItemEntry[]; cursor: string | null; newerCursor: string | null; hasNewer: boolean; browsingOlder: boolean; savedAt: number; contextUsage?: ContextUsage | null }
+import { clearNativeWindow, nativeWindowKey, readNativeWindow, storeNativeWindow, takeNativeTail } from './nativeHistoryCache'
 type NativeWindow = { items: NativeItemEntry[]; historyDirection?: HistoryDirection }
-const windowCache = new Map<string, NativeWindowSnapshot>()
-const MAX_CACHED_WINDOWS = 12
-const WINDOW_TTL_MS = 30 * 60 * 1000
 const TEXT_STALL_MS = 3000
 const REFRESH_DELAY_MS = 750
 
@@ -22,17 +20,9 @@ function inProgressTurnId(value: unknown): string | undefined {
     return turn.status === 'inProgress' && typeof turn.id === 'string' ? turn.id : undefined
 }
 
-function readCachedWindow(key?: string): NativeWindowSnapshot | null {
-    if (!key) return null
-    const cached = windowCache.get(key)
-    if (cached && Date.now() - cached.savedAt <= WINDOW_TTL_MS) return cached
-    windowCache.delete(key)
-    return null
-}
-
-export function useNativeThread(api: ApiClient, id: string, enabled = true, cacheKey?: string, preserveHistory = false, catalogThinking?: boolean) {
-    const windowKey = cacheKey && JSON.stringify([api.getConversationCacheScope?.().key, cacheKey])
-    const cached = useRef(readCachedWindow(windowKey))
+export function useNativeThread(api: ApiClient, id: string, enabled = true, cacheKey?: string, preserveHistory = false, catalogThinking?: boolean, initialStatusKnown = catalogThinking !== undefined) {
+    const windowKey = cacheKey && nativeWindowKey(api, cacheKey)
+    const [cached] = useState(() => readNativeWindow(windowKey))
     const restoreHistory = useRef(preserveHistory).current
     const [detail, setDetail] = useState<NativeRecord>({})
     const threadActive = ['active', 'running'].includes(nativeState(record(detail.thread).status))
@@ -45,10 +35,10 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
     const statusRevision = useRef(0)
     const activeTurnRevision = useRef(0)
     const activeLiveTurn = useRef<string | undefined>(undefined)
-    const [contextUsage, setContextUsage] = useState<ContextUsage | null>(cached.current?.contextUsage ?? null)
+    const [contextUsage, setContextUsage] = useState<ContextUsage | null>(cached?.contextUsage ?? null)
     const [{ items, historyDirection }, setWindow] = useState<NativeWindow>(() => {
-        if (cacheKey && preserveHistory && !cached.current) clearConversationReadingPosition(cacheKey)
-        return { items: cached.current?.items ?? [] }
+        if (cacheKey && preserveHistory && !cached) clearConversationReadingPosition(cacheKey)
+        return { items: cached?.items ?? [] }
     })
     const setItems = useCallback((update: (items: NativeItemEntry[]) => NativeItemEntry[]) => {
         startTransition(() => {
@@ -68,8 +58,8 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
     // The current page can be replaced by a seek or evicted while reading
     // history. Keep contiguous text from this subscription outside that page.
     const liveText = useRef(new Map<string, NativeItemEntry>())
-    const [cursor, setCursor] = useState<string | null>(cached.current?.cursor ?? null)
-    const [newerCursor, setNewerCursor] = useState<string | null>(cached.current?.newerCursor ?? null)
+    const [cursor, setCursor] = useState<string | null>(cached?.cursor ?? null)
+    const [newerCursor, setNewerCursor] = useState<string | null>(cached?.newerCursor ?? null)
     const [loading, setLoading] = useState(true)
     const [olderLoading, setOlderLoading] = useState(false)
     const [error, setError] = useState('')
@@ -81,9 +71,9 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         eventListeners.current.add(listener)
         return () => { eventListeners.current.delete(listener) }
     }, [])
-    const [hasNewer, setHasNewer] = useState(Boolean(cached.current && preserveHistory && (cached.current.hasNewer ?? true)))
-    const browsingOlder = useRef(Boolean(cached.current && preserveHistory))
-    const [includesLiveTail, setIncludesLiveTail] = useState(!browsingOlder.current || cached.current?.hasNewer === false)
+    const [hasNewer, setHasNewer] = useState(Boolean(cached && preserveHistory && (cached.hasNewer ?? true)))
+    const browsingOlder = useRef(Boolean(cached && preserveHistory))
+    const [includesLiveTail, setIncludesLiveTail] = useState(!browsingOlder.current || cached?.hasNewer === false)
     const liveTailIncluded = useRef(includesLiveTail)
     const updateLiveTail = useCallback((included: boolean) => {
         liveTailIncluded.current = included
@@ -116,7 +106,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         remember(last, 'newer', direction === 'newer' ? page.nextCursor ?? undefined : page.backwardsCursor ?? page.newerResumeCursor)
         while (boundaries.current.size > 128) boundaries.current.delete(boundaries.current.keys().next().value!)
     }, [])
-    const readPage = useCallback(async (direction: HistoryDirection, pageCursor: string) => {
+    const readPage = useCallback(async (direction: HistoryDirection, pageCursor: string, speculative = false) => {
         const generation = historyGeneration.current
         const version = tailRevision.current
         const page = await historyPages.current.read(JSON.stringify([api.getConversationCacheScope?.().key, id, direction, pageCursor, 50]),
@@ -128,7 +118,8 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             () => true,
             // Completed neighbor pages remain reusable while new live items
             // invalidate only cached responses that reached the moving end.
-            page => direction === 'older' || page.nextCursor !== null || pageTailVersions.current.get(page) === tailRevision.current)
+            page => direction === 'older' || page.nextCursor !== null || pageTailVersions.current.get(page) === tailRevision.current,
+            '', speculative)
         if (generation === historyGeneration.current) rememberPage(page, direction)
         return page
     }, [api, id, rememberPage])
@@ -136,25 +127,33 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         const generation = historyGeneration.current
         let next = start
         try {
-            for (let count = 0; next && count < Math.min(HISTORY_PREFETCH_MAX_PAGES, pages); count++) {
+            for (let count = 0; next && count < historyPrefetchDepth(pages); count++) {
                 const requested = next
-                const page = await readPage(direction, requested)
+                const page = await readPage(direction, requested, true)
                 if (!alive.current || generation !== historyGeneration.current || page.nextCursor === requested) break
                 next = page.nextCursor
             }
         } catch { /* Speculation must not change the reader's loading/error state. */ }
     }, [readPage])
     const prefetch = useCallback((direction: HistoryDirection, pages = 1) => prefetchFrom(direction, direction === 'older' ? cursor : newerCursor, pages), [cursor, newerCursor, prefetchFrom])
-    useEffect(() => {
-        if (!windowKey || items.length === 0) return
-        windowCache.delete(windowKey)
-        // Preserve stream ownership across a remount, but restart its local clock.
-        const cachedItems = items.slice(-300).map(entry =>
-            entry.itemStreamRevision === undefined ? entry :
-                { ...entry, itemStreamRevision: nativeItemFinished(entry) ? undefined : 0 })
-        windowCache.set(windowKey, { items: cachedItems, cursor, newerCursor, hasNewer, browsingOlder: browsingOlder.current, savedAt: Date.now(), contextUsage })
-        while (windowCache.size > MAX_CACHED_WINDOWS) windowCache.delete(windowCache.keys().next().value!)
-    }, [windowKey, items, cursor, newerCursor, hasNewer, contextUsage])
+    // Freeze only the committed window on departure. Don't rescan or clone
+    // hundreds of rows on every streamed delta.
+    const committed = useRef({ items, cursor, newerCursor, hasNewer, contextUsage })
+    useLayoutEffect(() => {
+        committed.current = { items, cursor, newerCursor, hasNewer, contextUsage }
+    })
+    useLayoutEffect(() => {
+        if (!windowKey) return
+        return () => {
+            const snapshot = committed.current
+            const saved = snapshot.items.slice(-300).map(entry =>
+                entry.itemStreamRevision === undefined ? entry :
+                    { ...entry, itemStreamRevision: nativeItemFinished(entry) ? undefined : 0 })
+            storeNativeWindow(windowKey, {
+                ...snapshot, items: saved, browsingOlder: browsingOlder.current, savedAt: Date.now()
+            }, Boolean(cached))
+        }
+    }, [windowKey, cached])
     const applySettings = useCallback((settings: NativeRecord) => {
         // This is a confirmed daemon response, also used when SSE is reconnecting.
         settingsRevision.current += 1
@@ -217,7 +216,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         return false
     }, [api, id])
 
-    const latest = useCallback(async function readLatest(reset = false, onFailure?: () => void): Promise<void> {
+    const latest = useCallback(async function readLatest(reset = false, onFailure?: () => void, opening = false): Promise<void> {
         if (refreshing.current && !reset) {
             refreshQueued.current = true
             return
@@ -244,7 +243,10 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         refreshing.current = request
         const isCurrent = () => alive.current && generation === historyGeneration.current && refreshing.current === request
         try {
-            const page = await api.getCodexNativeItems(id, undefined, 'desc', request.controller.signal)
+            const pending = opening && windowKey ? takeNativeTail(windowKey, request.controller.signal) : undefined
+            const warm = pending && await pending
+            if (!isCurrent()) return
+            const page = warm ?? await api.getCodexNativeItems(id, undefined, 'desc', request.controller.signal)
             if (!isCurrent()) return
             // A snapshot may already include deltas waiting for the next batch.
             // Apply those first so they aren't appended twice after the read.
@@ -342,7 +344,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 if (refreshQueued.current) void readLatest()
             }
         }
-    }, [api, id, rememberPage, setItems, updateLiveTail])
+    }, [api, id, windowKey, rememberPage, setItems, updateLiveTail])
 
     const readHistory = useCallback(async (direction: 'older' | 'newer', beforeApply?: (entries: NativeItemEntry[]) => boolean) => {
         const initialCursor = direction === 'older' ? cursor : newerCursor
@@ -520,6 +522,11 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         setOlderLoading(false)
         setLoading(false)
     }, [])
+    // Viewport setup and the first settled frame both announce tail mode.
+    // Only an actual transition back from history needs to replace the page.
+    const followTail = useCallback(() => {
+        if (browsingOlder.current) void latest(true)
+    }, [latest])
     const browseHistory = useCallback(() => { browsingOlder.current = true }, [])
     // Coalesce each independent read. A blocked active-turn RPC must not hold
     // up thread metadata or history, and an event during a read needs one rerun.
@@ -528,7 +535,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         for (const read of statusReads.current.values()) read.controller.abort()
         statusReads.current.clear()
     }, [])
-    const refreshStatus = useCallback((probe?: () => void) => {
+    const refreshStatus = useCallback((probe?: () => void, onFailure?: () => void) => {
         const pending = statusReads.current
         for (const read of probe ? [refreshActiveTurn] : [refreshDetail, refreshActiveTurn]) {
             const running = pending.get(read)
@@ -546,7 +553,10 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                         const changed = await read(signal)
                         if (changed && !signal.aborted) probe?.()
                     } catch (error) {
-                        if (!probe && !signal.aborted && !request.again) setError(String(error))
+                        if (!probe && !signal.aborted && !request.again) {
+                            setError(String(error))
+                            onFailure?.()
+                        }
                     }
                 } while (!signal.aborted && request.again)
                 if (pending.get(read) === request) pending.delete(read)
@@ -577,23 +587,44 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         return latest()
     }, [latest, refreshStatus])
 
+    // The initial session detail or catalog row covers the indicator during
+    // attach, but never supplies a turn ID. Don't reconnect on later changes.
+    const hasInitialStatus = useRef(initialStatusKnown).current
     useEffect(() => {
         if (!enabled) { setLoading(false); return }
         alive.current = true
-        refreshStatus()
-        void latest(!(cached.current && restoreHistory))
+        const hasWindow = Boolean(cached)
+        let waitingForReady = hasWindow || hasInitialStatus
+        // A cold view still needs history immediately. With a visible window,
+        // prefer a single snapshot taken after the stream starts covering gaps.
+        if (!waitingForReady) refreshStatus()
+        if (!hasWindow) void latest(true, undefined, true)
+        const initialGeneration = historyGeneration.current
+        const refreshWindow = () => {
+            // A seek or manual refresh during attach now owns the window.
+            if (historyGeneration.current !== initialGeneration) return invalidate(REFRESH_DELAY_MS, false)
+            void latest(!browsingOlder.current, () => invalidate(REFRESH_DELAY_MS, false))
+        }
+        const fallback = waitingForReady ? setTimeout(() => {
+            waitingForReady = false
+            refreshStatus()
+            if (hasWindow) refreshWindow()
+        }, Math.min(1200, Math.max(500, historyNetwork.pageMs))) : undefined
         const controller = new AbortController()
         let refreshTimer: ReturnType<typeof setTimeout> | undefined
         let textFrame: number | undefined
         let streamReady = false
         let lastRefresh = -Infinity
         const streams = liveText.current
-        let revalidateHistory = Boolean(cached.current && restoreHistory)
+        let revalidateHistory = Boolean(cached && restoreHistory)
         let settingsAtConnect = settingsRevision.current
         const clearHistory = () => {
             streams.clear()
             continuedHistoryEdge.current = null
-            if (windowKey) windowCache.delete(windowKey)
+            // Rollback and unmount can occur in the same batch, before the
+            // empty window commits. Never restore the discarded snapshot.
+            committed.current = { items: [], cursor: null, newerCursor: null, hasNewer: false, contextUsage: null }
+            if (windowKey) clearNativeWindow(windowKey)
             if (cacheKey) clearConversationReadingPosition(cacheKey)
             setWindow({ items: [] })
             setContextUsage(null)
@@ -630,7 +661,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         }
         const invalidate = (delay = REFRESH_DELAY_MS, status = true) => {
             // Replayed starts precede ready. The gap read will cover them.
-            if (revalidateHistory) return
+            if (revalidateHistory || (waitingForReady && hasWindow)) return
             needsStatus ||= status
             if (refreshTimer !== undefined) return
             refreshTimer = setTimeout(() => {
@@ -705,15 +736,22 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                 if (Array.isArray(event.params.requests)) setRequests((event.params.requests as NativeRequest[]).map(request => ({ ...request, receivedAt: Date.now() })))
                 if (streamReady) return
                 streamReady = true
-                if (revalidateHistory) {
-                    revalidateHistory = false
+                clearTimeout(fallback)
+                const deferred = waitingForReady
+                waitingForReady = false
+                if (deferred || revalidateHistory) {
                     cancelRefresh()
                     lastRefresh = Date.now()
-                    refreshStatus()
+                    refreshStatus(undefined, () => invalidate())
+                }
+                if (revalidateHistory) {
+                    revalidateHistory = false
                     void readAfterGap()
+                } else if (deferred && hasWindow) {
+                    refreshWindow()
                 } else {
-                    // The initial REST request can predate the subscription.
-                    invalidate()
+                    // Only reads issued before attach can have missed events.
+                    invalidate(REFRESH_DELAY_MS, !deferred)
                 }
                 return
             }
@@ -889,6 +927,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         })
         return () => {
             alive.current = false
+            clearTimeout(fallback)
             detailRevision.current += 1
             activeTurnRevision.current += 1
             flushPendingText.current = null
@@ -909,7 +948,8 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             cancelRefresh()
             if (textFrame !== undefined) cancelAnimationFrame(textFrame)
         }
-    }, [api, id, enabled, cacheKey, windowKey, restoreHistory, latest, refreshStatus, cancelStatus, seekTurn, setItems, updateLiveTail])
+    }, [api, id, enabled, cacheKey, windowKey, restoreHistory, hasInitialStatus, latest, refreshStatus, cancelStatus, seekTurn, setItems, updateLiveTail])
 
-    return { detail, contextUsage, items, historyDirection, cursor, newerCursor, loading, olderLoading, error, connected, historyResetRevision, requests, setRequests, hasNewer, includesLiveTail, older, newer, prefetch, seek, seekTurn, cancelOlder, canContinueHistoryEdge, browseHistory, latest, refreshAfterSend, refreshDetail, refreshActiveTurn, applySettings, subscribeEvents }
+    const cachedTailFirstFrame = Boolean(cached && !cached.browsingOlder && !cached.hasNewer && !restoreHistory)
+    return { detail, cachedTailFirstFrame, contextUsage, items, historyDirection, cursor, newerCursor, loading, olderLoading, error, connected, historyResetRevision, requests, setRequests, hasNewer, includesLiveTail, older, newer, prefetch, seek, seekTurn, cancelOlder, canContinueHistoryEdge, browseHistory, followTail, latest, refreshAfterSend, refreshDetail, refreshActiveTurn, applySettings, subscribeEvents }
 }

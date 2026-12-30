@@ -88,6 +88,7 @@ import type {
     UsageSummaryResponse,
     UploadFileResponse
 } from '@hapi/protocol/apiTypes'
+import { historyNetwork } from '@/lib/history-network'
 import { reportHubReachable } from '@/lib/pageLifecycle'
 import { fetchThroughAuthProxy } from '@/api/authProxy'
 import { FOLLOW_SESSION_REDIRECTS_HEADER } from '@hapi/protocol'
@@ -377,10 +378,16 @@ export class ApiClient {
             headers.set('content-type', 'application/json')
         }
 
+        const started = performance.now()
         const res = await fetchThroughAuthProxy(this.buildUrl(path), {
             ...init,
             headers
+        }).catch(error => {
+            if (!init?.signal?.aborted && error instanceof TypeError) historyNetwork.failure()
+            throw error
         })
+        const headersAt = performance.now()
+        if (res.status === 429 || res.status === 503) historyNetwork.failure()
 
         if (res.status === 401) {
             if (attempt === 0 && this.onUnauthorized) {
@@ -405,7 +412,12 @@ export class ApiClient {
         }
 
         reportHubReachable()
-        return await res.json() as T
+        const result = await res.json() as T
+        if (!init?.method || init.method === 'GET') {
+            const history = /\/(?:items|messages)(?:\?|$)/.test(path)
+            historyNetwork.observe(headersAt - started, history ? performance.now() - headersAt : undefined)
+        }
+        return result
     }
 
     async authenticate(

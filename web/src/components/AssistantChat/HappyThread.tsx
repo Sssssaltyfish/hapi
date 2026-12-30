@@ -51,6 +51,7 @@ import { getConversationReadingPosition, saveConversationReadingPosition } from 
 import { revealConversationMessage } from '@/lib/revealConversationMessage'
 import { alignResponseAnnotation, highlightResponseAnnotation } from '@/lib/revealResponseAnnotation'
 import { useResponseAnnotationSession } from './ResponseAnnotationSession'
+import { historyNetwork } from '@/lib/history-network'
 import { HistoryScrollPrefetch } from '@/lib/history-page-cache'
 import {
     captureConversationScrollAnchor as captureScrollAnchor,
@@ -1124,10 +1125,13 @@ export function HappyThread(props: {
     const historyReadyForPrefetch = props.rawMessagesCount > 0 && !props.isSyncingTail
     useEffect(() => {
         if (!historyReadyForPrefetch) return
-        // Prime only the immediate neighbors; the first fling need not wait
-        // for a cold request. This fills the transport cache, not the timeline.
-        if (props.hasMoreMessages) void prefetchHistoryRef.current?.('older', 1)
-        if (props.hasNewerMessages) void prefetchHistoryRef.current?.('newer', 1)
+        // Let the live handshake and first paint finish before optional I/O.
+        // At a historical anchor with two edges, wait for a direction.
+        if (props.hasMoreMessages === props.hasNewerMessages || historyNetwork.depth < 2) return
+        const timer = setTimeout(() => {
+            if (historyNetwork.depth >= 2) void prefetchHistoryRef.current?.(props.hasMoreMessages ? 'older' : 'newer', 1)
+        }, Math.min(750, Math.max(200, historyNetwork.pageMs)))
+        return () => clearTimeout(timer)
     }, [props.sessionId, historyReadyForPrefetch, props.hasMoreMessages, props.hasNewerMessages])
 
     const isInitialScrollSettling = useCallback(() => {

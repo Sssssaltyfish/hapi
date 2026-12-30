@@ -10,7 +10,8 @@ import { isQueuedForInvocation, mergeMessages } from '@/lib/messages'
 import { buildConversationOutline, type ConversationHistoryPage } from '@/chat/outline'
 import { getTimelineBlockSourceIds } from '@/lib/assistant-runtime'
 import { clearConversationReadingPosition, getConversationReadingPosition } from '@/lib/conversation-reading-position'
-import { HISTORY_PREFETCH_MAX_PAGES, HistoryPageCache, type HistoryDirection } from '@/lib/history-page-cache'
+import { historyBudget, historyBytes } from '@/lib/history-budget'
+import { historyPrefetchDepth, HistoryPageCache, TailPrefetch, type HistoryDirection } from '@/lib/history-page-cache'
 import type { TimelineHistoryLocator } from '@/lib/stable-chat-timeline'
 import type { ContextUsage } from '@/lib/contextUsage'
 import { mergeSessionContextUsage, type SessionContextSnapshot } from '@/lib/sessionContextUsage'
@@ -145,7 +146,8 @@ type TailSyncController = {
 }
 
 const states = new Map<string, InternalState>()
-const sessionAccessOrder = new Map<string, true>()
+type WindowAccess = { retained: boolean; revisited: boolean }
+const sessionAccessOrder = new Map<string, WindowAccess>()
 const listeners = new Map<string, Set<() => void>>()
 const tailSyncControllers = new Map<string, TailSyncController>()
 const messageWindowTargetLocks = new Set<string>()
@@ -157,9 +159,14 @@ const apiCacheIds = new WeakMap<ApiClient, number>()
 const historyPageTailVersions = new WeakMap<MessagesResponse, number>()
 let nextApiCacheId = 0
 
-function readHistoryPage(api: ApiClient, sessionId: string, direction: HistoryDirection, position: MessagePosition, epoch: number | null): Promise<MessagesResponse> {
+function apiCacheId(api: ApiClient): number {
     let client = apiCacheIds.get(api)
     if (client === undefined) { client = ++nextApiCacheId; apiCacheIds.set(api, client) }
+    return client
+}
+
+function readHistoryPage(api: ApiClient, sessionId: string, direction: HistoryDirection, position: MessagePosition, epoch: number | null, speculative = false): Promise<MessagesResponse> {
+    const client = apiCacheId(api)
     const key = JSON.stringify([client, api.getConversationCacheScope?.().key, sessionId, epoch, direction, position.at, position.seq, PAGE_SIZE])
     const tailRevision = getState(sessionId).tailRevision
     return historyPages.read(key, signal => api.getMessages(sessionId, direction === 'older'
@@ -178,7 +185,7 @@ function readHistoryPage(api: ApiClient, sessionId: string, direction: HistoryDi
             && !response.messages.some(isQueuedForInvocation) && (!response.page.hasMore || advances)
     },
     response => direction === 'older' || response.page.hasMore || historyPageTailVersions.get(response) === getState(sessionId).tailRevision,
-    sessionId)
+    sessionId, speculative)
 }
 
 /** Fetch neighboring transport pages without publishing a message-window change. */
@@ -187,8 +194,8 @@ export async function prefetchMessageHistory(api: ApiClient, sessionId: string, 
     if (initial.isSyncingTail || (direction === 'older' ? !initial.hasMore : !hasNewerMessagesOutsideWindow(sessionId))) return
     let position = direction === 'older' ? pagePosition(initial.oldestPositionAt, initial.oldestPositionSeq) : getNewestCursor(initial)
     try {
-        for (let count = 0; position && count < Math.min(HISTORY_PREFETCH_MAX_PAGES, pages); count++) {
-            const response = await readHistoryPage(api, sessionId, direction, position, initial.epoch)
+        for (let count = 0; position && count < historyPrefetchDepth(pages); count++) {
+            const response = await readHistoryPage(api, sessionId, direction, position, initial.epoch, true)
             const current = states.get(sessionId)
             if (!current || current.epoch !== initial.epoch || current.syncGeneration !== initial.syncGeneration || response.page.epoch !== initial.epoch || response.page.reset || !response.page.hasMore) break
             const next = direction === 'older'
@@ -203,7 +210,14 @@ export async function prefetchMessageHistory(api: ApiClient, sessionId: string, 
 export const MAX_RETAINED_INACTIVE_WINDOWS = 12
 const NOTIFY_THROTTLE_MS = 150
 const PERSIST_THROTTLE_MS = 200
-const STORAGE_KEY_PREFIX = 'hapi:message-window:v2:'
+const LEGACY_STORAGE_PREFIX = 'hapi:message-window:v2:'
+const SCOPED_STORAGE_PREFIX = 'hapi:message-window:v3:'
+const MAX_MIRROR_BYTES = 3 * 1024 * 1024
+// Standalone consumers retain the v2 format until auth is bound. The app
+// binds on its first render, including the unauthenticated loading state.
+let storagePrefix = LEGACY_STORAGE_PREFIX
+let windowScope: string | undefined
+let scopeRevision = 0
 const pendingNotifySessionIds = new Set<string>()
 const pendingPersistSessionIds = new Set<string>()
 let notifyRafId: ReturnType<typeof requestAnimationFrame> | null = null
@@ -254,12 +268,12 @@ function flushNotifications(): void {
 }
 
 function getStorageKey(sessionId: string): string {
-    return `${STORAGE_KEY_PREFIX}${sessionId}`
+    return `${storagePrefix}${sessionId}`
 }
 
 function isSessionStorageAvailable(): boolean {
     try {
-        return typeof sessionStorage?.getItem === 'function'
+        return Boolean(storagePrefix) && typeof sessionStorage?.getItem === 'function'
     } catch {
         return false
     }
@@ -285,7 +299,7 @@ function shouldPersistState(state: InternalState): boolean {
         || state.newestPositionAt !== null
 }
 
-function persistState(sessionId: string, state: InternalState): void {
+function persistState(sessionId: string, state: InternalState, pendingOnly = false): void {
     if (!isSessionStorageAvailable()) {
         return
     }
@@ -293,6 +307,19 @@ function persistState(sessionId: string, state: InternalState): void {
         if (!shouldPersistState(state)) {
             sessionStorage.removeItem(getStorageKey(sessionId))
             return
+        }
+        const key = getStorageKey(sessionId)
+        // Never stringify a multi-megabyte moving transcript just to discover
+        // it cannot fit. Keep pending work with no cursor so reload fetches a
+        // complete tail instead of paging from a snapshot we didn't save.
+        if (pendingOnly || state.requiresLatestReset || historyBytes(state.messages) > MAX_MIRROR_BYTES) {
+            const pending = state.messages.filter(isProtectedMessage)
+            if (pending.length === 0 || historyBytes(pending) > MAX_MIRROR_BYTES) {
+                sessionStorage.removeItem(key)
+                return
+            }
+            state = { ...createState(sessionId), messages: pending }
+            pendingOnly = true
         }
         const persisted: PersistedMessageWindowState = {
             messages: state.messages,
@@ -306,8 +333,16 @@ function persistState(sessionId: string, state: InternalState): void {
             epoch: state.epoch,
             requiresLatestReset: state.requiresLatestReset
         }
-        sessionStorage.setItem(getStorageKey(sessionId), JSON.stringify(persisted))
-        pruneExcessPersistedWindows()
+        const serialized = JSON.stringify(persisted)
+        if (!reserveMirrorSpace(key, serialized)) {
+            if (!pendingOnly && state.messages.some(isProtectedMessage)) {
+                persistState(sessionId, state, true)
+                return
+            }
+            sessionStorage.removeItem(key)
+            return
+        }
+        sessionStorage.setItem(key, serialized)
     } catch {
     }
 }
@@ -328,21 +363,23 @@ function clearPersistedState(sessionId: string): void {
 }
 
 function touchSessionAccess(sessionId: string): void {
+    const access = sessionAccessOrder.get(sessionId)
+    if (!access) return
+    if (states.get(sessionId)?.messages.length) {
+        access.revisited = true
+        historyBudget.touch(access)
+    }
     sessionAccessOrder.delete(sessionId)
-    sessionAccessOrder.set(sessionId, true)
+    sessionAccessOrder.set(sessionId, access)
 }
 
-function hasProtectedMessages(messages: ReadonlyArray<{
-    status?: unknown
-    deliveryPending?: unknown
-    deliveryState?: unknown
-}>): boolean {
-    return messages.some((message) =>
-        message.status === 'sending'
+function isProtectedMessage(message: DecryptedMessage): boolean {
+    return message.status === 'sending'
         || message.status === 'failed'
         || message.deliveryPending === true
         || message.deliveryState === 'indeterminate'
-    )
+        || isQueuedForInvocation(message)
+        || optimisticMessage(message)
 }
 
 function hasProtectedPersistedWindow(key: string): boolean {
@@ -361,7 +398,7 @@ function hasProtectedPersistedWindow(key: string): boolean {
         if (parsed.requiresLatestReset === true) {
             return true
         }
-        return Array.isArray(parsed.messages) && hasProtectedMessages(parsed.messages)
+        return Array.isArray(parsed.messages) && parsed.messages.some(isProtectedMessage)
     } catch {
         return false
     }
@@ -371,7 +408,7 @@ function isEvictableInactiveWindow(sessionId: string, state: InternalState): boo
     if ((listeners.get(sessionId)?.size ?? 0) > 0) {
         return false
     }
-    if (state.isSyncingTail || state.isLoadingMore || state.requiresLatestReset || state.pendingGapRecovery) {
+    if (state.isSyncingTail || state.isLoadingMore || state.pendingGapRecovery) {
         return false
     }
     if (tailSyncControllers.get(sessionId)?.running) {
@@ -380,91 +417,104 @@ function isEvictableInactiveWindow(sessionId: string, state: InternalState): boo
     if (messageWindowTargetLocks.has(sessionId)) {
         return false
     }
-    return !hasProtectedMessages(state.messages)
+    return !state.messages.some(isProtectedMessage)
 }
 
-function pruneExcessPersistedWindows(): void {
-    if (!isSessionStorageAvailable()) {
+// sessionStorage has its own quota. Include unloaded mirrors and other
+// accounts in the byte cap without parsing them on ordinary writes.
+function reserveMirrorSpace(key: string, value: string): boolean {
+    let bytes = (key.length + value.length) * 2
+    if (bytes > MAX_MIRROR_BYTES) return false
+    if (typeof sessionStorage.key !== 'function') return true
+    let inactive = listeners.has(key.slice(storagePrefix.length)) ? 0 : 1
+    const unloaded: string[] = []
+    const loaded: string[] = []
+    for (let i = 0; i < sessionStorage.length; i++) {
+        const other = sessionStorage.key(i)
+        if (!other || other === key || !(other.startsWith(SCOPED_STORAGE_PREFIX) || other.startsWith(LEGACY_STORAGE_PREFIX))) continue
+        bytes += (other.length + (sessionStorage.getItem(other)?.length ?? 0)) * 2
+        const id = other.startsWith(storagePrefix) ? other.slice(storagePrefix.length) : null
+        if (id && listeners.has(id)) continue
+        inactive++
+        if (!id || !states.has(id)) unloaded.push(other)
+        else if (isEvictableInactiveWindow(id, states.get(id)!)) loaded.push(other)
+    }
+    for (const candidate of [...unloaded, ...loaded]) {
+        if (bytes <= MAX_MIRROR_BYTES && inactive <= MAX_RETAINED_INACTIVE_WINDOWS) break
+        if (hasProtectedPersistedWindow(candidate)) continue
+        bytes -= (candidate.length + (sessionStorage.getItem(candidate)?.length ?? 0)) * 2
+        sessionStorage.removeItem(candidate)
+        inactive--
+    }
+    return bytes <= MAX_MIRROR_BYTES
+}
+
+function discardWindow(sessionId: string, keepMirror = false): void {
+    const state = states.get(sessionId)
+    if (!state) return
+    nextGenerationFloor = Math.max(nextGenerationFloor, state.syncGeneration + 1, state.olderGeneration + 1)
+    const access = sessionAccessOrder.get(sessionId)
+    if (access) historyBudget.forget(access)
+    historyPages.clear(sessionId)
+    states.delete(sessionId)
+    tailSyncControllers.delete(sessionId)
+    appliedRewindLocalIds.delete(sessionId)
+    pendingNotifySessionIds.delete(sessionId)
+    sessionAccessOrder.delete(sessionId)
+    if (!keepMirror) clearPersistedState(sessionId)
+}
+
+function updateWindowBudget(sessionId: string): void {
+    const state = states.get(sessionId)
+    const access = sessionAccessOrder.get(sessionId)
+    if (!state || !access) return
+    if (!isEvictableInactiveWindow(sessionId, state)) {
+        if (access.retained) historyBudget.forget(access)
+        access.retained = false
         return
     }
-    try {
-        if (typeof sessionStorage.length !== 'number' || typeof sessionStorage.key !== 'function') {
-            return
-        }
-        let inactiveCount = 0
-        const candidateKeys: string[] = []
-        for (let i = 0; i < sessionStorage.length; i += 1) {
-            const key = sessionStorage.key(i)
-            if (!key || !key.startsWith(STORAGE_KEY_PREFIX)) {
-                continue
-            }
-            const id = key.slice(STORAGE_KEY_PREFIX.length)
-            if ((listeners.get(id)?.size ?? 0) > 0) {
-                continue
-            }
-            inactiveCount += 1
-            if (!states.has(id)) {
-                candidateKeys.push(key)
-            }
-        }
-        let excess = inactiveCount - MAX_RETAINED_INACTIVE_WINDOWS
-        if (excess <= 0 || candidateKeys.length === 0) {
-            return
-        }
-        for (const key of candidateKeys) {
-            if (excess <= 0) {
-                break
-            }
-            if (hasProtectedPersistedWindow(key)) {
-                continue
-            }
-            sessionStorage.removeItem(key)
-            excess -= 1
-        }
-    } catch {
-    }
+    const promote = !access.retained && access.revisited
+    access.retained = true
+    historyBudget.retain(access, historyBytes(state.messages), () => discardWindow(sessionId))
+    if (promote) historyBudget.touch(access)
 }
 
 function evictExcessInactiveWindows(protectedSessionId?: string): void {
+    if (states.size <= MAX_RETAINED_INACTIVE_WINDOWS) return
     let inactiveCount = 0
     for (const sessionId of states.keys()) {
-        if ((listeners.get(sessionId)?.size ?? 0) === 0) {
-            inactiveCount += 1
-        }
+        if (!listeners.has(sessionId)) inactiveCount++
     }
-    if (inactiveCount <= MAX_RETAINED_INACTIVE_WINDOWS) {
-        return
+    for (const [id, access] of sessionAccessOrder) {
+        if (inactiveCount <= MAX_RETAINED_INACTIVE_WINDOWS) break
+        if (id === protectedSessionId || !access.retained) continue
+        discardWindow(id)
+        inactiveCount--
     }
-    for (const candidateId of [...sessionAccessOrder.keys()]) {
-        if (inactiveCount <= MAX_RETAINED_INACTIVE_WINDOWS) {
-            break
-        }
-        if (candidateId === protectedSessionId) {
-            continue
-        }
-        const state = states.get(candidateId)
-        if (!state) {
-            sessionAccessOrder.delete(candidateId)
-            continue
-        }
-        if (!isEvictableInactiveWindow(candidateId, state)) {
-            continue
-        }
-        nextGenerationFloor = Math.max(
-            nextGenerationFloor,
-            state.syncGeneration + 1,
-            state.olderGeneration + 1
-        )
-        historyPages.clear(candidateId)
-        states.delete(candidateId)
-        tailSyncControllers.delete(candidateId)
-        appliedRewindLocalIds.delete(candidateId)
-        pendingNotifySessionIds.delete(candidateId)
-        sessionAccessOrder.delete(candidateId)
-        clearPersistedState(candidateId)
-        inactiveCount -= 1
+}
+
+/** Bind before children take their first external-store snapshot. */
+export function setMessageWindowScope(scope: { key: string; persistent: boolean } | null): void {
+    const key = JSON.stringify([scope?.key, scope?.persistent])
+    if (windowScope === key) return
+    windowScope = key
+    scopeRevision++
+    runnerTail.clear()
+    historyPages.clear()
+    if (persistTimerId !== null) clearTimeout(persistTimerId)
+    persistTimerId = null
+    // Flush only client-owned work under the previous account's key.
+    for (const id of pendingPersistSessionIds) {
+        const state = states.get(id)
+        if (state?.messages.some(isProtectedMessage)) persistState(id, state)
     }
-    pruneExcessPersistedWindows()
+    pendingPersistSessionIds.clear()
+    for (const id of states.keys()) {
+        discardWindow(id, true)
+        clearConversationReadingPosition(id)
+    }
+    messageWindowTargetLocks.clear()
+    storagePrefix = scope?.persistent ? SCOPED_STORAGE_PREFIX + encodeURIComponent(scope.key) + ':' : ''
 }
 
 function flushPersistedStates(): void {
@@ -582,13 +632,12 @@ function hydrateState(sessionId: string): InternalState | null {
 }
 
 function getState(sessionId: string): InternalState {
-    touchSessionAccess(sessionId)
     const existing = states.get(sessionId)
-    if (existing) {
-        return existing
-    }
+    if (existing) return existing
     const created = hydrateState(sessionId) ?? createState(sessionId)
     states.set(sessionId, created)
+    sessionAccessOrder.set(sessionId, { retained: false, revisited: false })
+    updateWindowBudget(sessionId)
     evictExcessInactiveWindows(sessionId)
     return created
 }
@@ -602,12 +651,11 @@ function notifyImmediate(sessionId: string): void {
 }
 
 function setState(sessionId: string, next: InternalState, immediate = false): void {
-    touchSessionAccess(sessionId)
     states.set(sessionId, next)
     // A latest-reset state still contains the previous server snapshot. Do not
     // persist that stale window while the authoritative replacement is in
     // flight; a reload during the reset must not resurrect removed messages.
-    if (next.requiresLatestReset) {
+    if (next.requiresLatestReset && !next.messages.some(isProtectedMessage)) {
         pendingPersistSessionIds.delete(sessionId)
     } else {
         schedulePersist(sessionId)
@@ -617,6 +665,7 @@ function setState(sessionId: string, next: InternalState, immediate = false): vo
     } else {
         scheduleNotify(sessionId)
     }
+    updateWindowBudget(sessionId)
     evictExcessInactiveWindows(sessionId)
 }
 
@@ -1126,6 +1175,27 @@ async function fetchInitialContextPage(
     }
 }
 
+// A list click can precede the route mount. Keep at most one unclaimed
+// request, never a published window, and let the actual cold sync own it.
+const runnerTail = new TailPrefetch<MessagesResponse>()
+let runnerTailClient: string | undefined
+
+function runnerTailIdentity(api: ApiClient): string {
+    return JSON.stringify([apiCacheId(api), api.getConversationCacheScope?.().key])
+}
+
+export function prefetchRunnerTail(api: ApiClient, sessionId: string): void {
+    if (!sessionId || states.has(sessionId) || messageWindowTargetLocks.has(sessionId)
+        || getConversationReadingPosition(sessionId) || tailSyncControllers.has(sessionId)) return
+    try {
+        if (isSessionStorageAvailable() && sessionStorage.getItem(getStorageKey(sessionId))) return
+    } catch { return }
+    const client = runnerTailIdentity(api)
+    if (runnerTailClient !== client) runnerTail.clear()
+    runnerTailClient = client
+    runnerTail.start(sessionId, signal => api.getMessages(sessionId, { limit: INITIAL_PAGE_SIZE }, signal))
+}
+
 async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
     const generation = beginTailSync(sessionId)
     try {
@@ -1170,7 +1240,15 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                     : isColdWindow
                         ? INITIAL_PAGE_SIZE
                         : PAGE_SIZE
-            const response = await api.getMessages(sessionId, { limit: latestPageSize })
+            // A change before adoption (including an SSE row) needs a fresh
+            // baseline. Changes after adoption use normal concurrent-row merging.
+            const adopt = isColdWindow && initial.messages.length === 0 && !pendingGapRecovery
+                && runnerTailClient === runnerTailIdentity(api)
+            const request = adopt ? runnerTail.take(sessionId) : undefined
+            if (!adopt) runnerTail.clear(sessionId)
+            const warm = request ? await request : undefined
+            if (!isCurrentTailSync(sessionId, generation)) return
+            const response = warm ?? await api.getMessages(sessionId, { limit: latestPageSize })
             if (!isCurrentTailSync(sessionId, generation)) return
             const context = isColdWindow
                 ? await fetchInitialContextPage(api, sessionId, response)
@@ -1420,6 +1498,8 @@ function startTailSync(sessionId: string, controller: TailSyncController): Promi
         controller.runningPrefersLatest = false
         controller.runningPendingRecovery = false
         if (!controller.trailingRequested) {
+            updateWindowBudget(sessionId)
+            evictExcessInactiveWindows()
             return
         }
         controller.trailingRequested = false
@@ -1470,6 +1550,7 @@ function enterTailMode(previous: InternalState): InternalState {
 }
 
 export function activateMessageWindow(sessionId: string): void {
+    touchSessionAccess(sessionId)
     if (messageWindowTargetLocks.has(sessionId)) {
         return
     }
@@ -1702,6 +1783,7 @@ export function syncTailMessages(
  * reconnect.
  */
 export function recoverWindowAfterGapResume(api: ApiClient, sessionId: string): Promise<void> {
+    runnerTail.clear(sessionId)
     if (messageWindowTargetLocks.has(sessionId)) {
         return Promise.resolve()
     }
@@ -1728,11 +1810,14 @@ export function recoverWindowAfterGapResume(api: ApiClient, sessionId: string): 
  */
 export function setMessageWindowTargetLock(sessionId: string, locked: boolean): void {
     if (locked) {
+        runnerTail.clear(sessionId)
         messageWindowTargetLocks.add(sessionId)
         cancelTailSync(sessionId)
+        updateWindowBudget(sessionId)
         return
     }
     messageWindowTargetLocks.delete(sessionId)
+    updateWindowBudget(sessionId)
     evictExcessInactiveWindows()
 }
 
@@ -1882,12 +1967,15 @@ export async function loadMessageContext(
     // task so the parent useMessages layout effect can register the initial
     // tail sync before we inspect the window and start a competing context
     // request.
+    const revision = scopeRevision
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    if (scopeRevision !== revision) return false
     let initial = getState(sessionId)
     const activeTailSync = tailSyncControllers.get(sessionId)
     if (initial.isSyncingTail || activeTailSync?.running) {
         if (activeTailSync?.running) {
             await waitForTailSyncDrain(sessionId, activeTailSync, activeTailSync.running)
+            if (scopeRevision !== revision) return false
         }
         initial = getState(sessionId)
     }
@@ -2313,19 +2401,21 @@ export function subscribeMessageWindow(sessionId: string, listener: () => void):
     const subscribers = listeners.get(sessionId) ?? new Set()
     subscribers.add(listener)
     listeners.set(sessionId, subscribers)
+    updateWindowBudget(sessionId)
     return () => {
         const current = listeners.get(sessionId)
         if (!current) return
         current.delete(listener)
         if (current.size === 0) {
             listeners.delete(sessionId)
-            touchSessionAccess(sessionId)
+            updateWindowBudget(sessionId)
             evictExcessInactiveWindows(sessionId)
         }
     }
 }
 
 export function clearMessageWindow(sessionId: string): void {
+    runnerTail.clear(sessionId)
     messageWindowTargetLocks.delete(sessionId)
     historyPages.clear(sessionId)
     clearConversationReadingPosition(sessionId)
@@ -2380,6 +2470,7 @@ function markMessageWindowForLatestReset(sessionId: string, messages: DecryptedM
  * and replaces server rows atomically with the authoritative response.
  */
 export function invalidateMessageWindow(sessionId: string): void {
+    runnerTail.clear(sessionId)
     const previous = states.get(sessionId)
     if (!previous) return
 
@@ -2393,6 +2484,7 @@ export function invalidateMessageWindow(sessionId: string): void {
  * bottom position clamp directly to the new tail.
  */
 export function rewindMessageWindow(sessionId: string, messageLocalId: string): void {
+    runnerTail.clear(sessionId)
     const previous = states.get(sessionId)
     if (!previous) return
 
