@@ -88,7 +88,7 @@ function NativeSessionChat({
             void queryClient.invalidateQueries({ queryKey: queryKeys.session(session.id), exact: true })
     }), [native.threadId, queryClient, session.id, subscribeEvents])
     const { t } = useTranslation()
-    const commands = useNativeThreadCommands(api, native.threadId, native.endpointId, native.available !== false, thread.subscribeEvents)
+    const commands = useNativeThreadCommands(api, native.threadId, native.endpointId, native.available !== false && thread.connected, thread.subscribeEvents)
     const commandMenu = useMemo(() => [
         ...(commands.state?.capabilities.plan ? [{ name: 'plan', description: t('nativeCommands.planDescription') }] : []),
         ...(commands.state?.capabilities.goal ? [{ name: 'goal', description: t('nativeCommands.goalDescription') }] : []),

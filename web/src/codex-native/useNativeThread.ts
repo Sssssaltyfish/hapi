@@ -1,5 +1,6 @@
 import { startTransition, useCallback, useEffect, useRef, useState } from 'react'
 import type { ApiClient } from '@/api/client'
+import { subscribeNativeStream } from '@/api/nativeEventStream'
 import type { NativeEvent, NativeItemEntry, NativePage, NativeRecord, NativeRequest, NativeTurnContextPage } from './types'
 import { mergeNativeItems, nativeItemFinished, nativeState, record } from './presentation'
 import { clearConversationReadingPosition, getConversationReadingPosition } from '@/lib/conversation-reading-position'
@@ -90,7 +91,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         browsingOlder.current && !olderRequest.current && continuedHistoryEdge.current === direction, [])
     const olderPreviousBrowsing = useRef<boolean | null>(null)
     const alive = useRef(true)
-    const refreshing = useRef<{ reset: boolean } | null>(null)
+    const refreshing = useRef<{ reset: boolean; controller: AbortController } | null>(null)
     const refreshQueued = useRef(false)
     const seekController = useRef<AbortController | null>(null)
     const historyPages = useRef(new HistoryPageCache<NativePage<NativeItemEntry>>({ items: 900, bytes: 6 * 1024 * 1024 }))
@@ -185,12 +186,13 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         }
     }, [api, id, setItems, stalledId, stalledTurn, stalledRevision])
 
-    const refreshDetail = useCallback(async () => {
+    const refreshDetail = useCallback(async (signal?: AbortSignal) => {
         const revision = settingsRevision.current
         const status = statusRevision.current
         const request = ++detailRevision.current
         const turnRevision = activeTurnRevision.current
-        const response = await api.getCodexNativeThread(id)
+        const response = await api.getCodexNativeThread(id, signal)
+        if (signal?.aborted) return
         if (alive.current && request === detailRevision.current) setDetail(current => ({ ...current, ...response,
             ...(turnRevision !== activeTurnRevision.current ? { activeTurn: current.activeTurn } : {}),
             ...(status !== statusRevision.current && current.thread && response.thread
@@ -198,10 +200,10 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             ...(revision !== settingsRevision.current ? { threadSettings: current.threadSettings } : {}) }))
     }, [api, id])
 
-    const refreshActiveTurn = useCallback(async () => {
+    const refreshActiveTurn = useCallback(async (signal?: AbortSignal) => {
         const revision = ++activeTurnRevision.current
-        const response = await api.getCodexNativeActiveTurn(id)
-        if (alive.current && revision === activeTurnRevision.current) {
+        const response = await api.getCodexNativeActiveTurn(id, signal)
+        if (!signal?.aborted && alive.current && revision === activeTurnRevision.current) {
             const before = activeLiveTurn.current
             activeLiveTurn.current = inProgressTurnId(response.activeTurn)
             setDetail(current => ({ ...current, activeTurn: response.activeTurn, interruptedTurnId: response.interruptedTurnId }))
@@ -232,11 +234,12 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         }
         const generation = historyGeneration.current
         const revision = tailRevision.current
-        const request = { reset }
+        refreshing.current?.controller.abort()
+        const request = { reset, controller: new AbortController() }
         refreshing.current = request
         const isCurrent = () => alive.current && generation === historyGeneration.current && refreshing.current === request
         try {
-            const page = await api.getCodexNativeItems(id)
+            const page = await api.getCodexNativeItems(id, undefined, 'desc', request.controller.signal)
             if (!isCurrent()) return
             // A snapshot may already include deltas waiting for the next batch.
             // Apply those first so they aren't appended twice after the read.
@@ -448,6 +451,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         // resets own invalidation of these transport caches.
         olderRequest.current = null
         olderPreviousBrowsing.current = null
+        refreshing.current?.controller.abort()
         refreshing.current = null
         const generation = historyGeneration.current
         const request = Symbol('seek-page')
@@ -506,15 +510,43 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         seekController.current?.abort()
         seekController.current = null
         olderRequest.current = null
+        refreshing.current?.controller.abort()
         refreshing.current = null
         setOlderLoading(false)
         setLoading(false)
     }, [])
     const browseHistory = useCallback(() => { browsingOlder.current = true }, [])
-    const refreshStatus = useCallback(() => {
-        const report = (error: unknown) => { if (alive.current) setError(String(error)) }
-        void refreshDetail().catch(report)
-        void refreshActiveTurn().catch(report)
+    // Coalesce each independent read. A blocked active-turn RPC must not hold
+    // up thread metadata or history, and an event during a read needs one rerun.
+    const statusReads = useRef(new Map<typeof refreshDetail | typeof refreshActiveTurn, { controller: AbortController; again: boolean }>())
+    const cancelStatus = useCallback(() => {
+        for (const read of statusReads.current.values()) read.controller.abort()
+        statusReads.current.clear()
+    }, [])
+    const refreshStatus = useCallback((probe?: () => void) => {
+        const pending = statusReads.current
+        for (const read of probe ? [refreshActiveTurn] : [refreshDetail, refreshActiveTurn]) {
+            const running = pending.get(read)
+            if (running) {
+                if (!probe) running.again = true
+                continue
+            }
+            const request = { controller: new AbortController(), again: false }
+            const { signal } = request.controller
+            pending.set(read, request)
+            void (async () => {
+                do {
+                    request.again = false
+                    try {
+                        const changed = await read(signal)
+                        if (changed && !signal.aborted) probe?.()
+                    } catch (error) {
+                        if (!probe && !signal.aborted && !request.again) setError(String(error))
+                    }
+                } while (!signal.aborted && request.again)
+                if (pending.get(read) === request) pending.delete(read)
+            })()
+        }
     }, [refreshDetail, refreshActiveTurn])
     const refreshAfterSend = useCallback(() => {
         if (!alive.current) return Promise.resolve()
@@ -535,7 +567,6 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         refreshStatus()
         void latest(!(cached.current && restoreHistory))
         const controller = new AbortController()
-        let retry: ReturnType<typeof setTimeout> | undefined
         let refreshTimer: ReturnType<typeof setTimeout> | undefined
         let textFrame: number | undefined
         let streamReady = false
@@ -575,29 +606,30 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             // second read unless a later event invalidates the new window.
             await latest(true, () => invalidate())
         }
+        let needsStatus = false
         const cancelRefresh = () => {
             clearTimeout(refreshTimer)
             refreshTimer = undefined
+            needsStatus = false
         }
-        const invalidate = (delay = REFRESH_DELAY_MS) => {
+        const invalidate = (delay = REFRESH_DELAY_MS, status = true) => {
             // Replayed starts precede ready. The gap read will cover them.
-            if (revalidateHistory || refreshTimer !== undefined) return
+            if (revalidateHistory) return
+            needsStatus ||= status
+            if (refreshTimer !== undefined) return
             refreshTimer = setTimeout(() => {
                 refreshTimer = undefined
                 lastRefresh = Date.now()
-                refreshStatus()
+                if (needsStatus) refreshStatus()
+                needsStatus = false
                 void latest()
             }, delay)
         }
         const resume = () => {
-            if (document.visibilityState !== 'visible') return
             flushPendingText.current?.()
-            // The transport may abort a stale stream on this same event.
-            // Only suppress duplicate wakeups, never real SSE invalidations.
             if (!streamReady || refreshing.current || seekController.current || Date.now() - lastRefresh < REFRESH_DELAY_MS) return
             invalidate(50)
         }
-        document.addEventListener('visibilitychange', resume)
         const liveInsertion = (turnId: unknown) => {
             const following = !browsingOlder.current
             const attached = liveTailIncluded.current && !seekController.current &&
@@ -620,10 +652,8 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             if (event.method.startsWith('item/') || event.method === 'turn/started' || event.method === 'turn/completed') tailRevision.current += 1
             if (event.method === 'hapi/heartbeat') {
                 // The Hub heartbeat may survive a silent daemon subscription.
-                if (activeLiveTurn.current && document.visibilityState === 'visible' && Date.now() - lastProgress >= 15_000) {
-                    void refreshActiveTurn().then(changed => {
-                        if (changed && !controller.signal.aborted) invalidate()
-                    }).catch(() => { /* Try again on the next heartbeat. */ })
+                if (streamReady && activeLiveTurn.current && document.visibilityState === 'visible' && Date.now() - lastProgress >= 15_000) {
+                    refreshStatus(() => invalidate())
                 }
                 return
             }
@@ -804,37 +834,47 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
                     return mergeNativeItems(current, [previous ? reconcileLiveItem(previous, incoming) : incoming], 'latest')
                 })
             }
+            // Items within a known active turn change history, not the turn
+            // identity. A boundary in the same batch still upgrades the read.
             if (event.method.includes('request') || event.method.includes('approval')) invalidate()
-            else if (!event.method.startsWith('codex/event/') && !/delta$/i.test(event.method)) invalidate()
+            else if (!event.method.startsWith('codex/event/') && !/delta$/i.test(event.method)) {
+                const knownTurn = event.method.startsWith('item/') && activeLiveTurn.current && event.params.turnId === activeLiveTurn.current
+                invalidate(REFRESH_DELAY_MS, !knownTurn)
+            }
         }
-        const connect = () => {
-            streams.clear()
-            settingsAtConnect = settingsRevision.current
-            void api.streamCodexNativeEvents(id, controller.signal, onEvent).catch(error => {
-                if (!controller.signal.aborted) setError(String(error))
-            }).finally(() => {
-                if (controller.signal.aborted) return
+        const unsubscribe = subscribeNativeStream({
+            ready: 'hapi/ready',
+            open: (signal, emit) => {
+                streams.clear()
+                settingsAtConnect = settingsRevision.current
+                return api.streamCodexNativeEvents(id, signal, emit)
+            },
+            onEvent,
+            onResume: resume,
+            onDisconnect: error => {
+                if (error) setError(String(error))
                 flushText()
                 // A read issued during the gap can run ahead of the new
                 // subscription. Revalidate on ready instead.
                 cancelRefresh()
+                cancelStatus()
+                clearTimeout(followUp.current)
                 streamReady = false
                 refreshQueued.current = false
                 setConnected(false)
                 setRequests([])
                 revalidateHistory = true
                 if (browsingOlder.current) updateLiveTail(false)
-                retry = setTimeout(connect, 2000)
-            })
-        }
-        connect()
+            }
+        })
         return () => {
             alive.current = false
             detailRevision.current += 1
             activeTurnRevision.current += 1
             flushPendingText.current = null
             clearTimeout(followUp.current)
-            document.removeEventListener('visibilitychange', resume)
+            unsubscribe()
+            cancelStatus()
             streams.clear()
             continuedHistoryEdge.current = null
             historyGeneration.current += 1
@@ -843,13 +883,13 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             historyPages.current.clear()
             boundaries.current.clear()
             olderRequest.current = null
+            refreshing.current?.controller.abort()
             refreshing.current = null
             controller.abort()
-            clearTimeout(retry)
             cancelRefresh()
             if (textFrame !== undefined) cancelAnimationFrame(textFrame)
         }
-    }, [api, id, enabled, cacheKey, windowKey, restoreHistory, latest, refreshStatus, refreshActiveTurn, seekTurn, setItems, updateLiveTail])
+    }, [api, id, enabled, cacheKey, windowKey, restoreHistory, latest, refreshStatus, cancelStatus, seekTurn, setItems, updateLiveTail])
 
     return { detail, contextUsage, items, historyDirection, cursor, newerCursor, loading, olderLoading, error, connected, historyResetRevision, requests, setRequests, hasNewer, includesLiveTail, older, newer, prefetch, seek, seekTurn, cancelOlder, canContinueHistoryEdge, browseHistory, latest, refreshAfterSend, refreshDetail, refreshActiveTurn, applySettings, subscribeEvents }
 }

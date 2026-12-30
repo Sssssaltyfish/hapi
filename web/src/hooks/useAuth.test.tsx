@@ -352,7 +352,7 @@ describe('useAuth — weak-network and JWT expiry resilience', () => {
         expect(h.getAuthCount()).toBe(countAfterRedirect)
     })
 
-    it('refreshes via handleSseClosed immediately when JWT is expiring and respects 15s cooldown otherwise', async () => {
+    it('refreshes via getSseToken immediately when JWT is expiring and respects 15s cooldown otherwise', async () => {
         vi.useFakeTimers()
         const baseTimeMs = new Date('2026-01-01T00:00:00Z').getTime()
         vi.setSystemTime(baseTimeMs)
@@ -375,7 +375,7 @@ describe('useAuth — weak-network and JWT expiry resilience', () => {
         // Healthy JWT + within 15s cooldown -> ignored
         await act(async () => {
             await vi.advanceTimersByTimeAsync(5_000)
-            result.current.handleSseClosed()
+            result.current.getSseToken(result.current.token!)
             await Promise.resolve()
         })
         expect(h.getAuthCount()).toBe(1)
@@ -383,7 +383,7 @@ describe('useAuth — weak-network and JWT expiry resilience', () => {
         // Past 15s cooldown -> refreshes even when JWT still has >60s TTL (e.g. rotated Hub secret)
         await act(async () => {
             await vi.advanceTimersByTimeAsync(15_000)
-            result.current.handleSseClosed()
+            result.current.getSseToken(result.current.token!)
             await Promise.resolve()
         })
         expect(h.getAuthCount()).toBe(2)
@@ -392,11 +392,28 @@ describe('useAuth — weak-network and JWT expiry resilience', () => {
         // Only 500ms later, but shortJwt now has TTL = 30s (<= 60s) -> refreshes immediately
         await act(async () => {
             await vi.advanceTimersByTimeAsync(500)
-            result.current.handleSseClosed()
+            result.current.getSseToken(result.current.token!)
             await Promise.resolve()
         })
         expect(h.getAuthCount()).toBe(3)
         expect(result.current.token).toBe(freshJwt)
+    })
+
+    it('joins one in-flight refresh across SSE and REST and ignores a delayed close with old credentials', async () => {
+        vi.useFakeTimers()
+        const authSource = { type: 'accessToken' as const, token: 'seed' }
+        const { result } = renderHook(() => useAuth(authSource, 'http://hub.test'))
+        await flushMicrotasks()
+        const api = result.current.api as unknown as ApiWithOptions
+        await act(async () => {
+            const refresh = api.options?.onUnauthorized?.()
+            const global = result.current.getSseToken('token-1')
+            const session = result.current.getSseToken()
+            expect(await Promise.all([refresh, global, session])).toEqual(['token-2', 'token-2', 'token-2'])
+            await vi.advanceTimersByTimeAsync(20_000)
+        })
+        expect(await result.current.getSseToken('token-1')).toBe('token-2')
+        expect(h.getAuthCount()).toBe(2)
     })
 
     it('returns null from stale refresh across hub/authSource switches without leaking replacement credentials', async () => {
@@ -497,7 +514,7 @@ describe('useAuth — weak-network and JWT expiry resilience', () => {
         expect(result.current.error).toBeNull()
     })
 
-    it('honors transient retry backoff across repeated handleSseClosed calls when JWT is expiring', async () => {
+    it('honors transient retry backoff across repeated getSseToken calls when JWT is expiring', async () => {
         vi.useFakeTimers()
         const baseTimeMs = new Date('2026-01-01T00:00:00Z').getTime()
         vi.setSystemTime(baseTimeMs)
@@ -525,7 +542,7 @@ describe('useAuth — weak-network and JWT expiry resilience', () => {
         // which fails transiently and arms the 5_000ms backoff window.
         shouldFail = true
         await act(async () => {
-            result.current.handleSseClosed()
+            result.current.getSseToken(result.current.token!)
             await Promise.resolve()
         })
         expect(h.getAuthCount()).toBe(2)
@@ -534,7 +551,7 @@ describe('useAuth — weak-network and JWT expiry resilience', () => {
         for (const stepMs of [200, 1_000, 2_000]) {
             await act(async () => {
                 await vi.advanceTimersByTimeAsync(stepMs)
-                result.current.handleSseClosed()
+                result.current.getSseToken(result.current.token!)
                 await Promise.resolve()
             })
             expect(h.getAuthCount()).toBe(2)
@@ -550,7 +567,7 @@ describe('useAuth — weak-network and JWT expiry resilience', () => {
         for (const stepMs of [3_000, 4_000]) {
             await act(async () => {
                 await vi.advanceTimersByTimeAsync(stepMs)
-                result.current.handleSseClosed()
+                result.current.getSseToken(result.current.token!)
                 await Promise.resolve()
             })
             expect(h.getAuthCount()).toBe(3)

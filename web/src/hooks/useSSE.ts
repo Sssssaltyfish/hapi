@@ -24,6 +24,9 @@ import type {
     SessionSummary,
     SyncEvent
 } from '@/types/api'
+import type { ApiClient } from '@/api/client'
+import { canResumePage, subscribePageLifecycle } from '@/lib/pageLifecycle'
+import { createSseVisibilityReporter } from '@/lib/sseVisibility'
 import { observeSessionDetail } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
 import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
@@ -257,7 +260,8 @@ function buildEventsUrl(
 
 export function useSSE(options: {
     enabled: boolean
-    token: string
+    getSseToken: (closedToken?: string) => string | null | Promise<string | null>
+    api: Pick<ApiClient, 'setVisibility'> | null
     baseUrl: string
     subscription?: SSESubscription
     scope?: SSEScope
@@ -279,7 +283,6 @@ export function useSSE(options: {
     const onDisconnectRef = useRef(options.onDisconnect)
     const onErrorRef = useRef(options.onError)
     const onToastRef = useRef(options.onToast)
-    const eventSourceRef = useRef<EventSource | null>(null)
     const invalidationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const pendingInvalidationsRef = useRef<{
         sessions: boolean
@@ -288,19 +291,6 @@ export function useSSE(options: {
         scratchlistSessionIds: Set<string>
         scratchlistStatus: boolean
     }>({ sessions: false, machines: false, sessionIds: new Set(), scratchlistSessionIds: new Set(), scratchlistStatus: false })
-    const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-    const reconnectAttemptRef = useRef(0)
-    // Set when a reconnect was due while the tab was hidden. Hidden tabs do
-    // not schedule retries at all - they wait for the tab to come back.
-    const reconnectDeferredRef = useRef(false)
-    // Last SSE event id seen, keyed by the subscription it belongs to. Sent
-    // as ?lastEventId on reconnects of the SAME subscription so the hub can
-    // replay the gap instead of the client refetching everything. A cursor
-    // from a different subscription (e.g. after a session switch) would make
-    // the hub replay against the wrong filter set, hence the key check.
-    const lastEventCursorRef = useRef<{ key: string; id: string } | null>(null)
-    const lastActivityAtRef = useRef(0)
-    const [reconnectNonce, setReconnectNonce] = useState(0)
     const [subscriptionId, setSubscriptionId] = useState<string | null>(null)
 
     useEffect(() => {
@@ -333,94 +323,55 @@ export function useSSE(options: {
     }, [scope, stateOnly, subscription.all, subscription.sessionId, subscription.machineId])
 
     useEffect(() => {
-        if (!options.enabled) {
-            eventSourceRef.current?.close()
-            eventSourceRef.current = null
-            if (invalidationTimerRef.current) {
-                clearTimeout(invalidationTimerRef.current)
-                invalidationTimerRef.current = null
-            }
-            pendingInvalidationsRef.current.sessions = false
-            pendingInvalidationsRef.current.machines = false
-            pendingInvalidationsRef.current.sessionIds.clear()
-            pendingInvalidationsRef.current.scratchlistSessionIds.clear()
-            pendingInvalidationsRef.current.scratchlistStatus = false
-            if (reconnectTimerRef.current) {
-                clearTimeout(reconnectTimerRef.current)
-                reconnectTimerRef.current = null
-            }
-            reconnectAttemptRef.current = 0
-            reconnectDeferredRef.current = false
-            setSubscriptionId(null)
-            return
+        setSubscriptionId(null)
+        if (!options.enabled) return
+
+        // A cursor and its retries belong to this exact hub, client and filter.
+        // Reconnecting in place also keeps queued cache invalidations alive.
+        let cursor: string | null = null
+        let source: EventSource | null = null
+        let openingVisibility: VisibilityState = 'visible'
+        let reporter: ReturnType<typeof createSseVisibilityReporter> | undefined
+        let activityAt = 0
+        let disposed = false
+        let authenticating = false
+        let closedToken: string | undefined
+        let attempt = 0
+        let retry: ReturnType<typeof setTimeout> | undefined
+        let deadline: ReturnType<typeof setTimeout> | undefined
+
+        const cancelRetry = () => {
+            clearTimeout(retry)
+            retry = undefined
         }
 
-        setSubscriptionId(null)
-        const resumeCursor = lastEventCursorRef.current?.key === subscriptionKey
-            ? lastEventCursorRef.current.id
-            : null
-        const url = buildEventsUrl(options.baseUrl, options.token, {
-            ...subscription,
-            stateOnly
-        }, getVisibilityState(), resumeCursor)
-        const eventSource = new EventSource(url)
-        let disconnectNotified = false
-        let reconnectRequested = false
-        eventSourceRef.current = eventSource
-        lastActivityAtRef.current = Date.now()
+        const close = () => {
+            reporter?.stop()
+            reporter = undefined
+            clearTimeout(deadline)
+            source?.close()
+            source = null
+        }
 
         const scheduleReconnect = () => {
-            // Nobody is looking at a hidden tab, and every retry through the
-            // relay costs a TLS handshake. Defer until the tab is visible
-            // again; onVisibilityChange reconnects immediately at that point.
-            if (getVisibilityState() === 'hidden') {
-                reconnectDeferredRef.current = true
-                if (reconnectTimerRef.current) {
-                    clearTimeout(reconnectTimerRef.current)
-                    reconnectTimerRef.current = null
-                }
-                return
-            }
-
-            const attempt = reconnectAttemptRef.current
+            if (disposed || !canResumePage() || retry !== undefined) return
             const maxDelay = attempt >= RECONNECT_SLOW_AFTER_ATTEMPTS
                 ? RECONNECT_SLOW_MAX_DELAY_MS
                 : RECONNECT_MAX_DELAY_MS
-            // First attempt reconnects immediately (jitter only) — backoff is
-            // for repeated failures, not for the initial recovery.
-            const exponentialDelay = attempt === 0
-                ? 0
-                : Math.min(maxDelay, RECONNECT_BASE_DELAY_MS * (2 ** (attempt - 1)))
+            const delay = attempt === 0 ? 0 : Math.min(maxDelay, RECONNECT_BASE_DELAY_MS * (2 ** (attempt - 1)))
             const jitter = Math.floor(Math.random() * (RECONNECT_JITTER_MS + 1))
-            reconnectAttemptRef.current = attempt + 1
-            if (reconnectTimerRef.current) {
-                clearTimeout(reconnectTimerRef.current)
-            }
-            reconnectTimerRef.current = setTimeout(() => {
-                reconnectTimerRef.current = null
-                setReconnectNonce((value) => value + 1)
-            }, exponentialDelay + jitter)
+            attempt += 1
+            retry = setTimeout(() => {
+                retry = undefined
+                void connect()
+            }, delay + jitter)
         }
 
-        const notifyDisconnect = (reason: string) => {
-            if (disconnectNotified) {
-                return
-            }
-            disconnectNotified = true
-            onDisconnectRef.current?.(reason)
-        }
-
-        const requestReconnect = (reason: string, force = false) => {
-            if (reconnectRequested && !force) {
-                return
-            }
-            reconnectRequested = true
-            notifyDisconnect(reason)
-            eventSource.close()
-            if (eventSourceRef.current === eventSource) {
-                eventSourceRef.current = null
-            }
+        const disconnect = (reason: string) => {
+            if (!source) return
+            close()
             setSubscriptionId(null)
+            onDisconnectRef.current?.(reason)
             scheduleReconnect()
         }
 
@@ -902,7 +853,7 @@ export function useSSE(options: {
         }
 
         const handleSyncEvent = (event: SyncEvent) => {
-            lastActivityAtRef.current = Date.now()
+            activityAt = Date.now()
 
             if (event.type === 'heartbeat') {
                 if (event.data) options.hubClock?.observe(event.data.timestamp)
@@ -914,7 +865,14 @@ export function useSSE(options: {
                 if (data && typeof data === 'object' && 'subscriptionId' in data) {
                     const nextId = (data as { subscriptionId?: unknown }).subscriptionId
                     if (typeof nextId === 'string' && nextId.length > 0) {
+                        attempt = 0
                         setSubscriptionId(nextId)
+                        if (options.api) {
+                            reporter?.stop()
+                            reporter = createSseVisibilityReporter(options.api, nextId, openingVisibility,
+                                () => disconnect('subscription-missing'))
+                            reporter.report(getVisibilityState())
+                        }
                     }
                 }
                 // The connect callback fires here, not on EventSource open:
@@ -1064,94 +1022,95 @@ export function useSSE(options: {
             // lastEventId sticky across frames, so heartbeats (no id field)
             // simply repeat the previous cursor.
             if (message.lastEventId) {
-                lastEventCursorRef.current = { key: subscriptionKey, id: message.lastEventId }
+                cursor = message.lastEventId
             }
         }
 
-        eventSource.onmessage = handleMessage
-        // A connection attempt that never reaches OPEN within CONNECT_TIMEOUT_MS
-        // is likely hung on a dead pooled socket (common right after a
-        // suspended mobile tab resumes). Abandon it and retry on a fresh
-        // connection. force bypasses the one-shot reconnectRequested guard: a
-        // hung attempt is a new attempt cycle, not a duplicate of the previous
-        // reconnect request.
-        const connectDeadlineTimer = setTimeout(() => {
-            if (eventSourceRef.current !== eventSource) {
-                return
+        async function connect() {
+            if (disposed || source || authenticating || !canResumePage()) return
+            authenticating = true
+            try {
+                const credential = options.getSseToken(closedToken)
+                const token = typeof credential === 'string' ? credential : await credential
+                if (disposed || !canResumePage()) return
+                if (!token) {
+                    scheduleReconnect()
+                    return
+                }
+                closedToken = undefined
+                openingVisibility = getVisibilityState()
+                const url = buildEventsUrl(options.baseUrl, token, { ...subscription, stateOnly }, openingVisibility, cursor)
+                const stream = new EventSource(url)
+                source = stream
+                activityAt = Date.now()
+                deadline = setTimeout(() => {
+                    if (source === stream && stream.readyState !== EventSource.OPEN) disconnect('connect-timeout')
+                }, CONNECT_TIMEOUT_MS)
+                stream.onopen = () => {
+                    if (source !== stream) return
+                    clearTimeout(deadline)
+                    activityAt = Date.now()
+                }
+                stream.onmessage = message => {
+                    if (source === stream) handleMessage(message)
+                }
+                stream.onerror = error => {
+                    if (source !== stream) return
+                    onErrorRef.current?.(error)
+                    const closed = stream.readyState === EventSource.CLOSED
+                    if (closed) closedToken = token
+                    // Even CONNECTING would retry the original URL in the background.
+                    disconnect(closed ? 'closed' : 'transport-error')
+                }
+            } catch (error) {
+                if (disposed) return
+                onErrorRef.current?.(error)
+                scheduleReconnect()
+            } finally {
+                authenticating = false
             }
-            if (eventSource.readyState === EventSource.OPEN) {
-                return
-            }
-            requestReconnect('connect-timeout', true)
-        }, CONNECT_TIMEOUT_MS)
-
-        eventSource.onopen = () => {
-            clearTimeout(connectDeadlineTimer)
-            if (reconnectTimerRef.current) {
-                clearTimeout(reconnectTimerRef.current)
-                reconnectTimerRef.current = null
-            }
-            reconnectAttemptRef.current = 0
-            reconnectDeferredRef.current = false
-            disconnectNotified = false
-            lastActivityAtRef.current = Date.now()
-            // onConnect intentionally does NOT fire here: it fires on the
-            // connection-changed handshake, which carries the resume verdict.
         }
-        eventSource.onerror = (error) => {
-            onErrorRef.current?.(error)
-            if (eventSource.readyState === EventSource.CLOSED) {
-                requestReconnect('closed')
-                return
-            }
-            // CONNECTING means the browser would keep retrying natively - at
-            // its own few-second interval, with the original (stale) URL, and
-            // regardless of tab visibility. Take the source down and route the
-            // retry through our scheduler so hidden-tab deferral and the slow
-            // backoff actually govern every reconnect path.
-            requestReconnect('transport-error')
-        }
 
-        const watchdogTimer = setInterval(() => {
-            if (eventSourceRef.current !== eventSource) {
-                return
+        const watchdog = setInterval(() => {
+            if (source && canResumePage() && Date.now() - activityAt >= HEARTBEAT_STALE_MS) {
+                disconnect('heartbeat-timeout')
             }
-            if (getVisibilityState() === 'hidden') {
-                return
-            }
-            if (Date.now() - lastActivityAtRef.current < HEARTBEAT_STALE_MS) {
-                return
-            }
-            requestReconnect('heartbeat-timeout')
         }, HEARTBEAT_WATCHDOG_INTERVAL_MS)
 
-        // When the tab becomes visible again, check immediately whether the
-        // SSE connection went stale while hidden (the watchdog skips checks
-        // for hidden tabs). Uses the tighter VISIBILITY_RESUME_STALE_MS
-        // threshold: a device suspend can kill the connection without the
-        // browser ever noticing, so a missed heartbeat interval at resume
-        // already warrants a proactive reconnect.
-        const onVisibilityChange = () => {
-            if (getVisibilityState() !== 'visible') return
-            // A retry fell due while the tab was hidden and was deliberately
-            // not scheduled. Run it now, before the identity guard below:
-            // requestReconnect has already cleared eventSourceRef.
-            if (reconnectDeferredRef.current) {
-                reconnectDeferredRef.current = false
-                setReconnectNonce((value) => value + 1)
+        const unsubscribe = subscribePageLifecycle(event => {
+            if (event === 'offline') {
+                disconnect('offline')
+                cancelRetry()
                 return
             }
-            if (eventSourceRef.current !== eventSource) return
-            if (Date.now() - lastActivityAtRef.current >= VISIBILITY_RESUME_STALE_MS) {
-                requestReconnect('visibility-recovery')
+            if (event === 'hidden') {
+                cancelRetry()
+                reporter?.report('hidden')
+                return
             }
-        }
-        document.addEventListener('visibilitychange', onVisibilityChange)
+            if (!canResumePage()) return
+            if (!source) {
+                if (retry === undefined || event === 'online') {
+                    cancelRetry()
+                    void connect()
+                }
+                return
+            }
+            // Test liveness before sending a visibility update to an old id.
+            if (source.readyState === EventSource.CLOSED || Date.now() - activityAt >= VISIBILITY_RESUME_STALE_MS) {
+                disconnect('visibility-recovery')
+                return
+            }
+            reporter?.report('visible')
+        })
+        void connect()
 
         return () => {
-            clearInterval(watchdogTimer)
-            clearTimeout(connectDeadlineTimer)
-            document.removeEventListener('visibilitychange', onVisibilityChange)
+            disposed = true
+            unsubscribe()
+            clearInterval(watchdog)
+            cancelRetry()
+            close()
             if (invalidationTimerRef.current) {
                 clearTimeout(invalidationTimerRef.current)
                 invalidationTimerRef.current = null
@@ -1161,17 +1120,8 @@ export function useSSE(options: {
             pendingInvalidationsRef.current.sessionIds.clear()
             pendingInvalidationsRef.current.scratchlistSessionIds.clear()
             pendingInvalidationsRef.current.scratchlistStatus = false
-            if (reconnectTimerRef.current) {
-                clearTimeout(reconnectTimerRef.current)
-                reconnectTimerRef.current = null
-            }
-            eventSource.close()
-            if (eventSourceRef.current === eventSource) {
-                eventSourceRef.current = null
-            }
-            setSubscriptionId(null)
         }
-    }, [options.baseUrl, options.enabled, options.scope, options.token, options.hubClock, scope, subscriptionKey, queryClient, reconnectNonce])
+    }, [options.api, options.baseUrl, options.enabled, options.getSseToken, options.hubClock, scope, subscriptionKey, queryClient])
 
     return { subscriptionId }
 }

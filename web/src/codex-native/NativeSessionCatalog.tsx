@@ -1,3 +1,4 @@
+import { subscribeNativeStream } from '@/api/nativeEventStream'
 import { useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
@@ -15,9 +16,7 @@ export function NativeSessionCatalog({ api }: { api: ApiClient; onSelect?: (id: 
     const endpointIds = endpoints.data?.endpoints.map(endpoint => endpoint.id).join('\0') ?? ''
     useEffect(() => {
         const controller = new AbortController()
-        const retries = new Set<ReturnType<typeof setTimeout>>()
         const refreshes = new Map<string, ReturnType<typeof setTimeout>>()
-        const attempts = new Map<string, number>()
         const latestImportActivity = new Map<string, string>()
         const refreshImportOnActivity = (endpointId: string, threadId: string) => {
             const filters = { queryKey: nativeCatalogKey(api, endpointId, 'members'), type: 'active' as const }
@@ -63,7 +62,6 @@ export function NativeSessionCatalog({ api }: { api: ApiClient; onSelect?: (id: 
                 })
                 return
             }
-            if (method === 'hapi/catalogReady') attempts.set(endpointId, 0)
             if (!['hapi/catalogReady', 'hapi/catalogReconciled', 'hapi/visibility/updated', 'project/changed', 'thread/project/updated', 'thread/started', 'thread/name/updated', 'thread/status/changed', 'thread/archived', 'thread/unarchived', 'thread/deleted'].includes(method)) return
             const thread = params.thread as Record<string, unknown> | undefined
             const threadId = typeof params.threadId === 'string' ? params.threadId : typeof thread?.id === 'string' ? thread.id : undefined
@@ -100,17 +98,18 @@ export function NativeSessionCatalog({ api }: { api: ApiClient; onSelect?: (id: 
                 } })
             }, 100))
         }
-        const connect = async (endpointId: string) => {
-            try { await api.streamCodexNativeCatalog(endpointId, controller.signal, event => changed(endpointId, event)) }
-            catch { /* A disconnected endpoint remains in the tracked home snapshot. */ }
-            if (controller.signal.aborted) return
-            const attempt = attempts.get(endpointId) ?? 0
-            attempts.set(endpointId, attempt + 1)
-            const retry = setTimeout(() => { retries.delete(retry); void connect(endpointId) }, Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5)))
-            retries.add(retry)
+        const streams = typeof api.streamCodexNativeCatalog === 'function'
+            ? endpointIds.split('\0').filter(Boolean).map(endpointId => subscribeNativeStream({
+                ready: 'hapi/catalogReady',
+                open: (signal, emit) => api.streamCodexNativeCatalog(endpointId, signal, emit),
+                onEvent: event => changed(endpointId, event)
+            }))
+            : []
+        return () => {
+            controller.abort()
+            for (const stop of streams) stop()
+            for (const timer of refreshes.values()) clearTimeout(timer)
         }
-        if (typeof api.streamCodexNativeCatalog === 'function') for (const id of endpointIds.split('\0').filter(Boolean)) void connect(id)
-        return () => { controller.abort(); for (const timer of refreshes.values()) clearTimeout(timer); for (const timer of retries) clearTimeout(timer) }
     }, [api, endpointIds, client])
     return null
 }

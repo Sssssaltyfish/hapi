@@ -226,6 +226,7 @@ function mergeContentSearchResponses(
 type ApiClientOptions = {
     baseUrl?: string
     getToken?: () => string | null
+    getSseToken?: (unauthorizedToken?: string) => string | null | Promise<string | null>
     onUnauthorized?: () => Promise<string | null>
 }
 
@@ -325,6 +326,7 @@ export class ApiClient {
     private token: string
     private readonly baseUrl: string | null
     private readonly getToken: (() => string | null) | null
+    private readonly getSseToken: ApiClientOptions['getSseToken']
     private readonly onUnauthorized: (() => Promise<string | null>) | null
     private followUpDefaultSupport: Promise<boolean> | null = null
     private nativeEndpointId: string | null = null
@@ -335,6 +337,7 @@ export class ApiClient {
         this.token = token
         this.baseUrl = options?.baseUrl ?? null
         this.getToken = options?.getToken ?? null
+        this.getSseToken = options?.getSseToken
         this.onUnauthorized = options?.onUnauthorized ?? null
     }
 
@@ -522,7 +525,12 @@ export class ApiClient {
     }
 
     withCodexNativeEndpoint(endpointId: string): ApiClient {
-        const client = new ApiClient(this.token, { baseUrl: this.baseUrl ?? undefined, getToken: this.getToken ?? undefined, onUnauthorized: this.onUnauthorized ?? undefined })
+        const client = new ApiClient(this.token, {
+            baseUrl: this.baseUrl ?? undefined,
+            getToken: this.getToken ?? undefined,
+            getSseToken: this.getSseToken,
+            onUnauthorized: this.onUnauthorized ?? undefined
+        })
         client.nativeEndpointId = endpointId
         return client
     }
@@ -647,8 +655,8 @@ export class ApiClient {
         return await this.request(`/api/codex-native/threads?${params}`)
     }
 
-    async getCodexNativeThread(id: string): Promise<NativeRecord> {
-        return await this.request(`/api/codex-native/threads/${encodeURIComponent(id)}`)
+    async getCodexNativeThread(id: string, signal?: AbortSignal): Promise<NativeRecord> {
+        return await this.request(`/api/codex-native/threads/${encodeURIComponent(id)}`, { signal })
     }
 
     getCodexNativeCommands(id: string, signal?: AbortSignal): Promise<NativeCommandState> {
@@ -679,8 +687,8 @@ export class ApiClient {
         return this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/btw/${encodeURIComponent(clientId)}/cancel`, { method: 'POST', body: '{}' })
     }
 
-    async getCodexNativeActiveTurn(id: string): Promise<NativeRecord> {
-        return await this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/active-turn`)
+    async getCodexNativeActiveTurn(id: string, signal?: AbortSignal): Promise<NativeRecord> {
+        return await this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/active-turn`, { signal })
     }
 
     async uploadCodexNativeFile(threadId: string, filename: string, dataBase64: string, mimeType: string): Promise<UploadFileResponse> {
@@ -782,16 +790,22 @@ export class ApiClient {
 
     private async streamCodexNativePath(path: string, signal: AbortSignal, onEvent: (event: NativeEvent) => void): Promise<void> {
         return readNativeEventStream(async streamSignal => {
-            let token = this.getToken?.() ?? this.token
-            let response = await fetchThroughAuthProxy(this.buildUrl(path), { headers: { authorization: `Bearer ${token}` }, signal: streamSignal })
-            if (response.status === 401 && this.onUnauthorized) {
+            const open = (token: string) => fetchThroughAuthProxy(this.buildUrl(path), {
+                headers: { authorization: `Bearer ${token}` }, signal: streamSignal
+            })
+            streamSignal.throwIfAborted()
+            const token = this.getSseToken ? await this.getSseToken() : this.getToken?.() ?? this.token
+            streamSignal.throwIfAborted()
+            if (token === null) throw new Error('Waiting for stream credentials')
+            let response = await open(token)
+            if (response.status === 401 && (this.getSseToken || this.onUnauthorized)) {
                 void response.body?.cancel().catch(() => {})
-                const refreshed = await this.onUnauthorized()
+                streamSignal.throwIfAborted()
+                const refreshed = this.getSseToken ? await this.getSseToken(token) : await this.onUnauthorized?.()
                 streamSignal.throwIfAborted()
                 if (refreshed) {
                     this.token = refreshed
-                    token = refreshed
-                    response = await fetchThroughAuthProxy(this.buildUrl(path), { headers: { authorization: `Bearer ${token}` }, signal: streamSignal })
+                    response = await open(refreshed)
                 }
             }
             if (!response.ok || !response.body) {
@@ -992,8 +1006,9 @@ export class ApiClient {
         })
     }
 
-    async setVisibility(payload: VisibilityPayload): Promise<void> {
+    async setVisibility(payload: VisibilityPayload, signal?: AbortSignal): Promise<void> {
         await this.request('/api/visibility', {
+            signal,
             method: 'POST',
             body: JSON.stringify(payload)
         })

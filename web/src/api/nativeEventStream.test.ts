@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { readNativeEventStream } from './nativeEventStream'
+import { readNativeEventStream, subscribeNativeStream } from './nativeEventStream'
 
 afterEach(() => vi.useRealTimers())
 
@@ -32,14 +32,27 @@ it('keeps a healthy stream alive with heartbeats and reconnects a silent stream'
     expect(await result).toEqual(new Error('Native event stream timed out'))
 })
 
-it('reconnects a stale stream on foreground resume without waiting for throttled timers', async () => {
+it('replaces a stale connection once across restore and online, and ignores late frames', async () => {
     vi.useFakeTimers()
-    const source = stream()
-    const result = readNativeEventStream(source.open, new AbortController().signal, vi.fn()).catch(error => error)
-    await vi.advanceTimersByTimeAsync(0)
+    const open = vi.fn<Parameters<typeof subscribeNativeStream>[0]['open']>(() => new Promise(() => {}))
+    const onEvent = vi.fn()
+    const stop = subscribeNativeStream({ ready: 'hapi/ready', open, onEvent })
     vi.setSystemTime(Date.now() + 30_000)
-    window.dispatchEvent(new Event('pageshow'))
-    expect(await result).toEqual(new Error('Native event stream needs to reconnect'))
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    window.dispatchEvent(new Event('online'))
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(open.mock.calls[0][0].aborted).toBe(true)
+    for (const [, emit] of open.mock.calls) emit({ method: 'hapi/ready', params: {} })
+    expect(onEvent).toHaveBeenCalledTimes(1)
+    window.dispatchEvent(new Event('offline'))
+    expect(open.mock.calls[1][0].aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(open).toHaveBeenCalledTimes(2)
+    window.dispatchEvent(new Event('online'))
+    stop()
+    window.dispatchEvent(new Event('online'))
+    expect(open).toHaveBeenCalledTimes(3)
+    expect(open.mock.calls[2][0].aborted).toBe(true)
     expect(vi.getTimerCount()).toBe(0)
 })
 

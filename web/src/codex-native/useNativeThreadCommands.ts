@@ -42,7 +42,9 @@ export function useNativeThreadCommands(api: ApiClient, threadId: string, endpoi
             ...(latest.mode && latest.mode.revision > revision ? { collaborationMode: latest.mode.value } : {}),
         }
     },
-        enabled, staleTime: 0, retry: false, refetchOnWindowFocus: true })
+        // A fresh subscription enables this query. A healthy stream already
+        // delivers settings/goal changes while the page is in the background.
+        enabled, staleTime: 0, retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false })
     const [feedbacks, setFeedbacks] = useState<{ text: string; error: boolean }[]>([])
     const setFeedback = (value: { text: string; error: boolean } | null) => {
         if (value) setFeedbacks(previous => [...previous, value].slice(-20))
@@ -85,7 +87,7 @@ export function useNativeThreadCommands(api: ApiClient, threadId: string, endpoi
                 if (mode?.revision === eventRevision.current) client.setQueryData<NativeCommandState>(key, previous => previous ? { ...previous, collaborationMode: mode.value } : previous)
                 return
             }
-            void client.invalidateQueries({ queryKey: key })
+            void client.invalidateQueries({ queryKey: key }, { cancelRefetch: false })
         }
     }), [subscribe, client, api, threadId, endpointId, scope])
     const publishPresentation = useCallback((batch: typeof submissions.current) => {

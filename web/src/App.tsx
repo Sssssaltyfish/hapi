@@ -20,7 +20,6 @@ import { useReconnectingState } from '@/hooks/useReconnectingState'
 import { useSyncingState } from '@/hooks/useSyncingState'
 import { pushNotificationsDisabled, usePushNotifications } from '@/hooks/usePushNotifications'
 import { useViewportHeight } from '@/hooks/useViewportHeight'
-import { useVisibilityReporter } from '@/hooks/useVisibilityReporter'
 import { getAppSseResyncQueryKeys } from '@/lib/sseResync'
 import { refreshAllAgyCatalogs } from '@/lib/agyCatalogAnnouncement'
 import { AppContextProvider } from '@/lib/app-context'
@@ -79,7 +78,7 @@ function AppInner() {
     const { t } = useTranslation()
     const { serverUrl, baseUrl, setServerUrl, clearServerUrl } = useServerUrl()
     const { authSource, isLoading: isAuthSourceLoading, setAccessToken, setPasskeySession, clearAuth, sharedPasskey } = useHubAuthSource(baseUrl, !REQUIRE_SERVER_URL || Boolean(serverUrl))
-    const { token, api, isLoading: isAuthLoading, error: authError, needsBinding, connectionError, retryConnection, cancelRecovery, bind, handleSseClosed } = useAuth(authSource, baseUrl)
+    const { token, api, isLoading: isAuthLoading, error: authError, needsBinding, connectionError, retryConnection, cancelRecovery, bind, getSseToken } = useAuth(authSource, baseUrl)
     const isOnline = useOnlineStatus()
     const connectionMessage = connectionError ? authConnectionMessage(connectionError, isOnline) : null
     useEffect(() => {
@@ -350,10 +349,7 @@ function AppInner() {
         if (!isFirstConnectRef.current) {
             reportSseDisconnect(reason)
         }
-        if (reason === 'closed') {
-            handleSseClosed()
-        }
-    }, [handleSseClosed, reportSseDisconnect])
+    }, [reportSseDisconnect])
 
     const handleSseEvent = useCallback((event: SyncEvent) => {
         if (event.type !== 'messages-invalidated') {
@@ -457,7 +453,8 @@ function AppInner() {
 
     const { subscriptionId: globalSubscriptionId } = useSSE({
         enabled: sseEnabled,
-        token: token ?? '',
+        getSseToken,
+        api,
         baseUrl,
         subscription: globalEventSubscription,
         scope: 'global',
@@ -468,9 +465,10 @@ function AppInner() {
         onToast: handleToast
     })
 
-    const { subscriptionId: sessionSubscriptionId } = useSSE({
+    useSSE({
         enabled: sseEnabled && Boolean(sessionEventSubscription),
-        token: token ?? '',
+        getSseToken,
+        api,
         baseUrl,
         subscription: sessionEventSubscription ?? undefined,
         scope: 'full',
@@ -486,18 +484,6 @@ function AppInner() {
     const revealAuthRefresh = useDelayedFlag(showAuthRefreshBanner, CONNECTION_STATUS_DELAY_MS)
     const [connectionBannerHeight, setConnectionBannerHeight] = useState(0)
     const revealSyncing = useDelayedFlag(isSyncing, CONNECTION_STATUS_DELAY_MS)
-
-    useVisibilityReporter({
-        api,
-        subscriptionId: globalSubscriptionId,
-        enabled: sseEnabled
-    })
-
-    useVisibilityReporter({
-        api,
-        subscriptionId: sessionSubscriptionId,
-        enabled: sseEnabled && Boolean(sessionEventSubscription)
-    })
 
     // Loading auth source
     const hubProps = { baseUrl, serverUrl, setServerUrl, clearServerUrl, requireServerUrl: REQUIRE_SERVER_URL }

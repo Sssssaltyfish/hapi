@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { subscribePageLifecycle, canResumePage } from '@/lib/pageLifecycle'
 import { AuthProxyRedirectError } from '@/api/authProxy'
 import { ApiClient, ApiError } from '@/api/client'
 import type { AuthResponse } from '@/types/api'
@@ -109,7 +110,7 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
     retryConnection: () => void
     cancelRecovery: () => void
     bind: (accessToken: string) => Promise<void>
-    handleSseClosed: () => void
+    getSseToken: (closedToken?: string) => string | null | Promise<string | null>
 } {
     const [session, setSession] = useState<{
         token: string
@@ -324,6 +325,26 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
         }
     }, [baseUrl])
 
+    // EventSource cannot update its URL or expose HTTP status. Join any
+    // outstanding refresh before opening, and treat CLOSED as a possible
+    // auth failure only if the stream used the current credential.
+    const getSseToken = useCallback((closedToken?: string, unauthorized = false) => {
+        const current = tokenRef.current
+        if (!authSourceRef.current || !current) return null
+        if (refreshPromiseRef.current) return refreshPromiseRef.current
+        const now = Date.now()
+        const expMs = decodeJwtExpMs(current)
+        const expiring = expMs !== null && expMs - now <= 60_000
+        const closed = closedToken === current
+        if (transientFailureCountRef.current > 0 && now < nextTransientRetryAtRef.current) {
+            return closed || (expMs !== null && expMs <= now) ? null : current
+        }
+        if (expiring || (closed && (unauthorized || now - lastRefreshAttemptRef.current >= 15_000))) {
+            return refreshAuth({ force: true })
+        }
+        return current
+    }, [refreshAuth])
+
     // Keep the ApiClient referentially stable across token *refreshes*: the client always reads
     // the live token via getToken (tokenRef), so it never needs rebuilding when the token value
     // changes — only when auth presence toggles (login/logout). Rebuilding on every refresh churns
@@ -338,9 +359,10 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
         return new ApiClient(tokenRef.current ?? '', {
             baseUrl,
             getToken: () => (authEpochRef.current === clientEpoch ? tokenRef.current : null),
+            getSseToken: rejected => authEpochRef.current === clientEpoch ? getSseToken(rejected, true) : null,
             onUnauthorized: () => refreshAuth({ force: true, expectedEpoch: clientEpoch })
         })
-    }, [baseUrl, refreshAuth, hasToken])
+    }, [baseUrl, refreshAuth, getSseToken, hasToken])
 
     useEffect(() => {
         authEpochRef.current += 1
@@ -452,44 +474,17 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
             void refreshAuth({ minTtlMs: 60_000 })
         }
 
-        const handleVisibilityChange = () => {
-            if (document.visibilityState === 'visible') {
-                handleActive()
-            }
-        }
-
+        const unsubscribe = subscribePageLifecycle(event => {
+            if (event === 'online') handleOnline()
+            else if ((event === 'visible' || event === 'restore') && canResumePage()) handleActive()
+        })
         window.addEventListener('focus', handleActive)
-        window.addEventListener('online', handleOnline)
-        document.addEventListener('visibilitychange', handleVisibilityChange)
 
         return () => {
             window.removeEventListener('focus', handleActive)
-            window.removeEventListener('online', handleOnline)
-            document.removeEventListener('visibilitychange', handleVisibilityChange)
+            unsubscribe()
         }
     }, [authSource, refreshAuth])
-
-    const handleSseClosed = useCallback(() => {
-        if (!authSourceRef.current || !tokenRef.current) {
-            return
-        }
-        const now = Date.now()
-        if (transientFailureCountRef.current > 0) {
-            if (now < nextTransientRetryAtRef.current) {
-                return
-            }
-            void refreshAuth({ force: true })
-            return
-        }
-        const expMs = decodeJwtExpMs(tokenRef.current)
-        if (expMs !== null && expMs - now <= 60_000) {
-            void refreshAuth({ force: true })
-            return
-        }
-        if (now - lastRefreshAttemptRef.current >= 15_000) {
-            void refreshAuth({ force: true })
-        }
-    }, [refreshAuth])
 
     const retryConnection = useCallback(() => {
         const epoch = authEpochRef.current
@@ -506,5 +501,5 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
         authAbortRef.current = null
         refreshPromiseRef.current = null
     }, [])
-    return { token, user, api, isLoading, error, needsBinding, connectionError, retryConnection, cancelRecovery, bind, handleSseClosed }
+    return { token, user, api, isLoading, error, needsBinding, connectionError, retryConnection, cancelRecovery, bind, getSseToken }
 }

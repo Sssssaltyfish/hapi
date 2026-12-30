@@ -1,3 +1,4 @@
+import { canResumePage, subscribePageLifecycle } from '@/lib/pageLifecycle'
 import type { NativeEvent } from '@/codex-native/types'
 
 /** Native streams have a 15s Hub heartbeat, including while a daemon attaches. */
@@ -8,21 +9,12 @@ export async function readNativeEventStream(
 ): Promise<void> {
     const controller = new AbortController()
     const combined = AbortSignal.any([signal, controller.signal])
-    let lastActivity = Date.now()
     let timer: ReturnType<typeof setTimeout>
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
     const resetDeadline = (delay: number) => {
         clearTimeout(timer)
         timer = setTimeout(() => controller.abort(new Error('Native event stream timed out')), delay)
     }
-    const resume = () => {
-        if (document.visibilityState === 'visible' && Date.now() - lastActivity > 20_000)
-            controller.abort(new Error('Native event stream needs to reconnect'))
-    }
-    const online = () => controller.abort(new Error('Network restored; reconnecting native stream'))
-    document.addEventListener('visibilitychange', resume)
-    window.addEventListener('pageshow', resume)
-    window.addEventListener('online', online)
     resetDeadline(20_000)
     try {
         const response = await open(combined)
@@ -33,7 +25,6 @@ export async function readNativeEventStream(
         while (!combined.aborted) {
             const { value, done } = await reader.read()
             if (done) break
-            lastActivity = Date.now()
             resetDeadline(45_000)
             buffer += decoder.decode(value, { stream: true })
             // Normalize after joining chunks: CR and LF can arrive separately.
@@ -49,11 +40,61 @@ export async function readNativeEventStream(
         combined.throwIfAborted()
     } finally {
         clearTimeout(timer!)
-        document.removeEventListener('visibilitychange', resume)
-        window.removeEventListener('pageshow', resume)
-        window.removeEventListener('online', online)
         controller.abort()
         // Do not hold reconnection behind a stalled stream's cancellation.
         if (reader) void reader.cancel().catch(() => {}).finally(() => reader?.releaseLock())
     }
+}
+
+// One owner for wakeups and retries. A live stream can reconcile in place.
+// After a gap only the next handshake can safely trigger a snapshot.
+export function subscribeNativeStream(options: {
+    open: (signal: AbortSignal, emit: (event: NativeEvent) => void) => Promise<void>
+    ready: 'hapi/ready' | 'hapi/catalogReady'
+    onEvent: (event: NativeEvent) => void
+    onDisconnect?: (error?: unknown) => void
+    onResume?: () => void
+}): () => void {
+    let current: AbortController | undefined
+    let retry: ReturnType<typeof setTimeout> | undefined
+    let lastActivity = 0
+    let failures = 0
+    const stop = () => {
+        clearTimeout(retry)
+        current?.abort()
+        current = undefined
+    }
+    const connect = async () => {
+        if (current || !canResumePage()) return
+        clearTimeout(retry)
+        const controller = new AbortController()
+        current = controller
+        lastActivity = Date.now()
+        let error: unknown
+        try {
+            await options.open(controller.signal, event => {
+                if (controller.signal.aborted) return
+                lastActivity = Date.now()
+                if (event.method === options.ready) failures = 0
+                options.onEvent(event)
+            })
+        } catch (cause) { error = cause }
+        if (controller.signal.aborted) return
+        stop()
+        options.onDisconnect?.(error)
+        retry = setTimeout(connect, Math.min(30_000, 2000 * 2 ** Math.min(failures++, 4)))
+    }
+    const unsubscribe = subscribePageLifecycle(event => {
+        if (event === 'hidden') return
+        if (event === 'offline' || (current && Date.now() - lastActivity > 20_000)) {
+            const wasConnected = Boolean(current)
+            stop()
+            if (wasConnected) options.onDisconnect?.()
+        }
+        if (event === 'offline' || !canResumePage()) return
+        if (current) options.onResume?.()
+        else void connect()
+    })
+    void connect()
+    return () => { unsubscribe(); stop() }
 }

@@ -12,6 +12,18 @@ describe('ApiClient error mapping', () => {
         globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch
     })
 
+    it('keeps the stream token provider on endpoint clients and passes the rejected credential on 401', async () => {
+        const getSseToken = vi.fn().mockResolvedValueOnce('first').mockResolvedValueOnce('fresh')
+        const onUnauthorized = vi.fn()
+        const api = new ApiClient('old', { getSseToken, onUnauthorized }).withCodexNativeEndpoint('desktop')
+        fetchMock.mockResolvedValueOnce(new Response('', { status: 401 })).mockResolvedValueOnce(new Response(''))
+        await api.streamCodexNativeEvents('thread', new AbortController().signal, vi.fn())
+        expect(getSseToken.mock.calls).toEqual([[], ['first']])
+        expect(onUnauthorized).not.toHaveBeenCalled()
+        expect(fetchMock.mock.calls.map(([, init]) => new Headers(init.headers).get('authorization')))
+            .toEqual(['Bearer first', 'Bearer fresh'])
+    })
+
     it.each([400, 401, 403])('propagates an aborted HTTP %s body instead of treating it as rejected credentials', async status => {
         const controller = new AbortController()
         const body = new ReadableStream({ start(stream) {

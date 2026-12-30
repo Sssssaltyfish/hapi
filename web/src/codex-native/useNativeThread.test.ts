@@ -819,10 +819,11 @@ describe('native thread window', () => {
         vi.useFakeTimers()
         let emit!: (event: NativeEvent) => void
         const pending = deferredPage()
+        const active = Promise.withResolvers<{ activeTurn: null }>()
         const row = { ...entry('reply'), completedAtMs: 5678 }
         const api = {
             getCodexNativeThread: async () => ({}),
-            getCodexNativeActiveTurn: async () => ({ activeTurn: null }),
+            getCodexNativeActiveTurn: vi.fn().mockReturnValue(active.promise),
             getCodexNativeItems: vi.fn().mockResolvedValueOnce({ data: [], nextCursor: null })
                 .mockReturnValueOnce(pending.promise).mockResolvedValue({ data: [row], nextCursor: 'final' }),
             streamCodexNativeEvents: (_: string, __: AbortSignal, next: typeof emit) => { emit = next; return new Promise<void>(() => {}) },
@@ -844,6 +845,9 @@ describe('native thread window', () => {
             expect(api.getCodexNativeItems).toHaveBeenCalledTimes(3)
             expect(result.current.cursor).toBe('final')
             expect(result.current.items.map(value => value.item.text)).toEqual(['reply text!'])
+            expect(api.getCodexNativeActiveTurn).toHaveBeenCalledTimes(1)
+            await act(async () => active.resolve({ activeTurn: null }))
+            expect(api.getCodexNativeActiveTurn).toHaveBeenCalledTimes(2)
         } finally {
             unmount()
             vi.useRealTimers()

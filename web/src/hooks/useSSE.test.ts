@@ -67,13 +67,17 @@ function renderUseSSE(options?: {
     scope?: 'global' | 'full'
     sessionId?: string
     onDisconnect?: (reason: string) => void
+    api?: Parameters<typeof useSSE>[0]['api']
+    getSseToken?: Parameters<typeof useSSE>[0]['getSseToken']
 }) {
+    const getSseToken = options?.getSseToken ?? (() => 'test-token')
     const queryClient = new QueryClient()
     const wrapper = ({ children }: { children: ReactNode }) =>
         createElement(QueryClientProvider, { client: queryClient }, children)
     const hook = renderHook(() => useSSE({
         enabled: true,
-        token: 'test-token',
+        getSseToken,
+        api: options?.api ?? null,
         baseUrl: 'http://hub.test',
         scope: options?.scope,
         subscription: options?.scope === 'global'
@@ -95,6 +99,85 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
     afterEach(() => {
         vi.unstubAllGlobals()
         vi.useRealTimers()
+    })
+
+    it('does not post to a stale subscription on resume or accept its late callbacks', async () => {
+        const api = { setVisibility: vi.fn().mockResolvedValue(undefined) }
+        const { unmount, result } = renderUseSSE({ api })
+        const original = FakeEventSource.instances[0]!
+        const handshake = (subscriptionId: string) => ({ type: 'connection-changed', data: { subscriptionId } })
+        const visibility = vi.spyOn(document, 'visibilityState', 'get')
+        try {
+            act(() => {
+                original.simulateOpen()
+                original.simulateMessage(handshake('old'))
+            })
+            expect(api.setVisibility).not.toHaveBeenCalled()
+            visibility.mockReturnValue('hidden')
+            await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+            expect(api.setVisibility.mock.calls[0]?.[0]).toEqual({ subscriptionId: 'old', visibility: 'hidden' })
+            act(() => { vi.advanceTimersByTime(70_000) })
+            visibility.mockReturnValue('visible')
+            act(() => {
+                document.dispatchEvent(new Event('visibilitychange'))
+                window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+                vi.advanceTimersByTime(600)
+            })
+            expect(api.setVisibility).toHaveBeenCalledTimes(1)
+            expect(FakeEventSource.instances).toHaveLength(2)
+            act(() => {
+                FakeEventSource.instances[1]!.simulateMessage(handshake('new'))
+                original.simulateMessage(handshake('late'))
+                original.onerror?.({})
+                vi.advanceTimersByTime(600)
+            })
+            expect(result.current.subscriptionId).toBe('new')
+            expect(FakeEventSource.instances).toHaveLength(2)
+        } finally {
+            visibility.mockRestore()
+            unmount()
+        }
+    })
+
+    it('waits for refreshed credentials and coalesces wakeups while opening', async () => {
+        let resolve!: (token: string) => void
+        const refreshed = new Promise<string>(done => { resolve = done })
+        const getSseToken = vi.fn().mockReturnValueOnce('expired').mockReturnValue(refreshed)
+        const { unmount } = renderUseSSE({ getSseToken })
+        const original = FakeEventSource.instances[0]!
+        act(() => {
+            original.close()
+            original.onerror?.({})
+            vi.advanceTimersByTime(600)
+            window.dispatchEvent(new Event('online'))
+            document.dispatchEvent(new Event('visibilitychange'))
+        })
+        expect(getSseToken).toHaveBeenLastCalledWith('expired')
+        expect(getSseToken).toHaveBeenCalledTimes(2)
+        expect(FakeEventSource.instances).toHaveLength(1)
+        await act(async () => { resolve('fresh') })
+        expect(FakeEventSource.instances).toHaveLength(2)
+        expect(new URL(FakeEventSource.instances[1]!.url).searchParams.get('token')).toBe('fresh')
+        unmount()
+    })
+
+    it('defers a failed stream while offline and resumes once with its replay cursor', () => {
+        const { unmount } = renderUseSSE()
+        const original = FakeEventSource.instances[0]!
+        act(() => {
+            original.onmessage?.({ data: '{"type":"heartbeat"}', lastEventId: 'evt' } as MessageEvent<string>)
+            original.onerror?.({})
+            window.dispatchEvent(new Event('offline'))
+            vi.advanceTimersByTime(60_000)
+        })
+        expect(FakeEventSource.instances).toHaveLength(1)
+        act(() => {
+            window.dispatchEvent(new Event('online'))
+            document.dispatchEvent(new Event('visibilitychange'))
+        })
+        expect(FakeEventSource.instances).toHaveLength(2)
+        expect(new URL(FakeEventSource.instances[1]!.url).searchParams.get('lastEventId')).toBe('evt')
+        unmount()
     })
 
     it('reconnects on visibility resume when a heartbeat interval was missed', () => {
