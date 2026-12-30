@@ -21,6 +21,7 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi-allowed-schemes',
     // Data, drafts, history, last-used values
     'hapi.codexImportedSessions',
+    'hapi.native.dismissedQuestions:',
     'hapi.sessionReadState.v1:',
     'hapi.scratchlist.v1.',
     'hapi-recent-skills',
