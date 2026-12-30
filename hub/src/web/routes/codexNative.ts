@@ -205,7 +205,7 @@ export function createCodexNativeRoutes(
         c.json((await getService(c).call('model/list', { limit: 100 })) as NativeRecord)
     )
     app.get('/codex-native/threads/:id', async (c) =>
-        c.json((await getService(c).readThread(c.req.param('id'))) as NativeRecord)
+        c.json((await getService(c).readThread(c.req.param('id'), 'shared')) as NativeRecord)
     )
     app.get('/codex-native/threads/:id/active-turn', async (c) => {
         return c.json(await getService(c).turnControlState(c.req.param('id')))
@@ -216,7 +216,7 @@ export function createCodexNativeRoutes(
                 cursor: c.req.query('cursor'),
                 limit: limit(c.req.query('limit')),
                 sortDirection: c.req.query('sortDirection') === 'asc' ? 'asc' : 'desc',
-            })) as NativeRecord
+            }, 'shared')) as NativeRecord
         )
     )
     app.get('/codex-native/threads/:id/items/:itemId', async (c) => {
@@ -235,7 +235,7 @@ export function createCodexNativeRoutes(
             limit: z.number().int().min(1).max(100).default(50),
         }).strict().safeParse(await c.req.json().catch(() => null))
         if (!parsed.success) return c.json({ error: 'Invalid source history locator' }, 400)
-        return c.json(await getService(c).items(c.req.param('id'), parsed.data) as NativeRecord)
+        return c.json(await getService(c).items(c.req.param('id'), parsed.data, 'shared') as NativeRecord)
     })
     app.get('/codex-native/threads/:id/outline', async (c) => {
         let boundaries: unknown
@@ -256,7 +256,7 @@ export function createCodexNativeRoutes(
     app.get('/codex-native/threads/:id/queue', async (c) =>
         c.json(await getService(c).control(c.req.param('id'), 'thread/queue/list', {
             limit: limit(c.req.query('limit')), cursor: c.req.query('cursor'),
-        }) as NativeRecord)
+        }, 'shared') as NativeRecord)
     )
     app.post('/codex-native/threads/:id/queue/delete', async (c) => {
         const parsed = z.object({ queuedSubmissionId: z.string().min(1).max(500) }).strict().safeParse(await c.req.json().catch(() => null))
@@ -283,7 +283,7 @@ export function createCodexNativeRoutes(
         return c.json(await getService(c).settings(c.req.param('id'), parsed.data))
     })
     app.get('/codex-native/threads/:id/commands', async (c) =>
-        c.json(await getService(c).threadCommandState(c.req.param('id')))
+        c.json(await getService(c).threadCommandState(c.req.param('id'), 'shared'))
     )
     app.post('/codex-native/threads/:id/btw', async (c) => {
         const parsed = SideQuestionRequestSchema.safeParse(await c.req.json().catch(() => null))

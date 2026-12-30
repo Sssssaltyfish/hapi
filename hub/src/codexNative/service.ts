@@ -80,6 +80,12 @@ function canShareReader(method: string, params: unknown): boolean {
         default: return false
     }
 }
+// Identical history pages can share a result while still using a dedicated socket.
+function canShareThreadRead(method: string, params: unknown): boolean {
+    return (method === 'thread/read' && record(params).includeTurns === false) ||
+        method === 'thread/items/list' || method === 'thread/items/read' ||
+        method === 'thread/turns/list' || method === 'thread/queue/list'
+}
 type RecapResult = Extract<NativeCommandResult, { command: 'recap' }>
 type RecapRun = {
     controller: AbortController
@@ -131,8 +137,34 @@ export class NativeService {
     private disposed = false
     private reader?: Reader
     private activeReads = 0
+    // One service per endpoint and namespace. Invalidation detaches the group
+    // without canceling existing callers or retaining completed responses.
+    private readonly pendingReads = new Map<string, Map<string, Promise<unknown>>>()
+    private shareRead<T>(threadId: string, key: string, read: () => Promise<T>): Promise<T> {
+        const group = this.pendingReads.get(threadId) ?? new Map<string, Promise<unknown>>()
+        const pending = group.get(key)
+        if (pending) return pending as Promise<T>
+        this.pendingReads.set(threadId, group)
+        const result = read().finally(() => {
+            group.delete(key)
+            if (!group.size && this.pendingReads.get(threadId) === group) this.pendingReads.delete(threadId)
+        })
+        group.set(key, result)
+        return result
+    }
+    private async mutate<T>(threadId: string, write: () => Promise<T>): Promise<T> {
+        this.pendingReads.delete(threadId)
+        try {
+            return await write()
+        } finally {
+            // Reads started during a write may still reflect the previous state,
+            // even if the daemon applied the write and its reply was lost.
+            this.pendingReads.delete(threadId)
+        }
+    }
     dispose(): void {
         this.disposed = true
+        this.pendingReads.clear()
         this.sideQuestions.dispose()
         for (const run of this.recapRuns.values()) run.controller.abort()
         this.invalidateDesktopWorkspaces()
@@ -185,7 +217,15 @@ export class NativeService {
         const client = this.createConnection(maxPayload)
         this.connections.add(client)
         client.listeners.add((event) => {
-            if (event.method === 'hapi/disconnected') this.connections.delete(client)
+            if (event.method === 'hapi/disconnected') {
+                this.connections.delete(client)
+                return
+            }
+            if (!this.pendingReads.size) return
+            const params = record(event.params)
+            const id = text(params.threadId) ?? text(record(params.thread).id) ?? text(record(params.params).threadId)
+            if (id) this.pendingReads.delete(id)
+            else this.pendingReads.clear()
         })
         return client
     }
@@ -201,6 +241,12 @@ export class NativeService {
         )
     }
     async call(method: string, params: unknown, deadline?: number, maxPayload?: number): Promise<unknown> {
+        const threadId = text(record(params).threadId)
+        if (threadId && (method.startsWith('thread/') || method.startsWith('turn/')) && !canShareThreadRead(method, params))
+            return this.mutate(threadId, () => this.dispatch(method, params, deadline, maxPayload))
+        return this.dispatch(method, params, deadline, maxPayload)
+    }
+    private async dispatch(method: string, params: unknown, deadline?: number, maxPayload?: number): Promise<unknown> {
         if (deadline !== undefined)
             return this.withConnection((client) => client.request(method, params), deadline, maxPayload)
         if (maxPayload === undefined && canShareReader(method, params)) return this.read(method, params)
@@ -242,7 +288,10 @@ export class NativeService {
         reader.client.listeners.add(event => {
             if (event.method !== 'hapi/request' && event.method !== 'hapi/disconnected') return
             clearTimeout(reader.idle)
-            if (this.reader === reader) this.reader = undefined
+            if (this.reader === reader) {
+                this.reader = undefined
+                this.pendingReads.clear()
+            }
             if (event.method === 'hapi/request') {
                 // The daemon may broadcast auth refreshes to every client. Never
                 // answer from a reader. Let the last in-flight read close it.
@@ -277,9 +326,9 @@ export class NativeService {
             client.close()
         }
     }
-    async readThread(threadId: string): Promise<unknown> {
+    async readThread(threadId: string, mode?: 'shared'): Promise<unknown> {
         try {
-            return await this.call('thread/read', { threadId, includeTurns: false })
+            return await this.control(threadId, 'thread/read', { includeTurns: false }, mode)
         } catch (error) {
             // A newly created empty thread may not have a rollout yet. Its creating
             // connection owns the live native metadata until first input is accepted.
@@ -319,9 +368,10 @@ export class NativeService {
     }
     private async resumeThread(client: NativeConnection, threadId: string) {
         if (await this.desktopAccess?.(threadId)) await this.loadedDesktopThread(client, threadId)
-        return client.request('thread/resume', { threadId, excludeTurns: true })
+        return this.mutate(threadId, () => client.request('thread/resume', { threadId, excludeTurns: true }))
     }
     detachDesktopThread(threadId: string): void {
+        this.pendingReads.delete(threadId)
         const entry = this.subscriptions.get(threadId)
         if (!entry) return
         clearTimeout(entry.timer)
@@ -335,9 +385,9 @@ export class NativeService {
     subscribeCatalog(listener: (event: NativeEvent) => void, observer?: NativeCatalogObserver): Promise<() => void> {
         return this.catalogEvents.subscribe(listener, observer)
     }
-    async items(threadId: string, params: NativeRecord): Promise<unknown> {
+    async items(threadId: string, params: NativeRecord, mode?: 'shared'): Promise<unknown> {
         try {
-            return await this.control(threadId, 'thread/items/list', params)
+            return await this.control(threadId, 'thread/items/list', params, mode)
         } catch (error) {
             const empty = this.subscriptions.get(threadId)?.empty
             if (
@@ -351,14 +401,14 @@ export class NativeService {
         }
     }
     outline(threadId: string, cursor: string | null, stopIds?: string[]) {
-        return nativeOutlinePage((params) => this.control(threadId, 'thread/turns/list', params), cursor, stopIds)
+        return nativeOutlinePage((params) => this.control(threadId, 'thread/turns/list', params, 'shared'), cursor, stopIds)
     }
     turnContext(threadId: string, turnId: string, itemId: string) {
-        return nativeTurnContext((params) => this.items(threadId, params), turnId, itemId)
+        return nativeTurnContext((params) => this.items(threadId, params, 'shared'), turnId, itemId)
     }
 
     item(threadId: string, turnId: string, itemId: string) {
-        return nativeItemLookup(params => this.control(threadId, 'thread/items/read', params), turnId, itemId)
+        return nativeItemLookup(params => this.control(threadId, 'thread/items/read', params, 'shared'), turnId, itemId)
     }
     isCreatingEmpty(threadId: string): boolean {
         const entry = this.subscriptions.get(threadId)
@@ -402,6 +452,7 @@ export class NativeService {
                     event.method === 'hapi/disconnected' &&
                     this.subscriptions.get(threadId) === entry
                 ) {
+                    this.pendingReads.delete(threadId)
                     clearTimeout(entry.timer)
                     this.subscriptions.delete(threadId)
                 }
@@ -410,11 +461,11 @@ export class NativeService {
             if (initial) {
                 entry.empty = false
                 try {
-                    response.queued = await client.request('thread/queue/add', {
+                    response.queued = await this.mutate(threadId, () => client.request('thread/queue/add', {
                         threadId,
                         clientUserMessageId: initial.clientId,
                         input: [{ type: 'text', text: initial.text, text_elements: [] }],
-                    })
+                    }))
                 } catch (error) {
                     response.initialMessageError =
                         error instanceof Error ? error.message : String(error)
@@ -465,7 +516,7 @@ export class NativeService {
             // The installed name API has no compare-and-set option. Recheck
             // the daemon's name immediately before writing, like Desktop.
             if (current.id === threadId && !text(current.name)?.trim() && !run.signal.aborted) {
-                entry.autoTitleWrite = client.request('thread/name/set', { threadId, name })
+                entry.autoTitleWrite = this.mutate(threadId, () => client.request('thread/name/set', { threadId, name }))
                 await entry.autoTitleWrite
             }
         }).catch(() => {
@@ -724,6 +775,7 @@ export class NativeService {
                     event.method === 'hapi/disconnected' &&
                     this.subscriptions.get(threadId) === current
                 ) {
+                    this.pendingReads.delete(threadId)
                     clearTimeout(current.timer)
                     this.subscriptions.delete(threadId)
                 }
@@ -739,7 +791,10 @@ export class NativeService {
         entry.users++
         return entry
     }
-    async turnControlState(threadId: string): Promise<{ activeTurn: NativeRecord | null; interruptedTurnId?: string }> {
+    turnControlState(threadId: string) {
+        return this.shareRead(threadId, 'active-turn', () => this.readTurnControlState(threadId))
+    }
+    private async readTurnControlState(threadId: string): Promise<{ activeTurn: NativeRecord | null; interruptedTurnId?: string }> {
         const entry = this.subscriptions.get(threadId)
         if (entry?.empty) return { activeTurn: null }
         return this.withConnection(async client => {
@@ -760,9 +815,9 @@ export class NativeService {
         if (this.continuing.has(threadId)) return false
         this.continuing.add(threadId)
         try {
-            return await this.withConnection(client => supportsCodexContinuation(client.initialization?.userAgent)
+            return await this.mutate(threadId, () => this.withConnection(client => supportsCodexContinuation(client.initialization?.userAgent)
                 ? continueCodexTurn((method, params) => client.request(method, params), threadId, turnId)
-                : Promise.resolve(false))
+                : Promise.resolve(false)))
         } finally {
             this.continuing.delete(threadId)
         }
@@ -846,7 +901,12 @@ export class NativeService {
         }, delay)
         entry.timer.unref()
     }
-    async control(threadId: string, method: string, params: NativeRecord): Promise<unknown> {
+    async control(threadId: string, method: string, params: NativeRecord, mode?: 'shared'): Promise<unknown> {
+        // Only display reads opt in. Mutation preconditions and submission reconciliation always read afresh.
+        if (mode === 'shared' && canShareThreadRead(method, params)) {
+            const ordered = Object.fromEntries(Object.keys(params).sort().map(key => [key, params[key]]))
+            return this.shareRead(threadId, JSON.stringify([method, ordered]), () => this.call(method, { ...params, threadId }))
+        }
         if (method === 'thread/name/set') {
             const entry = this.subscriptions.get(threadId)
             if (entry?.autoTitle) {
@@ -944,7 +1004,11 @@ export class NativeService {
                 `Native retry was not confirmed; check the conversation before another attempt: ${error instanceof Error ? error.message : String(error)}`)
         }
     }
-    async threadCommandState(threadId: string) {
+    threadCommandState(threadId: string, mode?: 'shared') {
+        const read = () => this.readThreadCommandState(threadId)
+        return mode === 'shared' ? this.shareRead(threadId, 'commands', read) : read()
+    }
+    private async readThreadCommandState(threadId: string) {
         const entry = this.subscriptions.get(threadId)
         let snapshot: NativeRecord | null = null
         if (entry) {
@@ -1043,7 +1107,7 @@ export class NativeService {
                 )
             })
             void applied.catch(() => {})
-            await client.request('thread/settings/update', { ...patch, threadId })
+            await this.mutate(threadId, () => client.request('thread/settings/update', { ...patch, threadId }))
             const confirmed = await applied
             return { applied: confirmed }
         } finally {
@@ -1055,6 +1119,6 @@ export class NativeService {
     async reply(threadId: string, id: string, response: { result?: unknown; error?: unknown }): Promise<NativeReplyResult> {
         const entry = this.subscriptions.get(threadId)
         if (!entry) throw new Error('Open the native thread to answer its pending request')
-        return await entry.client.reply(id, threadId, response)
+        return this.mutate(threadId, () => entry.client.reply(id, threadId, response))
     }
 }

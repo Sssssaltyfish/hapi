@@ -171,6 +171,68 @@ test('parallel native reads share initialization and route out-of-order replies 
     }
 })
 
+test('only overlapping display reads with the same service, thread and page share a request', async () => {
+    const { service, timeline } = fixture()
+    const other = fixture()
+    const page = { limit: 16, sortDirection: 'desc' }
+    try {
+        await Promise.all([
+            service.items('a', page, 'shared'),
+            service.items('a', { sortDirection: 'desc', limit: 16 }, 'shared'),
+            service.items('a', { ...page, cursor: 'older' }, 'shared'),
+            service.items('b', page, 'shared'),
+            service.items('a', page), // Submission evidence must be independent.
+            other.service.items('a', page, 'shared'),
+        ])
+        expect(timeline).toEqual(Array(4).fill('thread/items/list'))
+        expect(other.timeline).toEqual(['thread/items/list'])
+        await service.items('a', page, 'shared')
+        expect(timeline).toHaveLength(5)
+
+        const refresh = () => Promise.all([service.turnControlState('a'), service.threadCommandState('a', 'shared')])
+        await Promise.all([refresh(), refresh()])
+        expect(timeline.slice(5).sort()).toEqual([
+            'collaborationMode/list', 'experimentalFeature/list', 'thread/read', 'thread/turns/list',
+        ])
+    } finally {
+        service.dispose()
+        other.service.dispose()
+    }
+})
+
+test('events and writes detach pending reads, and old failures cannot evict a newer request', async () => {
+    const reads: ReturnType<typeof Promise.withResolvers<unknown>>[] = []
+    const { service, clients, timeline } = fixture(client => {
+        const request = client.request.bind(client)
+        client.request = (method, params) => {
+            if (method !== 'thread/read') return request(method, params)
+            const next = Promise.withResolvers<unknown>()
+            reads.push(next)
+            return next.promise
+        }
+    })
+    const read = () => service.readThread('a', 'shared')
+    try {
+        const first = read()
+        clients[0].emit({ method: 'turn/started', params: { threadId: 'a' } })
+        const second = read()
+        reads[0].reject(new Error('read failed'))
+        await expect(first).rejects.toThrow('read failed')
+        const joined = read()
+        const write = () => service.control('a', 'turn/interrupt', { turnId: 't' })
+        const writes = Promise.all([write(), write()])
+        const during = read()
+        await writes
+        const after = read()
+        expect(timeline).toEqual(['turn/interrupt', 'turn/interrupt'])
+        expect(reads).toHaveLength(4)
+        reads.forEach((read, index) => read.resolve(index))
+        expect(await Promise.all([second, joined, during, after])).toEqual([1, 1, 2, 3])
+    } finally {
+        service.dispose()
+    }
+})
+
 test('a broadcast auth request drains existing reads without answering or reusing the old connection', async () => {
     let replies = 0
     const { service, clients } = fixture(client => {
