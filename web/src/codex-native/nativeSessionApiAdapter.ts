@@ -47,6 +47,7 @@ type AdapterState = {
     projectedRequests: ReturnType<typeof projectNativeItems>['requests']
 }
 type AdapterOptions = {
+    dismissAsyncQuestion?: (requestId: string) => void
     sessionId: string
     threadId: string
     getState: () => AdapterState
@@ -126,6 +127,8 @@ export function createNativeSessionApiAdapter(
     options: AdapterOptions
 ): NativeSessionApiAdapter {
     const { sessionId, threadId, getState, setSettingsError } = options
+    const sendingAnswers = new Map<string, Promise<unknown>>()
+    const dismissAsyncQuestion = options.dismissAsyncQuestion
     const nativeAction = (
         action: 'settings' | 'interrupt' | 'continue' | `requests/${string}`,
         payload: Record<string, unknown>
@@ -186,7 +189,11 @@ export function createNativeSessionApiAdapter(
             // A live update may have removed the question before this old form's
             // click is handled. Closing it does not send another answer.
             if (!Array.isArray(questions)) return
-            const answers = property === 'approvePermission' ? record(record(options).answers) : {}
+            if (property === 'denyPermission') {
+                dismissAsyncQuestion?.(requestId)
+                return
+            }
+            const answers = record(record(options).answers)
             const replies = questions.map(record).map((question) => {
                 const value = answers[String(question.id)]
                 const selected = Array.isArray(value) ? value : record(value).answers
@@ -195,13 +202,25 @@ export function createNativeSessionApiAdapter(
                     question: question.question,
                     answer: Array.isArray(selected) ? selected.map(String).join('\n') : '',
                 }
-            })
+            }).filter(reply => reply.answer.trim().length > 0)
+            if (!replies.length) return
+            const pending = sendingAnswers.get(requestId)
+            if (pending) {
+                await pending
+                return
+            }
             const expectedTurnId = nativeAsyncReplyTurn(thread.detail.activeTurn)
-            await target.codexNativeAction(threadId, 'messages', {
+            const sending = target.codexNativeAction(threadId, 'messages', {
                 text: `<send_user_message_question_reply>\n${JSON.stringify(replies)}\n</send_user_message_question_reply>`,
                 clientId: randomId(),
                 ...(expectedTurnId ? { expectedTurnId } : {}),
             })
+            sendingAnswers.set(requestId, sending)
+            try {
+                await sending
+            } finally {
+                sendingAnswers.delete(requestId)
+            }
             return
         }
         const request = thread.requests.find((value) => String(value.id) === requestId)

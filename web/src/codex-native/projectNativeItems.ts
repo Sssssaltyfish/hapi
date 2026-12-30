@@ -35,7 +35,8 @@ export function createNativeItemProjector() {
     return (
         entries: NativeItemEntry[], requests: NativeRequest[], canAnswerAsync?: boolean,
         observedReplies?: ReadonlyMap<string, string>, activeTurnId?: string,
-    ) => projectNativeItems(entries, requests, canAnswerAsync, observedReplies, activeTurnId, cache)
+        dismissed?: ReadonlySet<string>,
+    ) => projectNativeItems(entries, requests, canAnswerAsync, observedReplies, activeTurnId, cache, dismissed)
 }
 
 /** Presentation only. No native record is imported into HAPI storage. */
@@ -46,11 +47,14 @@ export function projectNativeItems(
     observedReplies: ReadonlyMap<string, string> = new Map(),
     activeTurnId?: string,
     cache?: ProjectionCache,
+    dismissed?: ReadonlySet<string>,
 ) {
     const messages: DecryptedMessage[] = []
     const pending: NonNullable<NonNullable<Session['agentState']>['requests']> = {}
     let replies: Map<string, string> | undefined
     const activeReasoning = latestActiveReasoning(entries, activeTurnId)
+    // Older turns remain readable, but their questions must never steer a newer turn.
+    const questionTurn = activeTurnId ?? entries.findLast(entry => entry.turnId)?.turnId
     const add = (id: string, timestamp: number, body: NativeRecord, user = false, localId = id) => {
         messages.push({
             id,
@@ -161,6 +165,8 @@ export function projectNativeItems(
                 )
                 const unanswered = questions.some((question) => !currentReplies.has(question.id))
                 const requestId = `native-async:${item.id}`
+                const actionable = unanswered && canAnswerAsync && !dismissed?.has(requestId) &&
+                    (!entry.turnId || entry.turnId === questionTurn)
                 const input = {
                     questions: unanswered
                         ? questions.filter((question) => !currentReplies.has(question.id))
@@ -172,11 +178,11 @@ export function projectNativeItems(
                     'request_user_input',
                     input,
                     { answers },
-                    !unanswered,
+                    !actionable,
                     entry.turnId,
                     end
                 )
-                if (unanswered && canAnswerAsync)
+                if (actionable)
                     pending[requestId] = {
                         tool: 'request_user_input',
                         toolCallId: requestId,

@@ -3,6 +3,7 @@ import { ApiClient } from '@/api/client'
 import { parseNativeQuestionReply } from '@/lib/nativeQuestionReply'
 import { createNativeSessionApiAdapter } from './nativeSessionApiAdapter'
 import { projectNativeItems } from './projectNativeItems'
+import { createQuestionDismissals } from './questionDismissals'
 import type { NativeRequest } from './types'
 
 it('sends only the chosen model when its cached effort is stale', async () => {
@@ -122,9 +123,34 @@ it('projects browser consent for the precise origin and honors only offered scop
     await expect(adapter.approvePermission('session', '9')).rejects.toThrow()
 })
 
-it('dismisses a Native async question with an empty reply and lets the current turn continue', async () => {
+it('keeps a dismissed Native question local across reloads and retires old turns', async () => {
+    const scope = { key: 'user', persistent: true }
+    const dismissals = createQuestionDismissals(scope, 'endpoint', 'thread')
+    const item = { turnId: 'old', item: { id: 'question', type: 'agentMessage', questions: [{ title: 'Continue?' }] } }
+    const request = 'native-async:question'
+    const codexNativeAction = vi.fn()
+    const adapter = createNativeSessionApiAdapter({ codexNativeAction } as unknown as ApiClient, {
+        sessionId: 'session', threadId: 'thread', setSettingsError: vi.fn(), dismissAsyncQuestion: dismissals.add,
+        getState: () => ({ model: null, projectedRequests: projectNativeItems([item], []).requests,
+            thread: { requests: [], detail: { activeTurn: null }, refreshDetail: vi.fn(), applySettings: vi.fn() } }),
+    })
+    await adapter.denyPermission('session', request, { decision: 'abort' })
+    await adapter.denyPermission('session', request)
+    expect(codexNativeAction).not.toHaveBeenCalled()
+    const restored = createQuestionDismissals(scope, 'endpoint', 'thread').read()
+    expect(restored.has(request)).toBe(true)
+    expect(createQuestionDismissals(scope, 'other', 'thread').read().has(request)).toBe(false)
+    const closed = projectNativeItems([item], [], true, undefined, undefined, undefined, restored)
+    expect(closed.requests[request]).toBeUndefined()
+    expect(closed.messages.some(message => message.id === request + ':result')).toBe(true)
+    expect(projectNativeItems([item], [], true, undefined, 'new').requests[request]).toBeUndefined()
+    expect(projectNativeItems([item, { turnId: 'new', item: { id: 'next', type: 'userMessage' } }], []).requests[request]).toBeUndefined()
+})
+
+it('sends only nonblank Native answers once during concurrent submits', async () => {
     const questionItem = { item: { id: 'question', type: 'agentMessage', questions: [{ title: 'Continue?', options: ['Yes'] }] } }
-    const projected = projectNativeItems([questionItem], [])
+    const mixed = { item: { ...questionItem.item, questions: [...questionItem.item.questions, { title: 'Skipped' }] } }
+    const projected = projectNativeItems([mixed], [])
     const codexNativeAction = vi.fn().mockResolvedValue({})
     const adapter = createNativeSessionApiAdapter({ codexNativeAction } as unknown as ApiClient, {
         sessionId: 'session', threadId: 'thread', setSettingsError: vi.fn(),
@@ -132,12 +158,16 @@ it('dismisses a Native async question with an empty reply and lets the current t
             thread: { requests: [], detail: { activeTurn: { id: 'turn', status: 'inProgress' } }, refreshDetail: vi.fn(), applySettings: vi.fn() } }),
     })
 
-    expect(projected.requests['native-async:question'].arguments).toMatchObject({ questions: [{ isOther: true }] })
-    await adapter.denyPermission('session', 'native-async:question', { decision: 'abort' })
+    const id = JSON.stringify(['request_user_input_async', 'question', 0])
+    const skipped = JSON.stringify(['request_user_input_async', 'question', 1])
+    await adapter.approvePermission('session', 'native-async:question', { answers: { [id]: ['  '] } })
+    expect(codexNativeAction).not.toHaveBeenCalled()
+    const submit = () => adapter.approvePermission('session', 'native-async:question', { answers: { [id]: ['Yes'], [skipped]: [] } })
+    await Promise.all([submit(), submit()])
     expect(codexNativeAction).toHaveBeenCalledExactlyOnceWith('thread', 'messages', expect.objectContaining({ expectedTurnId: 'turn' }))
     const text = codexNativeAction.mock.calls[0][2].text
     expect(parseNativeQuestionReply(text)).toEqual([{
-        questionItemId: JSON.stringify(['request_user_input_async', 'question', 0]), question: 'Continue?', answer: ''
+        questionItemId: id, question: 'Continue?', answer: 'Yes'
     }])
     const afterReply = projectNativeItems([questionItem, { item: { id: 'reply', type: 'userMessage', content: [{ type: 'text', text }] } }], [])
     expect(afterReply.requests['native-async:question']).toBeUndefined()

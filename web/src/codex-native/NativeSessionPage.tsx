@@ -12,6 +12,7 @@ import { createNativeItemProjector, projectNativeItems } from './projectNativeIt
 import { nativeReasoningMessageId, nativeReasoningParts } from './nativeReasoning'
 import { useNativeThread } from './useNativeThread'
 import { createNativeSessionApiAdapter } from './nativeSessionApiAdapter'
+import { createQuestionDismissals } from './questionDismissals'
 import { useNativeSuggestions } from './useNativeSuggestions'
 import { getConversationReadingPosition } from '@/lib/conversation-reading-position'
 import { getTimelineBlockSourceIds } from '@/lib/assistant-runtime'
@@ -106,6 +107,13 @@ function NativeSessionChat({
         commands: commandMenu,
     })
     const observedReplies = useRef(new Map<string, string>())
+    const [dismissals] = useState(() => createQuestionDismissals(
+        api.getConversationCacheScope?.(), native.endpointId, native.threadId
+    ))
+    const [dismissed, setDismissed] = useState(dismissals.read)
+    const dismissAsyncQuestion = useCallback((id: string) => {
+        setDismissed(dismissals.add(id))
+    }, [dismissals])
     for (const [id, answer] of nativeQuestionReplies(thread.items))
         observedReplies.current.set(id, answer)
     while (observedReplies.current.size > 300)
@@ -121,11 +129,12 @@ function NativeSessionChat({
             projectLiveItems(
                 thread.items,
                 thread.requests,
-                turnStateKnown,
+                turnStateKnown && thread.includesLiveTail,
                 observedReplies.current,
-                reasoningTurnId
+                reasoningTurnId,
+                dismissed
             ),
-        [projectLiveItems, thread.items, thread.requests, turnStateKnown, reasoningTurnId]
+        [projectLiveItems, thread.items, thread.requests, turnStateKnown, thread.includesLiveTail, reasoningTurnId, dismissed]
     )
     const [sending, setSending] = useState(false)
     const preview = useNativeSendPreview(thread.items, queue.items)
@@ -146,9 +155,10 @@ function NativeSessionChat({
     }, [thread.items])
     const [sendError, setSendError] = useState<ComposerSendError | null>(null)
     const [settingsError, setSettingsError] = useState<string | null>(null)
-    const revision = useRef({ items: thread.items, reasoningTurnId, value: 0 })
-    if (revision.current.items !== thread.items || revision.current.reasoningTurnId !== reasoningTurnId)
-        revision.current = { items: thread.items, reasoningTurnId, value: revision.current.value + 1 }
+    const revision = useRef({ items: thread.items, reasoningTurnId, dismissed, value: 0 })
+    if (revision.current.items !== thread.items || revision.current.reasoningTurnId !== reasoningTurnId ||
+        revision.current.dismissed !== dismissed)
+        revision.current = { items: thread.items, reasoningTurnId, dismissed, value: revision.current.value + 1 }
     const detail = record(thread.detail.thread)
     const settings = record(thread.detail.threadSettings ?? { ...detail, ...thread.detail })
     const effort = Object.hasOwn(settings, 'effort') ? settings.effort : settings.reasoningEffort
@@ -207,9 +217,10 @@ function NativeSessionChat({
             sessionId: session.id,
             threadId: native.threadId,
             getState: () => committedAdapterState.current,
+            dismissAsyncQuestion,
             setSettingsError,
         }),
-        [api, native.threadId, session.id]
+        [api, native.threadId, session.id, dismissAsyncQuestion]
     )
     return (
         <SessionChat
