@@ -1023,8 +1023,9 @@ const GenericResultView: ToolViewComponent = (props: ToolViewProps) => {
         return <ResultStatusPill text={placeholderForState(props.block)} />
     }
 
-    // Detect codex bash output format and render accordingly
-    if (typeof result === 'string') {
+    // Only legacy Codex commands use this envelope. An "Output:" line in a
+    // file or MCP result belongs to the payload and must not strip its prefix.
+    if (props.block.tool.name === 'CodexBash' && typeof result === 'string') {
         const parsed = parseCodexBashOutput(result)
         if (parsed) {
             return (
@@ -1083,7 +1084,7 @@ const AgyPtcResultView: ToolViewComponent = (props) => {
     if (result === undefined || result === null) return <ResultStatusPill text={placeholderForState(props.block)} />
     // PTC print()/return output is program output, not assistant Markdown.
     // Keep error text, JSON and paging instructions exactly as received.
-    const text = extractTextFromResult(result)
+    const text = typeof result === 'string' ? result : extractTextFromResult(result)
     const hasStructured = isObject(result) && Object.hasOwn(result, 'structuredContent')
     const structured = isObject(result) ? result.structuredContent : undefined
     return <div className="flex min-w-0 flex-col gap-2">

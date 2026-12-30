@@ -64,6 +64,21 @@ describe('CodexPatch', () => {
         expect(dialog.getByText('removed content')).toHaveAttribute('data-hapi-old-line', '1')
     })
 
+    it('defers multi-file patches that cannot fit inline until opening details', () => {
+        let reads = 0
+        const changes = Array.from({ length: 4 }, (_, i) => ({
+            path: `file-${i}.ts`,
+            get diff() {
+                reads++
+                return diff
+            },
+        }))
+        renderPatch(changes)
+        expect(reads).toBe(0)
+        fireEvent.click(screen.getByRole('button', { name: /Apply changes/ }))
+        expect(within(screen.getByRole('dialog')).getAllByText('const retries = 3;')).toHaveLength(4)
+    })
+
     it('opens path-only details when no diff was supplied', () => {
         renderPatch({ [path]: { type: 'update' } })
         fireEvent.click(screen.getByRole('button', { name: /Apply changes/ }))

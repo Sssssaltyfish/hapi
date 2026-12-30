@@ -24,7 +24,7 @@ import { formatDuration, formatMessageTimestampTitle } from '@/chat/presentation
 import { isPlanProposalTool, isTerminalToolBlock } from '@/chat/toolGroups'
 import type { TerminalToolDisplayMode } from '@/hooks/useToolDisplayPreferences'
 import { usePointerFocusRing } from '@/hooks/usePointerFocusRing'
-import { getInputStringAny, truncate } from '@/lib/toolInputUtils'
+import { getInputStringAny, getTerminalCommand, truncate } from '@/lib/toolInputUtils'
 import { resolveToolNameAlias } from '@/components/ToolCard/toolNameAliases'
 import { cn } from '@/lib/utils'
 import { useTranslation } from '@/lib/use-translation'
@@ -337,11 +337,8 @@ function renderToolInput(block: ToolCallBlock, surface: 'inline' | 'dialog' = 'i
         return <MarkdownRenderer content={input.prompt} />
     }
 
-    const commandArray = isObject(input) && Array.isArray(input.command) ? input.command : null
     if (isTerminalToolBlock(block)) {
-        const cmd = Array.isArray(commandArray)
-            ? commandArray.filter((part) => typeof part === 'string').join(' ')
-            : getInputStringAny(input, ['command', 'cmd'])
+        const cmd = getTerminalCommand(input)
         if (cmd) {
             return <CodeBlock code={cmd} language="bash" title="Command" collapseLongContent={collapseLongContent} {...codeBlockSurfaceProps} />
         }

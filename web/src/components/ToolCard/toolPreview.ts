@@ -1,8 +1,7 @@
-import { isObject } from '@hapi/protocol'
 import { codexPatchFiles, isCodexPatchTool, patchStats } from './codexPatch'
 import type { ChatToolCall } from '@/chat/types'
 import type { ToolPresentation } from './knownTools'
-import { getInputStringAny } from '@/lib/toolInputUtils'
+import { getInputStringAny, getTerminalCommand } from '@/lib/toolInputUtils'
 
 const FILE_OPERATIONS = new Set(['Read', 'Edit', 'Write', 'MultiEdit', 'LS', 'Glob', 'Grep', 'NotebookRead', 'NotebookEdit'])
 
@@ -12,17 +11,8 @@ function oneLine(value: string): string {
 
 /** Preview invocation data before narration, using the shared tool presentation as fallback. */
 export function getMinimalToolPreview(tool: Pick<ChatToolCall, 'name' | 'input'>, presentation: Pick<ToolPresentation, 'title' | 'subtitle'>): string {
-    const command = getInputStringAny(tool.input, ['command', 'cmd', 'commandLine', 'command_line'])
+    const command = getTerminalCommand(tool.input)
     if (command?.trim()) return oneLine(command)
-    if (isObject(tool.input)) {
-        for (const key of ['command', 'cmd']) {
-            const argv = tool.input[key]
-            if (Array.isArray(argv) && argv.length > 0 && argv.every(part => typeof part === 'string')) {
-                const preview = oneLine(argv.join(' '))
-                if (preview) return preview
-            }
-        }
-    }
 
     const path = getInputStringAny(tool.input, ['file_path', 'path', 'filePath', 'file', 'notebook_path'])
     const query = getInputStringAny(tool.input, ['pattern', 'query'])

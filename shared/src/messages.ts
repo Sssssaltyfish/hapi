@@ -828,7 +828,7 @@ export type NotifySummary = {
  * inside a JSON string value does not steal the match from the real footer.
  */
 type NotifySummaryLineMatch = {
-    jsonPart: string
+    summary: NotifySummary
     start: number
 }
 
@@ -859,11 +859,8 @@ function matchNotifySummaryLine(line: string): NotifySummaryLineMatch | null {
     for (const idx of eligibleTokenStarts(line)) {
         const jsonPart = line.slice(idx + NOTIFY_SUMMARY_PREFIX.length).trim()
         if (!jsonPart.startsWith('{') || !jsonPart.endsWith('}')) continue
-        try {
-            if (isObject(JSON.parse(jsonPart))) return { jsonPart, start: idx }
-        } catch {
-            // Try the next occurrence (e.g. token mentioned inside a value).
-        }
+        const summary = parseNotifySummaryJson(jsonPart)
+        if (summary) return { summary, start: idx }
     }
     return null
 }
@@ -909,13 +906,7 @@ function visibleTextBefore(last: LastLine, start: number): string {
     return visibleLines.join('\n').trimEnd()
 }
 
-type NotifySummaryMatch = {
-    lines: string[]
-    lastIdx: number
-    line: string
-    match: NotifySummaryLineMatch
-    summary: NotifySummary
-}
+type NotifySummaryMatch = LastLine & NotifySummaryLineMatch
 
 function findNotifySummary(text: string): NotifySummaryMatch | null {
     const last = lastNonEmptyLine(text)
@@ -924,10 +915,7 @@ function findNotifySummary(text: string): NotifySummaryMatch | null {
     const match = matchNotifySummaryLine(last.line)
     if (match === null) return null
 
-    const summary = parseNotifySummaryJson(match.jsonPart)
-    if (summary === null) return null
-
-    return { ...last, match, summary }
+    return { ...last, ...match }
 }
 
 /** Why an attempted footer failed to parse. */
@@ -1001,9 +989,8 @@ function classifyNearMiss(jsonPart: string): NotifySummaryNearMissReason {
 
 type NearMissMatch = NotifySummaryNearMiss & { start: number }
 
+/** Only called after the strict match failed. */
 function matchNearMissLine(line: string): NearMissMatch | null {
-    if (matchNotifySummaryLine(line) !== null) return null
-
     for (const start of eligibleTokenStarts(line)) {
         const jsonPart = line.slice(start + NOTIFY_SUMMARY_PREFIX.length).trim()
         // A bare token with no payload is prose, not an attempted footer.
@@ -1034,6 +1021,7 @@ export function detectNotifySummaryNearMiss(text: unknown): NotifySummaryNearMis
     const last = lastNonEmptyLine(text)
     if (last === null) return null
 
+    if (matchNotifySummaryLine(last.line)) return null
     const match = matchNearMissLine(last.line)
     if (match === null) return null
 
@@ -1084,7 +1072,7 @@ export function splitNotifySummary(text: unknown): NotifySummaryDisplay | null {
     if (found === null) return null
 
     return {
-        visibleText: visibleTextBefore(found, found.match.start),
+        visibleText: visibleTextBefore(found, found.start),
         summary: found.summary
     }
 }

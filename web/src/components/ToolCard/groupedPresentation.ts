@@ -1,7 +1,6 @@
 import { getToolGroupActionKind, type ToolGroupBlock } from '@/chat/toolGroups'
 import type { ToolCallBlock } from '@/chat/types'
-import { isCodexExplorationTool } from '@/chat/codexCommandPresentation'
-import { getInputStringAny } from '@/lib/toolInputUtils'
+import { getInputStringAny, getTerminalCommand } from '@/lib/toolInputUtils'
 
 type Translator = (key: string, params?: Record<string, string | number>) => string
 
@@ -67,18 +66,6 @@ function getSearchCommandPattern(command: string): string | null {
     return null
 }
 
-function getCommandText(input: unknown): string | null {
-    const direct = getInputStringAny(input, ['command', 'cmd'])
-    if (direct) return direct
-
-    if (!input || typeof input !== 'object') return null
-    const command = (input as { command?: unknown }).command
-    if (!Array.isArray(command)) return null
-
-    const parts = command.filter((part): part is string => typeof part === 'string' && part.length > 0)
-    return parts.length > 0 ? parts.join(' ') : null
-}
-
 function getIntentLabel(intent: GroupedSummaryIntent, t: Translator): string {
     switch (intent) {
         case 'inspect-files':
@@ -100,13 +87,13 @@ function getIntentLabel(intent: GroupedSummaryIntent, t: Translator): string {
 
 export function inferGroupedSummaryIntent(tool: ToolCallBlock): GroupedSummaryIntent {
     const kind = getToolGroupActionKind(tool)
-    const command = getCommandText(tool.tool.input)
 
     if (kind === 'read') return 'inspect-files'
     if (kind === 'search') return 'search-content'
     if (kind === 'mutation') return 'modify-files'
     if (kind === 'web') return 'open-web'
     if (kind === 'command') {
+        const command = getTerminalCommand(tool.tool.input)
         if (command && FILE_INSPECTION_COMMAND_RE.test(command)) {
             return 'inspect-files'
         }
@@ -119,38 +106,32 @@ export function inferGroupedSummaryIntent(tool: ToolCallBlock): GroupedSummaryIn
     return 'generic-tool'
 }
 
-function getPrimaryIntent(block: ToolGroupBlock): GroupedSummaryIntent {
-    const counts = new Map<GroupedSummaryIntent, number>()
-    const order: GroupedSummaryIntent[] = []
-
+function getPrimaryIntent(block: ToolGroupBlock) {
+    const groups = new Map<GroupedSummaryIntent, ToolCallBlock[]>()
     for (const tool of block.tools) {
         const intent = inferGroupedSummaryIntent(tool)
-        if (!counts.has(intent)) {
-            order.push(intent)
-        }
-        counts.set(intent, (counts.get(intent) ?? 0) + 1)
+        const group = groups.get(intent)
+        if (group) group.push(tool)
+        else groups.set(intent, [tool])
     }
 
+    // Map preserves the first-seen intent on ties.
     let primary: GroupedSummaryIntent = 'generic-tool'
-    let maxCount = -1
-
-    for (const intent of order) {
-        const count = counts.get(intent) ?? 0
-        if (count > maxCount) {
+    let matching: ToolCallBlock[] = []
+    for (const [intent, tools] of groups) {
+        if (tools.length > matching.length) {
             primary = intent
-            maxCount = count
+            matching = tools
         }
     }
-
-    return primary
+    return { primary, matching }
 }
 
-function formatSpecificIntentTitle(block: ToolGroupBlock, intent: GroupedSummaryIntent, t: Translator): string | null {
-    const matching = block.tools.filter((tool) => inferGroupedSummaryIntent(tool) === intent)
-    const described = matching
-        .map((tool) => safeGroupedLabelValue(tool.tool.description))
-        .find((value): value is string => value !== null)
-    if (described) return described
+function formatSpecificIntentTitle(matching: ToolCallBlock[], intent: GroupedSummaryIntent, t: Translator): string | null {
+    for (const tool of matching) {
+        const described = safeGroupedLabelValue(tool.tool.description)
+        if (described) return described
+    }
 
     if (intent === 'inspect-files' || intent === 'modify-files') {
         for (const tool of matching) {
@@ -161,7 +142,7 @@ function formatSpecificIntentTitle(block: ToolGroupBlock, intent: GroupedSummary
                 })
             }
             if (intent === 'inspect-files') {
-                const command = getCommandText(tool.tool.input)
+                const command = getTerminalCommand(tool.tool.input)
                 const commandTarget = command ? getInspectionCommandTarget(command) : null
                 if (commandTarget) return t('toolGroup.friendly.inspectTarget', { target: basename(commandTarget) })
             }
@@ -172,7 +153,7 @@ function formatSpecificIntentTitle(block: ToolGroupBlock, intent: GroupedSummary
         for (const tool of matching) {
             const pattern = safeGroupedLabelValue(getInputStringAny(tool.tool.input, ['pattern', 'query']))
             if (pattern) return t('toolGroup.friendly.searchTarget', { target: pattern })
-            const command = getCommandText(tool.tool.input)
+            const command = getTerminalCommand(tool.tool.input)
             const commandPattern = command ? getSearchCommandPattern(command) : null
             if (commandPattern) return t('toolGroup.friendly.searchTarget', { target: commandPattern })
         }
@@ -180,7 +161,7 @@ function formatSpecificIntentTitle(block: ToolGroupBlock, intent: GroupedSummary
 
     if (intent === 'run-project-command') {
         for (const tool of matching) {
-            const command = safeGroupedLabelValue(getCommandText(tool.tool.input))
+            const command = safeGroupedLabelValue(getTerminalCommand(tool.tool.input))
             if (command && SAFE_PROJECT_COMMAND_RE.test(command)) {
                 return t('toolGroup.friendly.runTarget', { target: command })
             }
@@ -198,8 +179,8 @@ export function formatGroupedHeaderTitle(block: ToolGroupBlock, t: Translator): 
     }
     const activityTitle = safeGroupedLabelValue(block.activityTitle ?? null)
     if (activityTitle) return activityTitle
-    const primaryIntent = getPrimaryIntent(block)
-    const specificTitle = formatSpecificIntentTitle(block, primaryIntent, t)
+    const { primary: primaryIntent, matching } = getPrimaryIntent(block)
+    const specificTitle = formatSpecificIntentTitle(matching, primaryIntent, t)
     if (specificTitle) return specificTitle
     if (primaryIntent === 'generic-tool') {
         return t('toolGroup.title')

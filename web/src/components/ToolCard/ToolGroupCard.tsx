@@ -5,7 +5,7 @@ import { getCodexCommandActions, type CodexCommandAction } from '@/chat/codexCom
 import type { SessionMetadataSummary } from '@/types/api'
 import { useHappyChatContext, useToolGroupExpansionState } from '@/components/AssistantChat/context'
 import { EventMessage } from '@/components/AssistantChat/messages/EventMessage'
-import { getBrowserCompletionTitle } from '@/chat/browserCompletion'
+import { getBlockBrowserTitle } from '@/chat/assistantText'
 import { BrowserCompletion } from '@/components/AssistantChat/messages/BrowserCompletion'
 import { useResponseAnnotationSession } from '@/components/AssistantChat/ResponseAnnotationSession'
 import { ReasoningCard, ReasoningPreview } from '@/components/assistant-ui/ReasoningCard'
@@ -402,7 +402,7 @@ export function ToolGroupCard(props: {
                                             data-hapi-response-part-id={source?.partId}
                                             data-hapi-response-turn-id={source?.turnId}
                                         >
-                                            <BrowserCompletion title={getBrowserCompletionTitle(entry.text) ?? entry.text} />
+                                            <BrowserCompletion title={getBlockBrowserTitle(entry) ?? entry.text} />
                                         </div>
                                     )
                                 }

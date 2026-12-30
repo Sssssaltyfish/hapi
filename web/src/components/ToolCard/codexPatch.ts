@@ -34,9 +34,13 @@ function patchFile(path: string, change: unknown): PatchFile {
     return file
 }
 
-// Header lookup is also used for closed groups. Avoid diffing file contents there.
-export function patchEntries(input: unknown): Array<[string, unknown]> {
-    if (!isObject(input)) return []
+type PatchData = { entries: Array<[string, unknown]>; files?: PatchFile[] }
+
+// Tool updates replace the input. Share its lazy diff across previews and dialogs
+// without retaining inputs after their messages leave the session window.
+const patchData = new WeakMap<object, PatchData>()
+
+function readEntries(input: Record<string, unknown>): Array<[string, unknown]> {
     if (Array.isArray(input.changes)) {
         return input.changes.flatMap<[string, unknown]>(change => isObject(change) && typeof change.path === 'string' && change.path
             ? [[change.path, change]] : [])
@@ -44,9 +48,29 @@ export function patchEntries(input: unknown): Array<[string, unknown]> {
     return isObject(input.changes) ? Object.entries(input.changes) : []
 }
 
+function getPatchData(input: Record<string, unknown>): PatchData {
+    let data = patchData.get(input)
+    if (!data) {
+        data = { entries: readEntries(input) }
+        patchData.set(input, data)
+    }
+    return data
+}
+
+// Header lookup is also used for closed groups. Avoid diffing file contents there.
+export function patchEntries(input: unknown): Array<[string, unknown]> {
+    return isObject(input) ? getPatchData(input).entries : []
+}
+
 export function codexPatchFiles(input: unknown): PatchFile[] {
     if (!isObject(input)) return []
-    if (isObject(input.changes)) return patchEntries(input).map(([path, change]) => patchFile(path, change))
+    const data = getPatchData(input)
+    return data.files ??= isObject(input.changes)
+        ? data.entries.map(([path, change]) => patchFile(path, change))
+        : parseUnifiedDiff(input)
+}
+
+function parseUnifiedDiff(input: Record<string, unknown>): PatchFile[] {
     if (typeof input.unified_diff !== 'string' || !input.unified_diff) return []
     const files = parseFileDiffs(input.unified_diff)
     if (!files.length) return [{ path: '', kind: 'update', raw: input.unified_diff }]

@@ -2,12 +2,12 @@ import { isObject } from '@hapi/protocol'
 import { getLiveReasoningStreamId } from '@hapi/protocol/messages'
 import type { DecryptedMessage } from '@/types/api'
 import { isAgentActivityEvent, type AgentEventBlock, type AgentReasoningBlock, type AgentTextBlock, type ChatBlock, type RoundSummary, type ToolCallBlock } from '@/chat/types'
-import { getBrowserCompletionTitle } from '@/chat/browserCompletion'
+import { getBlockBrowserTitle } from '@/chat/assistantText'
 import { getCodexCommandActions, isCodexExplorationTool } from '@/chat/codexCommandPresentation'
 import { isSubagentToolName } from '@/chat/subagentTool'
 import { isAskUserQuestionToolName } from '@/components/ToolCard/askUserQuestion'
 import { isRequestUserInputToolName } from '@/components/ToolCard/requestUserInput'
-import { getInputStringAny } from '@/lib/toolInputUtils'
+import { getInputStringAny, getTerminalCommand } from '@/lib/toolInputUtils'
 import { isAgyPtcToolName } from '@/chat/agyPtc'
 import { claudeTaskSummary } from '@/chat/claudeTasks'
 import { resolveToolNameAlias } from '@/components/ToolCard/toolNameAliases'
@@ -180,18 +180,6 @@ function pushUnique(target: string[], value: string | null): void {
     target.push(value)
 }
 
-function normalizeCommandInput(input: unknown): string | null {
-    const direct = getInputStringAny(input, ['command', 'cmd'])
-    if (direct) return direct
-
-    if (!input || typeof input !== 'object') return null
-    const command = (input as { command?: unknown }).command
-    if (!Array.isArray(command)) return null
-
-    const parts = command.filter((part): part is string => typeof part === 'string' && part.length > 0)
-    return parts.length > 0 ? parts.join(' ') : null
-}
-
 export function getToolGroupActionKind(block: ToolCallBlock): ToolGroupActionKind {
     if (isAgyPtcToolName(block.tool.name)) return 'other'
     const codexActions = getCodexCommandActions(block)
@@ -247,7 +235,7 @@ function getPrimaryOtherTarget(block: ToolCallBlock): string | null {
     const searchTarget = getPrimarySearchTarget(block)
     if (searchTarget) return searchTarget
 
-    const commandTarget = normalizeCommandInput(block.tool.input)
+    const commandTarget = getTerminalCommand(block.tool.input)
     if (commandTarget) return commandTarget
 
     const urlTarget = getPrimaryUrlTarget(block)
@@ -295,7 +283,7 @@ function summarizeToolGroup(tools: ToolCallBlock[]): ToolGroupSummary {
             continue
         }
         if (kind === 'command') {
-            pushUnique(commandTargets, normalizeCommandInput(tool.tool.input))
+            pushUnique(commandTargets, getTerminalCommand(tool.tool.input))
             continue
         }
         if (kind === 'web') {
@@ -394,7 +382,7 @@ function getGroupingEntry(block: ChatBlock, groupingMode: ToolGroupingMode | und
             if (block.tool.name === 'CodexReasoning') return groupReasoning && !isInteractiveToolBlock(block) ? block : null
             return isEligibleForToolGrouping(block, groupingMode) ? block : null
         case 'agent-reasoning': return groupReasoning ? block : null
-        case 'agent-text': return getBrowserCompletionTitle(block.text) ? block : null
+        case 'agent-text': return getBlockBrowserTitle(block) ? block : null
         case 'agent-event': return isAgentActivityEvent(block.event) ? block : null
         case 'user-text':
         case 'cli-output':

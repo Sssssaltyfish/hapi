@@ -1,23 +1,30 @@
-import { useMemo } from 'react'
 import { CodeBlock } from '@/components/CodeBlock'
 import { DiffInlineView, DiffView } from '@/components/DiffView'
-import { codexPatchFiles } from '../codexPatch'
+import { codexPatchFiles, patchEntries } from '../codexPatch'
 import { cn } from '@/lib/utils'
 import type { ToolViewProps } from './_all'
 import { resolveDisplayPath } from '@/utils/path'
 
+const MAX_INLINE_FILES = 3
+
 export function CodexPatchView({ block, metadata, surface, className }: ToolViewProps) {
-    const files = useMemo(() => codexPatchFiles(block.tool.input), [block.tool.input])
     const dialog = surface === 'dialog'
+    if (!dialog && patchEntries(block.tool.input).length > MAX_INLINE_FILES) return null
+    const files = codexPatchFiles(block.tool.input)
     // Preview only complete, short diffs. File summaries belong in the details.
     if (!dialog) {
-        if (!files.length || files.length > 3) return null
+        if (!files.length || files.length > MAX_INLINE_FILES) return null
         let lines = 0
         for (const { diff } of files) {
             if (!diff?.sections.length) return null
             for (const section of diff.sections) {
                 lines += section.lines.length
-                if (lines >= 50 || section.lines.join('').length >= 2000) return null
+                if (lines >= 50) return null
+                let chars = 0
+                for (const line of section.lines) {
+                    chars += line.length
+                    if (chars >= 2000) return null
+                }
             }
         }
     }

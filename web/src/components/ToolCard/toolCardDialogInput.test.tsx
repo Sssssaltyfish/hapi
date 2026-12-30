@@ -119,6 +119,15 @@ describe('ToolDetailDialogContent — shell input rendering', () => {
         expect(screen.getByText('cat README.md')).toBeTruthy()
     })
 
+    it.each([{ cmd: ['git', 'status'] }, { commandLine: 'git status' }, { command_line: 'git status' }])(
+        'renders shell inputs recognized by minimal previews as commands in details (%j)',
+        input => {
+            renderWithI18n(<ToolDetailDialogContent block={makeBlock({ input })} metadata={null} />)
+            expect(screen.getByText('Command')).toBeTruthy()
+            expect(screen.getByText('git status')).toBeTruthy()
+        }
+    )
+
     it('still renders raw JSON for non-shell tools', () => {
         const { container } = renderWithI18n(
             <ToolDetailDialogContent

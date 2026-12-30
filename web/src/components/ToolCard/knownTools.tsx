@@ -5,7 +5,7 @@ import { AlertTriangleIcon, BulbIcon, ClipboardIcon, EyeIcon, FileDiffIcon, Glob
 import type { ChecklistItem } from '@/components/ToolCard/checklist'
 import { extractTodoChecklist, extractUpdatePlanChecklist } from '@/components/ToolCard/checklist'
 import { basename, resolveDisplayPath } from '@/utils/path'
-import { getInputStringAny, truncate } from '@/lib/toolInputUtils'
+import { getInputStringAny, getTerminalCommand, truncate } from '@/lib/toolInputUtils'
 import { patchEntries } from '@/components/ToolCard/codexPatch'
 import { getGoalToolName } from '@/components/ToolCard/goalTools'
 import { claudeTaskLabels, claudeTaskSummary } from '@/chat/claudeTasks'
@@ -66,16 +66,7 @@ export function formatTerminalCommandTitle(command: string | null): string | nul
 
 type Translator = (key: string, params?: Record<string, string | number>) => string
 
-function getTerminalCommand(input: unknown): string | null {
-    const command = getInputStringAny(input, ['command', 'cmd'])
-    if (command) return command
-    if (!isObject(input) || !Array.isArray(input.command)) return null
-    const parts = input.command.filter((part): part is string => typeof part === 'string')
-    return parts.length > 0 ? parts.join(' ') : null
-}
-
-function getTerminalTitle(opts: ToolOpts): string {
-    const command = getTerminalCommand(opts.input)
+function getTerminalTitle(opts: ToolOpts, command = getTerminalCommand(opts.input)): string {
     // A description that merely repeats the tool name carries no information:
     // ACP titles can be the bare tool id ("bash") or the raw command.
     const description = getInputStringAny(opts.input, ['description'])
@@ -87,9 +78,9 @@ function getTerminalTitle(opts: ToolOpts): string {
     return 'Terminal'
 }
 
-function getTerminalSubtitle(opts: ToolOpts): string | null {
+function getTerminalSubtitle(opts: ToolOpts, title: string): string | null {
     const command = getTerminalCommand(opts.input)
-    return command === getTerminalTitle(opts) ? null : command
+    return command === title ? null : command
 }
 
 export type ToolPresentation = {
@@ -214,7 +205,7 @@ const taskPresentations = Object.fromEntries(Object.entries(claudeTaskLabels).ma
 export const knownTools: Record<string, {
     icon: (opts: ToolOpts) => ReactNode
     title: (opts: ToolOpts) => string
-    subtitle?: (opts: ToolOpts) => string | null
+    subtitle?: (opts: ToolOpts, title: string) => string | null
     minimal?: boolean | ((opts: ToolOpts) => boolean)
 }> = {
     AgyPTC: {
@@ -754,33 +745,35 @@ export function getToolPresentation(
     const known = knownTools[goalName ?? canonicalName]
     if (known) {
         const minimal = typeof known.minimal === 'function' ? known.minimal(opts) : (known.minimal ?? false)
+        const title = goalName && t ? t(`tool.goal.${goalName}`) : known.title({ ...opts, t })
         return {
             icon: known.icon(opts),
-            title: goalName && t ? t(`tool.goal.${goalName}`) : known.title({ ...opts, t }),
-            subtitle: known.subtitle ? known.subtitle(opts) : null,
+            title,
+            subtitle: known.subtitle ? known.subtitle(opts, title) : null,
             minimal
         }
     }
 
     // OpenCode v2 names running cards after the raw command ("ls"), so they
     // never match the alias table; the input shape is the only shell signal.
-    if (getTerminalCommand(opts.input)) {
+    const command = getTerminalCommand(opts.input)
+    if (command) {
+        const title = getTerminalTitle({ ...opts, t }, command)
         return {
             icon: <TerminalIcon className={DEFAULT_ICON_CLASS} />,
-            title: getTerminalTitle({ ...opts, t }),
-            subtitle: getTerminalSubtitle({ ...opts, t }),
+            title,
+            subtitle: command === title ? null : command,
             minimal: true
         }
     }
 
     const filePath = getInputStringAny(opts.input, ['file_path', 'path', 'filePath', 'file'])
-    const command = getInputStringAny(opts.input, ['command', 'cmd'])
     const pattern = getInputStringAny(opts.input, ['pattern'])
     const url = getInputStringAny(opts.input, ['url'])
     const query = getInputStringAny(opts.input, ['query'])
     const name = getInputStringAny(opts.input, ['name'])
 
-    const subtitle = filePath ?? command ?? pattern ?? url ?? query ?? name
+    const subtitle = filePath ?? pattern ?? url ?? query ?? name
 
     // Some ACP agents emit `tool_call.title` as a verbatim argument (the shell
     // command or the file path itself). When it equals the input field,
@@ -791,7 +784,6 @@ export function getToolPresentation(
     let title = opts.description ?? opts.toolName
     if (subtitle && subtitle === title) {
         if (filePath) title = t ? t('tool.semanticTitle.readFile') : 'Read file'
-        else if (command) title = t ? t('tool.semanticTitle.runShell') : 'Run shell'
         else if (pattern) title = t ? t('tool.semanticTitle.search') : 'Search'
         else if (url) title = t ? t('tool.semanticTitle.openUrl') : 'Open URL'
         else if (query) title = t ? t('tool.semanticTitle.query') : 'Query'

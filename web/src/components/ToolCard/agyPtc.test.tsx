@@ -47,6 +47,14 @@ it('routes live ACP and MCP names through code input, real output envelopes and 
     expect(getToolFullViewComponent('mcp__other__exec')).toBeNull()
 })
 
+it('keeps literal tool error tags inside PTC program output', () => {
+    const value = block()
+    value.tool.result = 'prefix\n<tool_use_error>example</tool_use_error>\nsuffix'
+    const Result = getToolResultViewComponent(value.tool.name)
+    const { container } = render(<Result block={value} metadata={null} surface="dialog" />)
+    expect(container.querySelector('pre')?.textContent).toBe(value.tool.result)
+})
+
 it('shows only real child blocks as a collapsible trace, ignoring business data that resembles Task metadata', () => {
     const value = block()
     value.tool.result = { calls: [{ name: 'returned user data' }], totalToolUseCount: 99, totalTokens: 100000 }

@@ -528,6 +528,12 @@ describe('read file result formatting', () => {
         expect(pre?.textContent).not.toContain('50:')
     })
 
+    it('keeps command-like headings in MCP file contents', () => {
+        const body = 'Example input\nOutput:\nExample output'
+        const { container } = renderToolResult('mcp__files__read_file', body)
+        expect(container.querySelector('pre')?.textContent).toBe(body)
+    })
+
     it('renders parsed Codex read command output as a code block', () => {
         const { container } = renderToolResult(
             'CodexBash',
