@@ -1,4 +1,4 @@
-import { canResumePage, subscribePageLifecycle } from '@/lib/pageLifecycle'
+import { canResumePage, reportHubReachable, subscribePageLifecycle } from '@/lib/pageLifecycle'
 import type { NativeEvent } from '@/codex-native/types'
 
 /** Native streams have a 15s Hub heartbeat, including while a daemon attaches. */
@@ -77,6 +77,7 @@ export function subscribeNativeStream(options: {
                 lastActivity = Date.now()
                 if (event.method === options.ready) failures = 0
                 options.onEvent(event)
+                reportHubReachable()
             })
         } catch (cause) { error = cause }
         if (controller.signal.aborted) return
@@ -85,13 +86,12 @@ export function subscribeNativeStream(options: {
         retry = setTimeout(connect, Math.min(30_000, 2000 * 2 ** Math.min(failures++, 4)))
     }
     const unsubscribe = subscribePageLifecycle(event => {
-        if (event === 'hidden') return
-        if (event === 'offline' || (current && Date.now() - lastActivity > 20_000)) {
-            const wasConnected = Boolean(current)
+        if (event === 'hidden' || (event === 'reachable' && current)) return
+        if (current && Date.now() - lastActivity > 20_000) {
             stop()
-            if (wasConnected) options.onDisconnect?.()
+            options.onDisconnect?.()
         }
-        if (event === 'offline' || !canResumePage()) return
+        if (!canResumePage()) return
         if (current) options.onResume?.()
         else void connect()
     })

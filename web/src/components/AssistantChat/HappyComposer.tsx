@@ -354,6 +354,7 @@ export function HappyComposer(props: {
     active?: boolean
     allowSendWhenInactive?: boolean
     thinking?: boolean
+    derivedToolWork?: boolean
     agentState?: AgentState | null
     onPendingRequestClick?: (requestId: string) => void
     /** Quick toggle for hub input translation; omitted when the hub has no provider. */
@@ -2607,7 +2608,7 @@ export function HappyComposer(props: {
                     <StatusBar
                         active={active}
                         machineId={machineId}
-                        thinking={thinking}
+                        thinking={thinking || props.derivedToolWork === true}
                         agentState={agentState}
                         onPendingRequestClick={onPendingRequestClick}
                         inputTranslation={inputTranslation}

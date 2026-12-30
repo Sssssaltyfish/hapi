@@ -1,17 +1,8 @@
 import { useSyncExternalStore } from 'react'
+import { onlineManager } from '@tanstack/react-query'
 
-function subscribe(callback: () => void): () => void {
-    window.addEventListener('online', callback)
-    window.addEventListener('offline', callback)
-    return () => {
-        window.removeEventListener('online', callback)
-        window.removeEventListener('offline', callback)
-    }
-}
-
-function getSnapshot(): boolean {
-    return navigator.onLine
-}
+const subscribe = (notify: () => void) => onlineManager.subscribe(notify)
+const getSnapshot = () => onlineManager.isOnline()
 
 function getServerSnapshot(): boolean {
     return true

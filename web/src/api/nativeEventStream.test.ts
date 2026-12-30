@@ -45,7 +45,7 @@ it('replaces a stale connection once across restore and online, and ignores late
     for (const [, emit] of open.mock.calls) emit({ method: 'hapi/ready', params: {} })
     expect(onEvent).toHaveBeenCalledTimes(1)
     window.dispatchEvent(new Event('offline'))
-    expect(open.mock.calls[1][0].aborted).toBe(true)
+    expect(open.mock.calls[1][0].aborted).toBe(false)
     await vi.advanceTimersByTimeAsync(60_000)
     expect(open).toHaveBeenCalledTimes(2)
     window.dispatchEvent(new Event('online'))

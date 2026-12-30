@@ -45,26 +45,9 @@ export function isRenderIrrelevantSessionPatch(session: Session, patch: SessionP
     return true
 }
 
-/**
- * Apply a validated SessionPatch onto a detail Session. Returns null when
- * nothing render-relevant changed (keep prior object identity). Field-by-field
- * only — never wholesale-spread versioned `{ version, value }` wrappers.
- * Exported for unit tests (Copilot mode keep-alive must not be dropped).
- */
-export function applySessionDetailPatch(session: Session, patch: SessionPatch): Session | null {
-    if (isRenderIrrelevantSessionPatch(session, patch)) {
-        return null
-    }
-    let changed = false
-    const nextSession: Session = { ...session }
-    const assign = <K extends keyof Session>(key: K, value: Session[K]) => {
-        if (nextSession[key] !== value) {
-            nextSession[key] = value
-            changed = true
-        }
-    }
-    if (patch.contentRevision !== undefined) assign('contentRevision', Math.max(session.contentRevision ?? 0, patch.contentRevision))
-    if (patch.readState) assign('readState', mergeReadState(session.readState, patch.readState))
+type PresenceClock = Pick<Session, 'thinkingRevision' | 'hubGeneration'>
+
+function acceptsPresence(session: PresenceClock, patch: PresenceClock): boolean {
     // Same dual, unordered SSE streams as the list summary (#1717 cold-review
     // round 27): a stale `thinking` patch can arrive here after a fresher one
     // already landed via the other stream. Ordered by `thinkingRevision`
@@ -101,12 +84,52 @@ export function applySessionDetailPatch(session: Session, patch: SessionPatch): 
     const sameHubGeneration = patch.hubGeneration !== undefined
         && session.hubGeneration !== undefined
         && patch.hubGeneration === session.hubGeneration
-    if (
+    return (
         differentHubGeneration
         || patch.thinkingRevision === undefined
         || (patch.thinkingRevision === 0 && !sameHubGeneration)
         || patch.thinkingRevision >= (session.thinkingRevision ?? 0)
-    ) {
+    )
+}
+
+// Full SSE records and recovery GETs can arrive after a newer patch too.
+// Keep the presence fields and their watermark together.
+export function reconcileSessionDetail(current: Session | undefined, incoming: Session): Session {
+    if (!current || acceptsPresence(current, incoming)) return incoming
+    return {
+        ...incoming,
+        active: current.active,
+        activeAt: current.activeAt,
+        thinking: current.thinking,
+        thinkingAt: current.thinkingAt,
+        thinkingConfirmed: current.thinkingConfirmed,
+        thinkingRevision: current.thinkingRevision,
+        hubGeneration: current.hubGeneration,
+        activeTurnStartedAt: current.activeTurnStartedAt,
+    }
+}
+
+/**
+ * Apply a validated SessionPatch onto a detail Session. Returns null when
+ * nothing render-relevant changed (keep prior object identity). Field-by-field
+ * only — never wholesale-spread versioned `{ version, value }` wrappers.
+ * Exported for unit tests (Copilot mode keep-alive must not be dropped).
+ */
+export function applySessionDetailPatch(session: Session, patch: SessionPatch): Session | null {
+    if (isRenderIrrelevantSessionPatch(session, patch)) {
+        return null
+    }
+    let changed = false
+    const nextSession: Session = { ...session }
+    const assign = <K extends keyof Session>(key: K, value: Session[K]) => {
+        if (nextSession[key] !== value) {
+            nextSession[key] = value
+            changed = true
+        }
+    }
+    if (patch.contentRevision !== undefined) assign('contentRevision', Math.max(session.contentRevision ?? 0, patch.contentRevision))
+    if (patch.readState) assign('readState', mergeReadState(session.readState, patch.readState))
+    if (acceptsPresence(session, patch)) {
         if (patch.thinking !== undefined) assign('thinking', patch.thinking)
         if (patch.thinkingConfirmed !== undefined) assign('thinkingConfirmed', patch.thinkingConfirmed)
         if (patch.thinkingAt !== undefined) assign('thinkingAt', patch.thinkingAt)

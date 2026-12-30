@@ -16,6 +16,68 @@ const deferredPage = () => {
 }
 
 describe('native thread window', () => {
+    it('rechecks stale active metadata without a turn ID, then stops probing after idle', async () => {
+        vi.useFakeTimers()
+        let emit!: (event: NativeEvent) => void
+        const api = {
+            getCodexNativeThread: vi.fn().mockResolvedValueOnce({ thread: { status: 'active' } })
+                .mockRejectedValueOnce(new Error('slow link')).mockResolvedValue({ thread: { status: 'idle' } }),
+            getCodexNativeActiveTurn: vi.fn().mockResolvedValue({ activeTurn: null }),
+            getCodexNativeItems: vi.fn().mockResolvedValue({ data: [], nextCursor: null }),
+            streamCodexNativeEvents: (_: string, __: AbortSignal, next: typeof emit) => { emit = next; return new Promise<void>(() => {}) },
+        }
+        const { result, unmount } = renderHook(() => useNativeThread(api as unknown as ApiClient, 'missed-stop'))
+        const beat = () => act(async () => {
+            await vi.advanceTimersByTimeAsync(15_000)
+            emit({ method: 'hapi/heartbeat', params: {} })
+        })
+        try {
+            await act(async () => {
+                emit({ method: 'hapi/ready', params: {} })
+                await vi.advanceTimersByTimeAsync(1000)
+            })
+            expect(result.current.detail).toMatchObject({ activeTurn: null, thread: { status: 'active' } })
+            await beat()
+            expect(result.current.detail.thread).toMatchObject({ status: 'idle' })
+            await beat()
+            expect(api.getCodexNativeThread).toHaveBeenCalledTimes(3)
+            expect(api.getCodexNativeItems).toHaveBeenCalledTimes(2)
+        } finally {
+            unmount()
+            vi.useRealTimers()
+        }
+    })
+
+    it('verifies a missed start from the matching catalog row without reopening the stream', async () => {
+        vi.useFakeTimers()
+        let emit!: (event: NativeEvent) => void
+        const api = {
+            getCodexNativeThread: vi.fn().mockResolvedValue({ thread: { status: 'idle' } }),
+            getCodexNativeActiveTurn: vi.fn().mockResolvedValue({ activeTurn: null }),
+            getCodexNativeItems: vi.fn().mockResolvedValue({ data: [], nextCursor: null }),
+            streamCodexNativeEvents: vi.fn((_: string, __: AbortSignal, next: typeof emit) => { emit = next; return new Promise<void>(() => {}) }),
+        }
+        const { result, rerender, unmount } = renderHook((busy: boolean) =>
+            useNativeThread(api as unknown as ApiClient, 'missed-start', true, undefined, false, busy), { initialProps: false })
+        try {
+            await act(async () => {
+                emit({ method: 'hapi/ready', params: {} })
+                await vi.advanceTimersByTimeAsync(2000)
+            })
+            const turn = { id: 'verified', status: 'inProgress' }
+            api.getCodexNativeActiveTurn.mockResolvedValue({ activeTurn: turn })
+            api.getCodexNativeThread.mockResolvedValue({ thread: { status: 'active' } })
+            rerender(true)
+            expect(result.current.detail.activeTurn).toBeNull()
+            await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+            expect(result.current.detail.activeTurn).toEqual(turn)
+            expect(api.streamCodexNativeEvents).toHaveBeenCalledTimes(1)
+        } finally {
+            unmount()
+            vi.useRealTimers()
+        }
+    })
+
     it('does not replay the beginning of a long turn when the latest page advances or the turn ends', async () => {
         let emit!: (event: NativeEvent) => void
         const turn = { id: 'turn', status: 'inProgress' }

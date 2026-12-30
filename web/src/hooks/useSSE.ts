@@ -25,7 +25,7 @@ import type {
     SyncEvent
 } from '@/types/api'
 import type { ApiClient } from '@/api/client'
-import { canResumePage, subscribePageLifecycle } from '@/lib/pageLifecycle'
+import { canResumePage, reportHubReachable, subscribePageLifecycle } from '@/lib/pageLifecycle'
 import { createSseVisibilityReporter } from '@/lib/sseVisibility'
 import { observeSessionDetail } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
@@ -33,6 +33,7 @@ import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
 import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesDispatching, markMessagesRequeued, removeOptimisticMessage, updateMessageStatus } from '@/lib/message-window-store'
 import {
     applySessionDetailPatch,
+    reconcileSessionDetail,
     isNewerVersionedPatch,
     isRenderIrrelevantSessionPatch
 } from '@/lib/sessionPatch'
@@ -934,7 +935,7 @@ export function useSSE(options: {
                     const incoming = event.data
                     observeSessionDetail(queryClient, event.sessionId, incoming)
                     queryClient.setQueryData<SessionResponse>(queryKeys.session(event.sessionId), previous => ({ session: {
-                        ...incoming,
+                        ...reconcileSessionDetail(previous?.session, incoming),
                         contentRevision: Math.max(previous?.session.contentRevision ?? 0, incoming.contentRevision ?? 0),
                         readState: mergeReadState(previous?.session.readState, incoming.readState)
                     } }))
@@ -1014,6 +1015,7 @@ export function useSSE(options: {
                 return
             }
 
+            reportHubReachable()
             handleSyncEvent(parsed as SyncEvent)
 
             // Track the hub's replay cursor - after handling, so a throwing
@@ -1078,11 +1080,6 @@ export function useSSE(options: {
         }, HEARTBEAT_WATCHDOG_INTERVAL_MS)
 
         const unsubscribe = subscribePageLifecycle(event => {
-            if (event === 'offline') {
-                disconnect('offline')
-                cancelRetry()
-                return
-            }
             if (event === 'hidden') {
                 cancelRetry()
                 reporter?.report('hidden')
@@ -1090,12 +1087,13 @@ export function useSSE(options: {
             }
             if (!canResumePage()) return
             if (!source) {
-                if (retry === undefined || event === 'online') {
+                if (retry === undefined || event === 'online' || event === 'reachable') {
                     cancelRetry()
                     void connect()
                 }
                 return
             }
+            if (event === 'reachable') return
             // Test liveness before sending a visibility update to an old id.
             if (source.readyState === EventSource.CLOSED || Date.now() - activityAt >= VISIBILITY_RESUME_STALE_MS) {
                 disconnect('visibility-recovery')

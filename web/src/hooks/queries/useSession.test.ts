@@ -129,3 +129,33 @@ it('verifies a connected idle snapshot after a delayed queued-turn patch, even o
     expect(read).toHaveBeenCalledTimes(2)
     expect(result.session).toMatchObject({ active: true, thinking: false, activeTurnStartedAt: null })
 })
+
+it('orders overlapping runner updates by hub revision even when their clocks tie', async () => {
+    const client = new QueryClient()
+    const idle = { id: 'runner', active: true, activeAt: 10, thinking: false, thinkingAt: 10,
+        activeTurnStartedAt: null, thinkingRevision: 4, hubGeneration: 'a' } as Session
+    const working = { ...idle, thinking: true, activeTurnStartedAt: 10, thinkingRevision: 3 }
+    const read = vi.fn(async () => {
+        observeSessionDetail(client, idle.id, idle)
+        observeSessionDetail(client, idle.id, working)
+        return { session: working }
+    })
+    expect((await readSessionWithLiveUpdates(client, idle.id, read)).session).toMatchObject(idle)
+    expect(read).toHaveBeenCalledTimes(1)
+    const replay = await readSessionWithLiveUpdates(client, idle.id, async () => {
+        observeSessionDetail(client, idle.id, working)
+        return { session: idle }
+    })
+    expect(replay.session).toMatchObject(idle)
+})
+
+it('keeps a versioned queued start during a cold read without requiring an activeAt change', async () => {
+    const client = new QueryClient()
+    const queued = { thinking: true, thinkingConfirmed: false, thinkingRevision: 8, hubGeneration: 'a', activeTurnStartedAt: 20 }
+    const read = vi.fn(async () => {
+        observeSessionDetail(client, 'runner', queued)
+        return { session: { id: 'runner', active: true, activeAt: 10, thinking: false, thinkingRevision: 7, hubGeneration: 'a' } as Session }
+    })
+    expect((await readSessionWithLiveUpdates(client, 'runner', read)).session).toMatchObject(queued)
+    expect(read).toHaveBeenCalledTimes(1)
+})

@@ -80,8 +80,24 @@ function NativeSessionChat({
     outline?: boolean
 }) {
     const native = session.metadata!.nativeCodex!
-    const thread = useNativeThread(api, native.threadId, native.available !== false, session.id, getConversationReadingPosition(session.id)?.atBottom === false)
+    const { sessions: mentionSessions } = useSessions(api)
+    const catalogRow = useMemo(() => mentionSessions.find(row =>
+        row.active && row.metadata?.nativeCodex?.endpointId === native.endpointId &&
+        row.metadata.nativeCodex.threadId === native.threadId
+    ), [mentionSessions, native.endpointId, native.threadId])
+    const catalogThinking = catalogRow?.thinking
+    const thread = useNativeThread(api, native.threadId, native.available !== false, session.id,
+        getConversationReadingPosition(session.id)?.atBottom === false, catalogThinking)
     const queryClient = useQueryClient()
+    // An unavailable detail disables the thread subscription itself. Retry
+    // once when the catalog has an available row, and on fresh row evidence.
+    useEffect(() => {
+        if (native.available !== false || !catalogRow) return
+        const timer = setTimeout(() => {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.session(session.id), exact: true }, { cancelRefetch: false })
+        }, 1500)
+        return () => clearTimeout(timer)
+    }, [native.available, catalogRow, queryClient, session.id])
     const { subscribeEvents } = thread
     useEffect(() => subscribeEvents(event => {
         if (event.method === 'thread/name/updated' && event.params.threadId === native.threadId)
@@ -99,7 +115,6 @@ function NativeSessionChat({
     ], [commands.state?.capabilities.plan, commands.state?.capabilities.goal, t])
     const unconfirmedPlan = useRef<string | null>(null)
     const queue = useNativeQueue(api, native.threadId, native.available !== false, thread.subscribeEvents)
-    const { sessions: mentionSessions } = useSessions(api)
     const nativeEndpoints = useQuery({ queryKey: ['codex-native', 'endpoints'], queryFn: () => api.getCodexNativeEndpoints(), staleTime: 30_000, retry: false })
     const autocompleteSuggestions = useNativeSuggestions(api, native.threadId, {
         queryClient, cwd: session.metadata?.path,
@@ -172,9 +187,11 @@ function NativeSessionChat({
         () => ({
             ...session,
             active: !unavailable,
-            thinking:
+            thinking: !unavailable && (
                 activeTurn.status === 'inProgress' ||
-                ['active', 'running'].includes(nativeState(detail.status)),
+                ['active', 'running'].includes(nativeState(detail.status)) ||
+                (detail.status == null && !turnStateKnown && (catalogThinking ?? session.thinking))
+            ),
             model: typeof settings.model === 'string' ? settings.model : session.model,
             serviceTier: settings.serviceTier === null ? 'standard'
                 : typeof settings.serviceTier === 'string' ? settings.serviceTier : session.serviceTier,
@@ -197,6 +214,8 @@ function NativeSessionChat({
         [
             session,
             unavailable,
+            turnStateKnown,
+            catalogThinking,
             activeTurn.status,
             interruptedTurnId,
             detail.status,

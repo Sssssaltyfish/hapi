@@ -582,7 +582,7 @@ function AppInner() {
                 <SyncingBanner isSyncing={revealSyncing} />
                 <ReconnectingBanner
                     isReconnecting={revealReconnecting && !streamConnected}
-                    reason={!isOnline ? authConnectionMessage({}, false) : connectionMessage ?? sseDisconnectReason}
+                    reason={connectionMessage ?? sseDisconnectReason}
                     onHeightChange={setConnectionBannerHeight}
                 />
                 <ReconnectingBanner

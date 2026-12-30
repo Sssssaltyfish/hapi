@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -161,23 +161,31 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
         unmount()
     })
 
-    it('defers a failed stream while offline and resumes once with its replay cursor', () => {
+    it('recovers the stream and paused queries without an online event on a private network', () => {
+        const network = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
         const { unmount } = renderUseSSE()
-        const original = FakeEventSource.instances[0]!
-        act(() => {
-            original.onmessage?.({ data: '{"type":"heartbeat"}', lastEventId: 'evt' } as MessageEvent<string>)
-            original.onerror?.({})
-            window.dispatchEvent(new Event('offline'))
-            vi.advanceTimersByTime(60_000)
-        })
-        expect(FakeEventSource.instances).toHaveLength(1)
-        act(() => {
-            window.dispatchEvent(new Event('online'))
-            document.dispatchEvent(new Event('visibilitychange'))
-        })
-        expect(FakeEventSource.instances).toHaveLength(2)
-        expect(new URL(FakeEventSource.instances[1]!.url).searchParams.get('lastEventId')).toBe('evt')
-        unmount()
+        try {
+            const original = FakeEventSource.instances[0]!
+            act(() => {
+                original.onmessage?.({ data: '{"type":"heartbeat"}', lastEventId: 'evt' } as MessageEvent<string>)
+                window.dispatchEvent(new Event('offline'))
+            })
+            expect(original.readyState).not.toBe(EventSource.CLOSED)
+            act(() => {
+                original.onerror?.({})
+                vi.advanceTimersByTime(1000)
+            })
+            expect(FakeEventSource.instances).toHaveLength(2)
+            const next = FakeEventSource.instances[1]!
+            expect(new URL(next.url).searchParams.get('lastEventId')).toBe('evt')
+            act(() => next.onmessage?.({ data: '{"type":"heartbeat"}' } as MessageEvent<string>))
+            expect(onlineManager.isOnline()).toBe(true)
+            expect(FakeEventSource.instances).toHaveLength(2)
+        } finally {
+            unmount()
+            onlineManager.setOnline(true)
+            network.mockRestore()
+        }
     })
 
     it('reconnects on visibility resume when a heartbeat interval was missed', () => {
@@ -963,9 +971,11 @@ describe('useSSE user-activity ordering', () => {
         // can deliver a stale `thinking: true` after the other already
         // delivered the idle patch that ended the turn.
         const { queryClient, unmount } = renderUseSSE()
-        queryClient.setQueryData(queryKeys.sessions, { sessions: [makeSummary({
+        const idle = makeSummary({
             id: 'session-1', thinking: false, thinkingConfirmed: true, thinkingRevision: 2
-        })] })
+        })
+        queryClient.setQueryData(queryKeys.sessions, { sessions: [idle] })
+        queryClient.setQueryData(queryKeys.session(idle.id), { session: { ...idle, activeTurnStartedAt: null } })
 
         act(() => FakeEventSource.instances[0]?.simulateMessage({
             type: 'session-updated', sessionId: 'session-1',
@@ -979,6 +989,9 @@ describe('useSSE user-activity ordering', () => {
         const data = queryClient.getQueryData<{ sessions: SessionSummary[] }>(queryKeys.sessions)
         expect(data?.sessions[0]?.thinking).toBe(false)
         expect(data?.sessions[0]?.thinkingRevision).toBe(2)
+        expect(queryClient.getQueryData(queryKeys.session(idle.id))).toMatchObject({
+            session: { thinking: false, thinkingConfirmed: true, thinkingRevision: 2, activeTurnStartedAt: null, seq: 1 }
+        })
         unmount()
     })
 

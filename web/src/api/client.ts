@@ -88,6 +88,7 @@ import type {
     UsageSummaryResponse,
     UploadFileResponse
 } from '@hapi/protocol/apiTypes'
+import { reportHubReachable } from '@/lib/pageLifecycle'
 import { fetchThroughAuthProxy } from '@/api/authProxy'
 import { FOLLOW_SESSION_REDIRECTS_HEADER } from '@hapi/protocol'
 import type { SessionReadState, SessionReadStateRequest, AgentFlavor, MessageDeliveryMode } from '@hapi/protocol'
@@ -403,6 +404,7 @@ export class ApiClient {
             )
         }
 
+        reportHubReachable()
         return await res.json() as T
     }
 

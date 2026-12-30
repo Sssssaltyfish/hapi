@@ -2,6 +2,7 @@ import { mergeReadState } from '@hapi/protocol'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import type { Session } from '@/types/api'
+import { reconcileSessionDetail } from '@/lib/sessionPatch'
 import { readSessionWithLiveUpdates } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
 
@@ -39,7 +40,7 @@ export function useSession(api: ApiClient | null, sessionId: string | null): {
             }
             const response = await readSessionWithLiveUpdates(queryClient, sessionId, () => api.getSession(sessionId))
             const current = queryClient.getQueryData<{ session: Session }>(queryKeys.session(sessionId))?.session
-            return { ...response, session: { ...response.session,
+            return { ...response, session: { ...reconcileSessionDetail(current, response.session),
                 ...(current && current.metadataVersion > response.session.metadataVersion
                     ? { metadata: current.metadata, metadataVersion: current.metadataVersion } : {}),
                 contentRevision: Math.max(current?.contentRevision ?? 0, response.session.contentRevision ?? 0),

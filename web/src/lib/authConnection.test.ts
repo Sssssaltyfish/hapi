@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { authConnectionMessage } from './authConnection'
 
 describe('authentication connection diagnostics', () => {
-    it('identifies device offline even after an earlier server error', () => {
-        expect(authConnectionMessage({ status: 503 }, false)).toBe('Your device is offline. Reconnect to the internet to reach the hub.')
+    it('prefers a hub response over the browser network hint', () => {
+        expect(authConnectionMessage({ status: 503 }, false)).toContain('HTTP 503')
     })
     it('identifies an HTTP server failure without blaming the device', () => {
         expect(authConnectionMessage({ status: 503 }, true)).toContain('hub or its gateway is temporarily unavailable (HTTP 503)')

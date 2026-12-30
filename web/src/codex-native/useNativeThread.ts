@@ -30,11 +30,16 @@ function readCachedWindow(key?: string): NativeWindowSnapshot | null {
     return null
 }
 
-export function useNativeThread(api: ApiClient, id: string, enabled = true, cacheKey?: string, preserveHistory = false) {
+export function useNativeThread(api: ApiClient, id: string, enabled = true, cacheKey?: string, preserveHistory = false, catalogThinking?: boolean) {
     const windowKey = cacheKey && JSON.stringify([api.getConversationCacheScope?.().key, cacheKey])
     const cached = useRef(readCachedWindow(windowKey))
     const restoreHistory = useRef(preserveHistory).current
     const [detail, setDetail] = useState<NativeRecord>({})
+    const threadActive = ['active', 'running'].includes(nativeState(record(detail.thread).status))
+    const working = threadActive || record(detail.activeTurn).status === 'inProgress'
+    const catalogMismatch = catalogThinking !== undefined && catalogThinking !== working
+    const needsStatusCheck = useRef(false)
+    needsStatusCheck.current = threadActive || catalogMismatch
     const detailRevision = useRef(0)
     const settingsRevision = useRef(0)
     const statusRevision = useRef(0)
@@ -548,6 +553,17 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             })()
         }
     }, [refreshDetail, refreshActiveTurn])
+    // The catalog and thread streams reconnect independently. A disagreement
+    // is a reason to verify the open thread, never a steerable turn identity.
+    useEffect(() => {
+        if (!enabled || !connected || !catalogMismatch) return
+        const timer = setTimeout(() => {
+            refreshStatus()
+            void latest()
+        }, REFRESH_DELAY_MS * 2)
+        return () => clearTimeout(timer)
+    }, [enabled, connected, catalogMismatch, refreshStatus, latest])
+
     const refreshAfterSend = useCallback(() => {
         if (!alive.current) return Promise.resolve()
         // Queue admission can precede the turn start. Check once more if
@@ -653,8 +669,11 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
             if (event.method === 'hapi/heartbeat') {
                 if (event.params.progress === true) lastProgress = Date.now()
                 // The Hub heartbeat may survive a silent daemon subscription.
-                if (streamReady && activeLiveTurn.current && document.visibilityState === 'visible' && Date.now() - lastProgress >= 15_000) {
-                    refreshStatus(() => invalidate())
+                if (streamReady && document.visibilityState === 'visible' && Date.now() - lastProgress >= 15_000) {
+                    if (activeLiveTurn.current) refreshStatus(() => invalidate())
+                    // A failed metadata read can leave an active status after
+                    // the turn ID has already cleared. Retry on a quiet beat.
+                    else if (needsStatusCheck.current) refreshStatus()
                 }
                 return
             }
