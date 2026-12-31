@@ -3,13 +3,15 @@ import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
 import { useCodeWrapToggle } from '@/hooks/useCodeWrap'
 import { useShikiHighlightedLines, splitCodeLines } from '@/lib/shiki'
 import { getCodeGutterTrack } from '@/lib/code-gutter'
-import { CopyIcon, CheckIcon, WrapIcon } from '@/components/icons'
+import { BracesIcon, CopyIcon, CheckIcon, WrapIcon } from '@/components/icons'
 import { useTranslation } from '@/lib/use-translation'
 
 const DEFAULT_COLLAPSE_LINE_THRESHOLD = 18
 const DEFAULT_COLLAPSE_CHAR_THRESHOLD = 1800
 const DEFAULT_COLLAPSED_HEIGHT = 260
 const DEFAULT_SCROLL_HEIGHT = 420
+const headerButtonClass = 'rounded-md p-1 text-[var(--app-code-header-fg)] transition-colors hover:bg-[var(--app-code-copy-hover-bg)] hover:text-[var(--app-fg)] aria-pressed:text-[var(--app-fg)]'
+
 function shouldCollapseCode(code: string, lineThreshold: number, charThreshold: number): boolean {
     if (code.length > charThreshold) return true
     return code.split('\n').length > lineThreshold
@@ -27,7 +29,7 @@ export function CodeBlock(props: {
     title?: string
     showCopyButton?: boolean
     showWrapToggle?: boolean
-    headerActions?: ReactNode
+    rawToggle?: { active: boolean; toggle: () => void }
     collapseLongContent?: boolean
     collapsedHeight?: number
     maxHeight?: number
@@ -101,7 +103,22 @@ export function CodeBlock(props: {
                     {label}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                    {props.headerActions}
+                    {showWrapToggle && props.rawToggle ? (
+                        <button
+                            type="button"
+                            data-hapi-code-raw-toggle="true"
+                            data-hapi-share-export-exclude="true"
+                            onClick={(event) => {
+                                event.stopPropagation()
+                                props.rawToggle?.toggle()
+                            }}
+                            className={headerButtonClass}
+                            title={t(props.rawToggle.active ? 'tool.output.filtered' : 'tool.output.raw')}
+                            aria-pressed={props.rawToggle.active}
+                        >
+                            <BracesIcon className="h-3.5 w-3.5" />
+                        </button>
+                    ) : null}
                     {showWrapToggle ? (
                         <button
                             type="button"
@@ -113,7 +130,7 @@ export function CodeBlock(props: {
                                 event.stopPropagation()
                                 setCodeWrap(!codeWrap, event.currentTarget)
                             }}
-                            className={`rounded-md p-1 transition-colors hover:bg-[var(--app-code-copy-hover-bg)] hover:text-[var(--app-fg)] ${codeWrap ? 'text-[var(--app-fg)]' : 'text-[var(--app-code-header-fg)]'}`}
+                            className={headerButtonClass}
                             title={t(codeWrap ? 'code.wrap.disable' : 'code.wrap.enable')}
                             aria-pressed={codeWrap}
                         >
@@ -131,7 +148,7 @@ export function CodeBlock(props: {
                                 event.stopPropagation()
                                 copy(props.code)
                             }}
-                            className="rounded-md p-1 text-[var(--app-code-header-fg)] transition-colors hover:bg-[var(--app-code-copy-hover-bg)] hover:text-[var(--app-fg)]"
+                            className={headerButtonClass}
                             title={t('code.copy')}
                         >
                             <span data-hapi-copy-default="true" className={copied ? 'hidden' : ''}>

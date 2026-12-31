@@ -261,6 +261,14 @@ export function LoaderIcon(props: IconProps) {
     )
 }
 
+export function BracesIcon(props: IconProps) {
+    return createIcon(
+        <path d="M9 3H8a2 2 0 0 0-2 2v4a3 3 0 0 1-3 3 3 3 0 0 1 3 3v4a2 2 0 0 0 2 2h1M15 3h1a2 2 0 0 1 2 2v4a3 3 0 0 0 3 3 3 3 0 0 0-3 3v4a2 2 0 0 1-2 2h-1" />,
+        props,
+        2
+    )
+}
+
 /** Word-wrap toggle — lines with a wrap-around arrow on the last line. */
 export function WrapIcon(props: IconProps) {
     return createIcon(

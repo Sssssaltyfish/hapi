@@ -1178,7 +1178,7 @@ export default {
   'tool.output.raw': '显示原始输出',
   'tool.output.filtered': '显示提取后的内容',
   'settings.chat.outputRules': '工具输出规则',
-  'settings.chat.outputRules.help': '每行一条，例如 Bash = .stdout // .output。用 // 指定备选字段，[0] 取第一项，[] 逐行合并文本，| fromjson 解析 JSON 字符串。删除对应规则即可隐藏该工具的 RAW 按钮。',
+  'settings.chat.outputRules.help': '每行一条，例如 Bash = .stdout // .output。用 // 指定备选字段，[0] 取第一项，[] 逐行合并文本，| fromjson 解析 JSON 字符串。删除对应规则即可隐藏该工具的原始输出按钮。',
   'settings.chat.outputRules.invalid': '请检查规则语法和工具名是否重复。',
   'tool.duration': '耗时',
   'tool.startedAt': '开始',

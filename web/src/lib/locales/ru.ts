@@ -1000,7 +1000,7 @@ export default {
   'tool.output.raw': 'Показать исходный вывод',
   'tool.output.filtered': 'Показать обработанный вывод',
   'settings.chat.outputRules': 'Правила вывода инструментов',
-  'settings.chat.outputRules.help': 'Одно правило на строку, например Bash = .stdout // .output. [0] выбирает первый элемент, [] объединяет строки, | fromjson разбирает JSON. Удалите правило, чтобы скрыть RAW.',
+  'settings.chat.outputRules.help': 'Одно правило на строку, например Bash = .stdout // .output. [0] выбирает первый элемент, [] объединяет строки, | fromjson разбирает JSON. Удалите правило, чтобы скрыть кнопку исходного вывода.',
   'settings.chat.outputRules.invalid': 'Проверьте синтаксис и удалите повторяющиеся имена инструментов.',
   'tool.duration': 'Длительность',
   'tool.startedAt': 'Начато',

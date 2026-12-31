@@ -1180,7 +1180,7 @@ export default {
   'tool.output.raw': 'Show raw output',
   'tool.output.filtered': 'Show filtered output',
   'settings.chat.outputRules': 'Tool output rules',
-  'settings.chat.outputRules.help': 'One rule per line, e.g. Bash = .stdout // .output. Use [0] for an index, [] for lines and | fromjson for encoded JSON. Remove a rule to hide RAW for that tool.',
+  'settings.chat.outputRules.help': 'One rule per line, e.g. Bash = .stdout // .output. Use [0] for an index, [] for lines and | fromjson for encoded JSON. Remove a rule to hide the raw output button for that tool.',
   'settings.chat.outputRules.invalid': 'Check the syntax and remove duplicate tool names.',
   'tool.duration': 'Duration',
   'tool.startedAt': 'Started',

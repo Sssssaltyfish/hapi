@@ -840,7 +840,7 @@ export default {
   'tool.output.raw': '元の出力を表示',
   'tool.output.filtered': '抽出した出力を表示',
   'settings.chat.outputRules': 'ツールの出力ルール',
-  'settings.chat.outputRules.help': '1 行に 1 つのルールを指定します。例 Bash = .stdout // .output。[0] は先頭の要素、[] は改行で連結、| fromjson は JSON の解析です。ルールを削除すると RAW ボタンが非表示になります。',
+  'settings.chat.outputRules.help': '1 行に 1 つのルールを指定します。例 Bash = .stdout // .output。[0] は先頭の要素、[] は改行で連結、| fromjson は JSON の解析です。ルールを削除すると 元の出力の切り替えボタンが非表示になります。',
   'settings.chat.outputRules.invalid': '構文とツール名の重複を確認してください。',
   'tool.duration': '所要時間',
   'tool.startedAt': '開始',

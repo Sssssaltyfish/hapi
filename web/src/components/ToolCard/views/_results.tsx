@@ -2,7 +2,6 @@ import type { ToolViewComponent, ToolViewProps } from '@/components/ToolCard/vie
 import { DeferredToolResult, outputReference } from './DeferredToolResult'
 import type { ToolCallBlock } from '@/chat/types'
 import { useMemo, useState, type ReactNode } from 'react'
-import { useTranslation } from '@/lib/use-translation'
 import { outputRules, selectToolOutput } from '../outputRules'
 import { isObject, safeStringify } from '@hapi/protocol'
 import { CodeBlock } from '@/components/CodeBlock'
@@ -1157,7 +1156,6 @@ function CompleteToolResult(props: ToolViewProps) {
     const { result, name, state } = block.tool
     const rules = outputRules.useValue()
     const [raw, setRaw] = useState(false)
-    const { t } = useTranslation()
     const value = useMemo(() => state === 'completed' ? selectToolOutput(name, result, rules) : undefined,
         [name, result, rules, state])
     if (value === undefined) {
@@ -1175,9 +1173,8 @@ function CompleteToolResult(props: ToolViewProps) {
     const command = isObject(result) && isObject(result.structuredContent) ? result.structuredContent : result
     const exit = extractCodexBashDisplay(command)?.exitCode
     const stderr = extractStdoutStderr(command)?.stderr
-    const label = t(showingRaw ? 'tool.output.filtered' : 'tool.output.raw')
     return <div className="flex min-w-0 flex-col gap-2">
-        {!showingRaw && exit != null && <ResultMetaPill>exit {exit}</ResultMetaPill>}
+        {exit != null && <ResultMetaPill>exit {exit}</ResultMetaPill>}
         <CodeBlock
             code={numbered?.body ?? text}
             language={typeof visible !== 'string' ? 'json' : file ? inferCodeLanguage(path, text) ?? 'text' : 'text'}
@@ -1185,10 +1182,7 @@ function CompleteToolResult(props: ToolViewProps) {
             startLineNumber={numbered?.startLine}
             {...resultCodeBlockProps(surface, inline)}
             showCopyButton={!inline}
-            headerActions={!inline && <button type="button" aria-pressed={showingRaw} title={label} aria-label={label}
-                data-hapi-share-export-exclude="true"
-                className="rounded-md px-1.5 py-1 font-mono text-xs text-[var(--app-code-header-fg)] hover:bg-[var(--app-code-copy-hover-bg)] aria-pressed:bg-[var(--app-code-copy-hover-bg)] aria-pressed:text-[var(--app-link)]"
-                onClick={event => { event.stopPropagation(); setRaw(!raw) }}>RAW</button>}
+            rawToggle={inline ? undefined : { active: showingRaw, toggle: () => setRaw(value => !value) }}
         />
         {!showingRaw && stderr && stderr !== value && <CodeBlock code={stderr} language="text" title="stderr"
             {...resultCodeBlockProps(surface, inline)} showCopyButton={!inline} />}

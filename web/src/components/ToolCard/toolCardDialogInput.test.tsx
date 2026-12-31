@@ -99,7 +99,7 @@ describe('ToolDetailDialogContent — shell input rendering', () => {
         try {
             outputRules.set('Bash = .output')
             const fallback = renderWithI18n(<ToolResult block={block} metadata={null} surface="dialog" />)
-            expect(screen.queryByText('RAW')).toBeNull()
+            expect(screen.queryByRole('button', { name: 'Show raw output' })).toBeNull()
             expect(fallback.container.textContent).toContain('structuredContent')
             fallback.unmount()
         } finally { outputRules.set(saved) }
