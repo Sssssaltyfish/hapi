@@ -25,6 +25,28 @@ import { writeAutoBridgeTransientModelErrors } from '@/lib/modelErrorBridgePrefs
 import { getColorThemePreview, useColorTheme } from '@/hooks/useColorTheme'
 import { useLongPasteAttachment } from '@/hooks/useLongPasteAttachment'
 import { useEffect, useState } from 'react'
+import { defaultOutputRules, outputRules, parseOutputRules } from '@/components/ToolCard/outputRules'
+
+function OutputRuleSettings() {
+    const { t } = useTranslation()
+    const saved = outputRules.useValue()
+    const [draft, setDraft] = useState(saved)
+    useEffect(() => setDraft(saved), [saved])
+    const invalid = !parseOutputRules(draft)
+    return <details className="min-w-0 px-3 py-3 text-sm">
+        <summary className="cursor-pointer font-medium">{t('settings.chat.outputRules')}</summary>
+        <p className="my-2 text-xs leading-5 text-[var(--app-hint)]">{t('settings.chat.outputRules.help')}</p>
+        <textarea rows={8} aria-label={t('settings.chat.outputRules')} spellCheck={false} autoCapitalize="off"
+            value={draft} onChange={event => setDraft(event.target.value)} aria-invalid={invalid}
+            className="block w-full rounded-md bg-[var(--app-subtle-bg)] p-2 font-mono text-sm" />
+        {invalid && <p role="alert" className="mt-2 text-xs text-red-500">{t('settings.chat.outputRules.invalid')}</p>}
+        <div className="mt-2 flex justify-end gap-4 text-[var(--app-link)]">
+            <button type="button" onClick={() => setDraft(defaultOutputRules)}>{t('sessions.view.reset')}</button>
+            <button type="button" className="disabled:opacity-50" disabled={invalid || draft === saved}
+                onClick={() => outputRules.set(draft)}>{t('button.save')}</button>
+        </div>
+    </details>
+}
 
 function ChatSurfaceColorControl(props: {
     label: string
@@ -203,6 +225,7 @@ export default function SettingsChatPage() {
                     onChange={setToolGroupsCollapsed}
                     description={t('settings.chat.toolGroupsCollapsed.desc')}
                 />
+                <OutputRuleSettings />
                 <SettingsChoiceGroup
                     label={t('settings.chat.reasoning.mode')}
                     value={reasoningMode}

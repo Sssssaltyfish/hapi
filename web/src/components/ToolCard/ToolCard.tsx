@@ -17,7 +17,7 @@ import { isAskUserQuestionToolName } from '@/components/ToolCard/askUserQuestion
 import { isRequestUserInputToolName } from '@/components/ToolCard/requestUserInput'
 import { getToolPresentation } from '@/components/ToolCard/knownTools'
 import { getToolFullViewComponent, getToolViewComponent } from '@/components/ToolCard/views/_all'
-import { getToolResultViewComponent } from '@/components/ToolCard/views/_results'
+import { ToolResult } from '@/components/ToolCard/views/_results'
 import { formatTaskChildLabel, TaskStateIcon } from '@/components/ToolCard/helpers'
 import { toolDurationMs } from '@/components/ToolCard/toolDuration'
 import { formatDuration, formatMessageTimestampTitle } from '@/chat/presentation'
@@ -434,7 +434,6 @@ export function ToolInlinePreview(props: Pick<ToolCardProps, 'block' | 'metadata
     if (View) {
         return <div {...trigger} className={cn(trigger.className, props.className)}><View block={block} metadata={metadata} surface="inline" /></div>
     }
-    const Result = getToolResultViewComponent(block.tool.name, block)
     return (
         <div className={cn('flex flex-col gap-4', props.className)}>
             <div {...trigger}>
@@ -443,7 +442,7 @@ export function ToolInlinePreview(props: Pick<ToolCardProps, 'block' | 'metadata
             </div>
             <div {...trigger}>
                 <div className="mb-1 text-xs font-medium text-[var(--app-hint)]">{t('tool.result')}</div>
-                <Result block={block} metadata={metadata} surface="inline" />
+                <ToolResult block={block} metadata={metadata} surface="inline" />
             </div>
         </div>
     )
@@ -457,7 +456,6 @@ export function ToolDetailDialogContent(props: {
     const { t } = useTranslation()
     const toolName = props.block.tool.name
     const FullToolView = getToolFullViewComponent(toolName)
-    const ResultToolView = getToolResultViewComponent(toolName, props.block)
     const permission = props.block.tool.permission
     const isAskUserQuestion = isAskUserQuestionToolName(toolName)
     const isRequestUserInput = isRequestUserInputToolName(toolName)
@@ -482,7 +480,7 @@ export function ToolDetailDialogContent(props: {
             {!isQuestionToolWithAnswers ? (
                 <div>
                     <div className="mb-1 text-xs font-medium text-[var(--app-hint)]">{t('tool.result')}</div>
-                    <ResultToolView block={props.block} metadata={props.metadata} surface="dialog" />
+                    <ToolResult block={props.block} metadata={props.metadata} surface="dialog" />
                 </div>
             ) : null}
             {props.footer}

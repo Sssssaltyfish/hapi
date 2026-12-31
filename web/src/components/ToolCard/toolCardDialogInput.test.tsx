@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ReactElement } from 'react'
 import type { ChatToolCall, ToolCallBlock } from '@/chat/types'
 import { ToolDetailDialogContent } from '@/components/ToolCard/ToolCard'
-import { getToolResultViewComponent } from './views/_results'
+import { ToolResult } from './views/_results'
+import { outputRules } from './outputRules'
 import { HappyChatProvider, type HappyChatContextValue } from '@/components/AssistantChat/context'
 import { I18nProvider } from '@/lib/i18n-context'
 
@@ -59,10 +60,9 @@ describe('ToolDetailDialogContent — shell input rendering', () => {
             api: { getConversationCacheScope: () => ({ key: 'scope' }), getMessageOutput: fetch, getCodexNativeItem: fetch }
         } as unknown as HappyChatContextValue
         const queryClient = new QueryClient()
-        const Result = getToolResultViewComponent(block.tool.name, block)
         const ui = (open: boolean) => <QueryClientProvider client={queryClient}>
             <I18nProvider><HappyChatProvider value={value}>
-                <Result block={block} metadata={value.metadata} surface="inline" />
+                <ToolResult block={block} metadata={value.metadata} surface="inline" />
                 {open && <ToolDetailDialogContent block={block} metadata={value.metadata} />}
             </HappyChatProvider></I18nProvider>
         </QueryClientProvider>
@@ -73,9 +73,36 @@ describe('ToolDetailDialogContent — shell input rendering', () => {
         view.rerender(ui(true))
         fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
         expect(await screen.findByText('complete')).toBeTruthy()
+        if (!media) {
+            const button = screen.getByRole('button', { name: 'Show raw output' })
+            expect(button.nextElementSibling).toHaveAttribute('data-hapi-code-wrap-toggle')
+            fireEvent.click(button)
+            expect(button).toHaveAttribute('aria-pressed', 'true')
+            expect(button.closest('div[data-hapi-code-block]')?.textContent).toContain(native ? 'content' : 'stdout')
+            fireEvent.click(button)
+            expect(screen.getByText('complete')).toBeTruthy()
+        }
         expect(fetch).toHaveBeenCalledTimes(2)
         expect(fetch.mock.calls[1].slice(0, 3)).toEqual(native ? ['thread', 'turn', 'item'] : ['session', 'msg', 3])
         view.unmount()
+    })
+
+    it('extracts nested file text literally and lets a rule opt out independently of wrapping', () => {
+        const name = 'mcp__fastctx__inspect_local_file'
+        const payload = { structuredContent: { files: [{ text: '# line one' }, { text: 'line two' }] } }
+        const block = makeBlock({ name, result: { content: [{ text: JSON.stringify(payload) }] } })
+        const view = renderWithI18n(<ToolResult block={block} metadata={null} surface="dialog" />)
+        expect(screen.getByText('# line one')).toBeTruthy()
+        expect(screen.getByText('line two')).toBeTruthy()
+        const saved = outputRules.read()
+        view.unmount()
+        try {
+            outputRules.set('Bash = .output')
+            const fallback = renderWithI18n(<ToolResult block={block} metadata={null} surface="dialog" />)
+            expect(screen.queryByText('RAW')).toBeNull()
+            expect(fallback.container.textContent).toContain('structuredContent')
+            fallback.unmount()
+        } finally { outputRules.set(saved) }
     })
 
     it('renders the OpenCode bash command as a Command code block (not raw JSON)', () => {

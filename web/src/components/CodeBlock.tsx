@@ -27,6 +27,7 @@ export function CodeBlock(props: {
     title?: string
     showCopyButton?: boolean
     showWrapToggle?: boolean
+    headerActions?: ReactNode
     collapseLongContent?: boolean
     collapsedHeight?: number
     maxHeight?: number
@@ -100,6 +101,7 @@ export function CodeBlock(props: {
                     {label}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
+                    {props.headerActions}
                     {showWrapToggle ? (
                         <button
                             type="button"

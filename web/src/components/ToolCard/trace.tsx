@@ -7,7 +7,7 @@ import { isObject, safeStringify } from '@hapi/protocol'
 import type { ChatBlock, ToolCallBlock } from '@/chat/types'
 import type { SessionMetadataSummary } from '@/types/api'
 import { getToolFullViewComponent } from '@/components/ToolCard/views/_all'
-import { getToolResultViewComponent } from '@/components/ToolCard/views/_results'
+import { ToolResult } from '@/components/ToolCard/views/_results'
 import { formatTaskChildLabel, TaskStateIcon } from '@/components/ToolCard/helpers'
 import { CodeBlock } from '@/components/CodeBlock'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
@@ -317,7 +317,6 @@ function TraceChildRow({ child, metadata, expanded, onToggle, mode }: TraceChild
 
     const label = formatTaskChildLabel(child, metadata, t)
     const FullInputView = getToolFullViewComponent(child.tool.name)
-    const ResultView = getToolResultViewComponent(child.tool.name, child)
 
     return (
         <div className={rowClassName}>
@@ -348,7 +347,7 @@ function TraceChildRow({ child, metadata, expanded, onToggle, mode }: TraceChild
                     </div>
                     <div>
                         <div className="mb-1 text-xs font-medium text-[var(--app-hint)]">{t('tool.result')}</div>
-                        <ResultView block={child} metadata={metadata} />
+                        <ToolResult block={child} metadata={metadata} surface="dialog" />
                     </div>
                 </div>
             </DisclosureContent>

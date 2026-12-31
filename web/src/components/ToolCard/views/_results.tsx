@@ -1,7 +1,9 @@
 import type { ToolViewComponent, ToolViewProps } from '@/components/ToolCard/views/_all'
 import { DeferredToolResult, outputReference } from './DeferredToolResult'
 import type { ToolCallBlock } from '@/chat/types'
-import type { ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
+import { useTranslation } from '@/lib/use-translation'
+import { outputRules, selectToolOutput } from '../outputRules'
 import { isObject, safeStringify } from '@hapi/protocol'
 import { CodeBlock } from '@/components/CodeBlock'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
@@ -1150,12 +1152,54 @@ const GoalResultView: ToolViewComponent = (props) => {
         : <GenericResultView {...props} />
 }
 
-function OutputPreview(props: ToolViewProps) {
+function CompleteToolResult(props: ToolViewProps) {
+    const { block, surface } = props
+    const { result, name, state } = block.tool
+    const rules = outputRules.useValue()
+    const [raw, setRaw] = useState(false)
+    const { t } = useTranslation()
+    const value = useMemo(() => state === 'completed' ? selectToolOutput(name, result, rules) : undefined,
+        [name, result, rules, state])
+    if (value === undefined) {
+        const View = getToolResultViewComponent(name, block)
+        return <View {...props} />
+    }
+
+    const inline = surface === 'inline'
+    const showingRaw = raw && !inline
+    const visible = showingRaw ? result : value
+    const text = safeStringify(visible)
+    const file = !showingRaw && typeof visible === 'string' && isReadFileToolCall(name, block.tool.input)
+    const path = file ? extractReadFileContent(result)?.filePath ?? extractReadPathFromInput(block.tool.input) : null
+    const numbered = file && block.tool.nativeKind === 'agy-numbered-read' ? parseNumberedFileLines(text) : null
+    const command = isObject(result) && isObject(result.structuredContent) ? result.structuredContent : result
+    const exit = extractCodexBashDisplay(command)?.exitCode
+    const stderr = extractStdoutStderr(command)?.stderr
+    const label = t(showingRaw ? 'tool.output.filtered' : 'tool.output.raw')
+    return <div className="flex min-w-0 flex-col gap-2">
+        {!showingRaw && exit != null && <ResultMetaPill>exit {exit}</ResultMetaPill>}
+        <CodeBlock
+            code={numbered?.body ?? text}
+            language={typeof visible !== 'string' ? 'json' : file ? inferCodeLanguage(path, text) ?? 'text' : 'text'}
+            title={file ? 'File content' : undefined}
+            startLineNumber={numbered?.startLine}
+            {...resultCodeBlockProps(surface, inline)}
+            showCopyButton={!inline}
+            headerActions={!inline && <button type="button" aria-pressed={showingRaw} title={label} aria-label={label}
+                data-hapi-share-export-exclude="true"
+                className="rounded-md px-1.5 py-1 font-mono text-xs text-[var(--app-code-header-fg)] hover:bg-[var(--app-code-copy-hover-bg)] aria-pressed:bg-[var(--app-code-copy-hover-bg)] aria-pressed:text-[var(--app-link)]"
+                onClick={event => { event.stopPropagation(); setRaw(!raw) }}>RAW</button>}
+        />
+        {!showingRaw && stderr && stderr !== value && <CodeBlock code={stderr} language="text" title="stderr"
+            {...resultCodeBlockProps(surface, inline)} showCopyButton={!inline} />}
+    </div>
+}
+
+export function ToolResult(props: ToolViewProps) {
     const { block } = props
     const reference = outputReference(block)
-    const View = resolveResultView(block.tool.name, block)
-    if (!reference) return <View {...props} />
-    if (props.surface !== 'inline') return <DeferredToolResult {...props} reference={reference} View={View} />
+    if (!reference) return <CompleteToolResult key={block.id} {...props} />
+    if (props.surface !== 'inline') return <DeferredToolResult key={block.id} {...props} reference={reference} View={CompleteToolResult} />
     // Truncated markup is not a valid document. Keep previews inert, including
     // the copy action, until the user opens the complete result.
     const result = block.tool.result
@@ -1167,13 +1211,9 @@ function OutputPreview(props: ToolViewProps) {
         collapseLongContent showWrapToggle={false} showCopyButton={false} />
 }
 
-export function getToolResultViewComponent(toolName: string, block?: ToolCallBlock): ToolViewComponent {
-    return block && outputReference(block) ? OutputPreview : resolveResultView(toolName, block)
-}
-
 // Skill, todowrite, patch and question deliberately stay unaliased: their
 // dedicated views read Claude-shaped input or result fields.
-function resolveResultView(toolName: string, block?: ToolCallBlock): ToolViewComponent {
+export function getToolResultViewComponent(toolName: string, block?: ToolCallBlock): ToolViewComponent {
     if (isGoalToolName(toolName)) return GoalResultView
     if (resolveToolNameAlias(toolName) === 'AgyPTC') return AgyPtcResultView
     if (toolName.startsWith('mcp__')) {

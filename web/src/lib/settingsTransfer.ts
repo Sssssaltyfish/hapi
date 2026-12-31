@@ -21,6 +21,7 @@ export const SETTINGS_STORAGE_KEYS: readonly string[] = [
     'hapi-lang',
     'hapi-code-wrap',
     'hapi-tool-display-preferences',
+    'hapi-tool-output-rules',
     'hapi-tool-card-display-mode', // legacy values migrate into the independent preferences above
     'hapi-tool-grouping-mode',
     'hapi-terminal-tool-display-mode',
