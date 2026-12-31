@@ -37,19 +37,23 @@ function makeBlock(tool: Partial<ChatToolCall>): ToolCallBlock {
 }
 
 describe('ToolDetailDialogContent — shell input rendering', () => {
-    it.each(['native', 'runner'])('keeps %s previews inert and retries the correct full result in the dialog', async source => {
+    it.each(['native', 'runner', 'media'])('keeps %s previews inert and retries the correct full result in the dialog', async source => {
         const native = source === 'native'
-        const historyOutput = native ? { source, turnId: 'turn', itemId: 'item' } : { source, messageId: 'msg', revision: 3 }
+        const media = source === 'media'
+        const historyOutput = native ? { source, turnId: 'turn', itemId: 'item' } : { source: 'runner', messageId: 'msg', revision: 3 }
         const block = makeBlock(native ? {
             name: 'mcp__fastctx__run', id: 'native:item',
             result: { historyOutput, content: [{ type: 'text', text: 'preview' }] }
+        } : media ? {
+            name: 'mcp__test__tool',
+            result: { historyOutput: { ...historyOutput, kind: 'media' }, content: [{ type: 'text', text: 'preview' }] }
         } : {
             name: 'CodexBash', result: { type: 'exec_command_end', historyOutput, stdout: 'preview' }
         })
         const fetch = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(native ? {
             entry: { turnId: 'turn', item: { type: 'mcpToolCall', server: 'fastctx', tool: 'run', id: 'item',
                 result: { content: [{ type: 'text', text: 'complete' }] } } }
-        } : { stdout: 'complete' })
+        } : media ? { result: { content: [{ type: 'text', text: 'complete' }] } } : { stdout: 'complete' })
         const value = {
             sessionId: 'session', metadata: native ? { nativeCodex: { threadId: 'thread' } } : null,
             api: { getConversationCacheScope: () => ({ key: 'scope' }), getMessageOutput: fetch, getCodexNativeItem: fetch }

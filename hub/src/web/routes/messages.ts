@@ -5,6 +5,7 @@ import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject, MessagesQuerySchema, QueuedStateR
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
+import { runnerMediaReferences, runnerMediaResult } from './historyMedia'
 import { historyPreview } from './historyOutput'
 
 // Only project the structured command completion produced by the Codex runner.
@@ -76,7 +77,13 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
             until,
             epoch: parsed.data.epoch ?? null
         })
-        return c.json(c.req.query('output') === 'preview' ? { ...page, messages: page.messages.map(previewCommand) } : page)
+        const preview = c.req.query('output') === 'preview'
+        const media = c.req.query('media') === 'reference'
+        if (!preview && !media) return c.json(page)
+        return c.json({ ...page, messages: page.messages.map(message => {
+            const projected = preview ? previewCommand(message) : message
+            return media ? runnerMediaReferences(projected) : projected
+        }) })
     })
 
     app.get('/sessions/:id/messages/:messageId/output', (c) => {
@@ -91,6 +98,8 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
         const message = engine.getVisibleMessage(session.sessionId, c.req.param('messageId'))
         if (!message) return c.json({ error: 'Message unavailable' }, 404)
         if ((message.contentRevision ?? 0) !== Number(revision)) return c.json({ error: 'Message changed' }, 409)
+        const result = runnerMediaResult(message)
+        if (result) return c.json({ result })
         const command = runnerCommand(message)
         if (!command) return c.json({ error: 'Command output unavailable' }, 404)
         return c.json({ stdout: command.stdout })
@@ -107,7 +116,8 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return sessionResult
         }
 
-        return c.json(engine.getMessageContext(sessionResult.sessionId, c.req.param('messageId')))
+        const page = engine.getMessageContext(sessionResult.sessionId, c.req.param('messageId'))
+        return c.json(page && c.req.query('media') === 'reference' ? { ...page, messages: page.messages.map(runnerMediaReferences) } : page)
     })
 
     app.get('/sessions/:id/messages/:messageId/source-context', (c) => {

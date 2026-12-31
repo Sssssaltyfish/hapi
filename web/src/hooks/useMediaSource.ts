@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useState } from 'react'
 import type { ApiClient } from '@/api/client'
+import { historyNetwork } from '@/lib/history-network'
 import { parseCodexNativeSessionId, type NativeSessionIdentity } from '@/codex-native/session-key'
 
 type MediaAddress = { url: string; expiresAt?: number; size?: number; modified?: number }
@@ -67,7 +68,7 @@ export function useMediaSource(load: LoadMedia | null, cacheKey?: string, defer 
     const enabled = !defer || !!cached || near || typeof IntersectionObserver === 'undefined'
     useEffect(() => {
         if (!placeholder || !defer || typeof IntersectionObserver === 'undefined') return
-        const observer = new IntersectionObserver(([entry]) => setNear(entry.isIntersecting), { rootMargin: '320px' })
+        const observer = new IntersectionObserver(([entry]) => setNear(entry.isIntersecting), { rootMargin: historyNetwork.depth >= 2 ? '320px' : '0px' })
         observer.observe(placeholder)
         return () => observer.disconnect()
     }, [placeholder, defer])

@@ -9,6 +9,7 @@ import { nativeFilePath } from '../../codexNative/files'
 import { uploadAttachment, deleteAttachment, attachmentInputs } from '../../codexNative/attachments'
 import { record, type NativeRecord } from '../../codexNative/transport'
 import { nativeEventResponse } from './codexNativeStream'
+import { nativeMediaReferences } from './historyMedia'
 import { previewNativeOutput } from './nativeHistoryOutput'
 import { createNativeMachinesRoutes, nativeMachineStatus } from './nativeMachines'
 import { createNativeMentionsRoutes } from './nativeMentions'
@@ -217,8 +218,13 @@ export function createCodexNativeRoutes(
             limit: limit(c.req.query('limit')),
             sortDirection: c.req.query('sortDirection') === 'asc' ? 'asc' : 'desc',
         }, 'shared') as NativeRecord
-        if (c.req.query('output') !== 'preview' || !Array.isArray(page.data)) return c.json(page)
-        return c.json({ ...page, data: page.data.map(previewNativeOutput) })
+        const preview = c.req.query('output') === 'preview'
+        const media = c.req.query('media') === 'reference'
+        if ((!preview && !media) || !Array.isArray(page.data)) return c.json(page)
+        return c.json({ ...page, data: page.data.map(entry => {
+            const projected = preview ? previewNativeOutput(entry) : entry
+            return media ? nativeMediaReferences(projected) : projected
+        }) })
     })
     app.get('/codex-native/threads/:id/items/:itemId', async (c) => {
         const parsed = z.object({
@@ -252,7 +258,8 @@ export function createCodexNativeRoutes(
             itemId: z.string().min(1).max(500)
         }).safeParse(c.req.query())
         if (!parsed.success) return c.json({ error: 'Invalid turn navigation target' }, 400)
-        return c.json(await getService(c).turnContext(c.req.param('id'), parsed.data.turnId, parsed.data.itemId))
+        const page = await getService(c).turnContext(c.req.param('id'), parsed.data.turnId, parsed.data.itemId)
+        return c.json(c.req.query('media') === 'reference' ? { ...page, data: page.data.map(nativeMediaReferences) } : page)
     })
     app.get('/codex-native/threads/:id/queue', async (c) =>
         c.json(await getService(c).control(c.req.param('id'), 'thread/queue/list', {

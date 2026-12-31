@@ -31,6 +31,20 @@ it('retains sent attachment cards after confirmation and when rebuilding daemon 
     ])
 })
 
+it('keeps inline media locators across live replay and projects them as attachments', () => {
+    const path = 'hapi-inline://locator'
+    const inline = { item: { id: 'pic', type: 'userMessage', content: [{ type: 'image', url: 'data:image/jpeg;base64,/9j/2Q==' }] } }
+    const media = { item: { id: 'pic', type: 'userMessage', historyMedia: true,
+        content: [{ type: 'image', url: path, mimeType: 'image/jpeg' }] } }
+    const replay = reconcileLiveItem(media, inline)
+    expect(replay.item).toEqual(media.item)
+    expect(mergeNativeItems([inline], [media], 'older')[0].item).toEqual(media.item)
+    const { messages } = projectNativeItems([replay], [])
+    expect(normalizeDecryptedMessage(messages[0])?.content).toMatchObject({
+        attachments: [{ path, mimeType: 'image/jpeg', filename: 'image-1.jpeg' }],
+    })
+})
+
 it('removes a resolved server request from the timeline while retaining its neighboring history', () => {
     const timeline = new StableChatTimeline()
     const show = (requests: NativeRequest[]) => {

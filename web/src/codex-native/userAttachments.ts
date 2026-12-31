@@ -1,5 +1,6 @@
 import type { MessageAttachment } from '@/chat/types'
 import { getInlineMediaMimeType } from '@/lib/generatedInlineMedia'
+import { isInlineMediaPath } from '@/lib/mediaPreview'
 import { record } from './presentation'
 import { projectNativeUserText } from './skillReferences'
 
@@ -11,6 +12,11 @@ const fileText = /^File ("(?:[^"\\\r\n]|\\.)*"): ("(?:[^"\\\r\n]|\\.)*")$/u
 function uploadedFile(input: unknown, index: number): MessageAttachment | undefined {
     const part = record(input)
     if (part.type === 'image' && typeof part.url === 'string') {
+        if (isInlineMediaPath(part.url) && typeof part.mimeType === 'string' && /^(image|audio|video)\/[a-z0-9._+-]+$/i.test(part.mimeType)) {
+            const [kind, extension] = part.mimeType.split('/')
+            const filename = `${kind}-${index + 1}.${extension}`
+            return { id: `inline-${index}`, filename, path: part.url, mimeType: part.mimeType, nativeUpload: true }
+        }
         const match = /^data:(image\/(jpeg|png|webp|gif|avif));base64,/i.exec(part.url)
         if (!match) return
         const filename = `image-${index + 1}.${match[2].toLowerCase()}`

@@ -1,6 +1,6 @@
 import type { ApiClient } from '@/api/client'
 import type { ContextUsage } from '@/lib/contextUsage'
-import { historyBudget, historyBytes } from '@/lib/history-budget'
+import { historyWeight } from '@/lib/history-budget'
 import { TailPrefetch } from '@/lib/history-page-cache'
 import type { NativeItemEntry, NativePage } from './types'
 
@@ -26,7 +26,7 @@ export function nativeWindowKey(api: ApiClient, sessionId: string): string {
 export function clearNativeWindow(key: string): void {
     tail.clear(key)
     const cached = windows.get(key)
-    if (cached) historyBudget.forget(cached)
+    if (cached) historyWeight(cached).budget.forget(cached)
     windows.delete(key)
 }
 
@@ -45,10 +45,9 @@ export function storeNativeWindow(key: string, snapshot: NativeWindowSnapshot, r
     clearNativeWindow(key)
     if (!snapshot.items.length) return
     windows.set(key, snapshot)
-    const bytes = historyBytes(snapshot.items) + (snapshot.cursor?.length ?? 0) * 2 +
-        (snapshot.newerCursor?.length ?? 0) * 2 + 256
-    historyBudget.retain(snapshot, bytes, () => windows.delete(key))
-    if (revisited) historyBudget.touch(snapshot)
+    const { bytes, budget } = historyWeight(snapshot)
+    budget.retain(snapshot, bytes, () => windows.delete(key))
+    if (revisited) budget.touch(snapshot)
 }
 
 export function prefetchNativeTail(api: ApiClient, sessionId: string, endpointId: string, threadId: string): void {

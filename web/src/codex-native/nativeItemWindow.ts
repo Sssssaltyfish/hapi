@@ -6,7 +6,7 @@ export function reconcileLiveItem(current: NativeItemEntry, incoming: NativeItem
     if (current.item.type !== incoming.item.type) return incoming
     // A completion event can precede a stale read, even when the daemon
     // doesn't include a status or timestamp for this item type.
-    if (nativeItemFinished(current) && !nativeItemFinished(incoming)) return current
+    if (nativeItemFinished(current) && !nativeItemFinished(incoming) && !incoming.item.historyMedia) return current
     const merged = {
         ...current, ...incoming,
         observedAtMs: current.observedAtMs ?? incoming.observedAtMs,
@@ -35,7 +35,7 @@ export function reconcileLiveItem(current: NativeItemEntry, incoming: NativeItem
 
 export function reconcileWindow(current: NativeItemEntry[], incoming: NativeItemEntry[]) {
     const live = new Map(current
-        .filter(entry => entry.itemStreamRevision !== undefined || nativeItemFinished(entry) ||
+        .filter(entry => entry.itemStreamRevision !== undefined || entry.item.historyMedia || nativeItemFinished(entry) ||
             ['agentMessage', 'reasoning', 'plan'].includes(entry.item.type))
         .map(entry => [entry.item.id, entry]))
     return incoming.map(entry => {

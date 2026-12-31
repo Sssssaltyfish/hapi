@@ -20,9 +20,9 @@ export function outputReference({ tool }: ToolCallBlock) {
         && tool.id === `native:${ref.itemId}` && (command || tool.name.startsWith('mcp__'))) {
         return { source: 'native', itemId: ref.itemId, turnId: ref.turnId } as const
     }
-    if (command && ref.source === 'runner' && validId(ref.messageId) && typeof ref.revision === 'number'
+    if ((command || ref.kind === 'media') && ref.source === 'runner' && validId(ref.messageId) && typeof ref.revision === 'number'
         && Number.isSafeInteger(ref.revision) && ref.revision >= 0) {
-        return { source: 'runner', messageId: ref.messageId, revision: ref.revision } as const
+        return { source: 'runner', messageId: ref.messageId, revision: ref.revision, media: ref.kind === 'media' } as const
     }
     return undefined
 }
@@ -59,7 +59,10 @@ export function DeferredToolResult({ reference, View, ...props }: ToolViewProps 
                         stdout = item.aggregatedOutput ?? item.aggregated_output ?? item.output ?? item.stdout
                     }
                 } else if (reference.source === 'runner' && !native && sessionId) {
-                    stdout = (await api.getMessageOutput(sessionId, reference.messageId, reference.revision, signal)).stdout
+                    const response = await api.getMessageOutput(sessionId, reference.messageId, reference.revision, signal)
+                    if (reference.media) {
+                        if (isObject(response.result) && Array.isArray(response.result.content)) output = response.result
+                    } else stdout = response.stdout
                 }
                 if (typeof stdout === 'string' && isObject(block.tool.result)) {
                     const { historyOutput: _, ...result } = block.tool.result

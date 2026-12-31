@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { HistoryBudget } from './history-budget'
+import { HistoryBudget, historyBudget, historyWeight } from './history-budget'
 import { HistoryNetwork } from './history-network'
 import { HistoryPageCache, HistoryScrollPrefetch, TailPrefetch } from './history-page-cache'
 
@@ -60,6 +60,28 @@ it('hands a selected tail to one cold read only, never to another session or rec
 })
 
 describe('neighboring history pages', () => {
+    it('isolates raw media from ordinary page pressure and releases both pools', async () => {
+        const image = { url: 'data:image/png;base64,' + 'A'.repeat(8192) }
+        const budget = historyWeight(image).budget
+        expect(budget).not.toBe(historyBudget)
+        expect(historyWeight([{ type: 'image', data: 'A'.repeat(8192) }]).budget).toBe(budget)
+        const free = [historyBudget.availableForPrefetch, budget.availableForPrefetch]
+        const cache = new HistoryPageCache<{ url: string }>({ items: 6, bytes: 17000 })
+        const text = vi.fn(async () => ({ url: 'example.png'.repeat(80) }))
+        try {
+            await cache.read('text', text, () => 1)
+            const left = historyBudget.availableForPrefetch
+            await cache.read('image', async () => image, () => 1)
+            expect(historyBudget.availableForPrefetch).toBe(left)
+            expect(budget.availableForPrefetch).toBeLessThan(free[1])
+            await cache.read('text', text, () => 1)
+            expect(text).toHaveBeenCalledOnce()
+        } finally {
+            cache.clear()
+        }
+        expect([historyBudget.availableForPrefetch, budget.availableForPrefetch]).toEqual(free)
+    })
+
     it('keeps a recently revisited page while reclaiming a bounded reserve', async () => {
         const cache = new HistoryPageCache<number[]>({ items: 6, bytes: 1000 })
         const load = vi.fn(async () => [1, 2])

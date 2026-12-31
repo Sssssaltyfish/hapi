@@ -1161,7 +1161,8 @@ function OutputPreview(props: ToolViewProps) {
     const result = block.tool.result
     const text = block.tool.name === 'CodexBash'
         ? extractCodexBashDisplay(result)?.stdout
-        : extractTextFromResult(result) ?? (isObject(result) ? safeStringify(result.structuredContent) : undefined)
+        : extractTextFromResult(result) ?? (isObject(result) && result.structuredContent !== undefined
+            ? safeStringify(result.structuredContent) : undefined)
     return <CodeBlock code={text ?? '…'} language="text" title={block.tool.name === 'CodexBash' ? 'stdout' : undefined}
         collapseLongContent showWrapToggle={false} showCopyButton={false} />
 }

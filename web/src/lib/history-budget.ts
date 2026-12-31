@@ -1,18 +1,3 @@
-// Charge a UTF-16 serialized estimate, not the current renderer or its DOM.
-// Message records are immutable: appending a delta only remeasures the changed row.
-const weights = new WeakMap<object, number>()
-
-export function historyBytes(value: unknown): number {
-    if (Array.isArray(value)) return value.reduce<number>((total, item) => total + historyBytes(item) + 8, 16)
-    if (!value || typeof value !== 'object') return 16 + String(value).length * 2
-    let bytes = weights.get(value)
-    if (bytes === undefined) {
-        bytes = JSON.stringify(value).length * 2 + 64
-        weights.set(value, bytes)
-    }
-    return bytes
-}
-
 type Entry = { bytes: number; evict: () => void }
 
 // Segmented LRU. A scan fills the probationary segment without displacing
@@ -79,3 +64,41 @@ export class HistoryBudget {
 }
 
 export const historyBudget = new HistoryBudget(24 * 1024 * 1024)
+
+// Raw SSE, old servers and local optimistic rows can still contain binary
+// payloads. Preserve the entire containing snapshot in a separate bounded
+// segment: stripping fields would break replay, counting just the reference
+// would hide retained bytes, and oversized snapshots should evict only themselves.
+const inlineMediaBudget = new HistoryBudget(16 * 1024 * 1024)
+type Weight = { bytes: number; budget: HistoryBudget }
+const weights = new WeakMap<object, Weight>()
+
+// Estimate immutable JSON records without serializing multi-MiB strings.
+// A stream delta invalidates only the changed row, not the rest of the page.
+export function historyWeight(value: unknown, depth = 0): Weight {
+    if (depth > 80) return { bytes: Infinity, budget: historyBudget }
+    if (!value || typeof value !== 'object') {
+        const inline = typeof value === 'string' &&
+            /data:(?:image|video|audio)\/[^\s,;]{1,80}(?:;[^\s,]{1,96})?,/i.test(value)
+        return { bytes: 16 + String(value).length * 2, budget: inline ? inlineMediaBudget : historyBudget }
+    }
+    const cached = weights.get(value)
+    if (cached) return cached
+    const row = value as Record<string, unknown>
+    let bytes = 64
+    let budget = historyBudget
+    for (const key of Object.keys(row)) {
+        const part = row[key]
+        const weight = historyWeight(part, depth + 1)
+        bytes += key.length * 2 + weight.bytes + 8
+        if (weight.budget === inlineMediaBudget || (typeof part === 'string' && part.length > 0 && (
+            /^(?:dataBase64|base64|b64_json|imageBase64|audioBase64|videoBase64)$/i.test(key)
+            || (key === 'data' && (row.mimeType || row.media_type || row.type === 'base64' ||
+                row.type === 'image' || row.type === 'audio' || row.type === 'video'))
+            || (key === 'result' && row.type === 'imageGeneration')
+        ))) budget = inlineMediaBudget
+    }
+    const weight = { bytes, budget }
+    weights.set(value, weight)
+    return weight
+}

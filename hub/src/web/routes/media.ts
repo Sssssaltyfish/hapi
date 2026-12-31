@@ -13,6 +13,7 @@ import { ifNoneMatchMatches } from '../etag'
 import { NativeMediaCache, NativeMediaCacheError } from '../nativeMediaCache'
 import { localMediaReader, type MediaBytes } from '../localMedia'
 import { mediaVariant, MediaPreviews } from '../mediaPreviews'
+import { inlinePrefix, nativeInlineData, parseInline, runnerInlineData, type InlineRef } from './historyMedia'
 import { requireSession, requireSyncEngine } from './guards'
 
 const mediaMimeType = z.string().regex(/^(?:audio|video|image)\/[a-z0-9][a-z0-9.+_-]{0,63}$/)
@@ -31,6 +32,7 @@ type MediaTarget = {
     mimeType: string
     modified?: number
 } & (
+    | { kind: 'inline'; ref: InlineRef; binding?: NativeBinding; size?: undefined }
     | { kind: 'runner'; source: MediaSource; version: string; size: number }
     | { kind: 'native'; binding: NativeBinding; requested: string; path: string; version: string; size?: number }
 )
@@ -122,7 +124,12 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
     function issue(ticket: MediaTarget) {
         let nativeCacheKey: string | undefined
         let representation: unknown
-        if (ticket.kind === 'native') {
+        if (ticket.kind === 'inline') {
+            const endpoint = ticket.binding?.endpoint.config
+            representation = ['inline', ticket.namespace, ticket.sessionId, endpoint?.id, endpoint?.endpoint,
+                endpoint?.token, ticket.binding?.threadId, ticket.ref, ticket.mimeType]
+            nativeCacheKey = digest('snapshot', representation)
+        } else if (ticket.kind === 'native') {
             const { config } = ticket.binding.endpoint
             nativeCacheKey = digest('snapshot', [ticket.namespace, config.id, config.endpoint, config.token,
                 config.fileAccess, config.allowedRoots, ticket.binding.threadId, ticket.path, ticket.version])
@@ -158,6 +165,15 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
             const endpoint = identity && registry.get(namespace, identity.endpointId)
             const binding = identity && endpoint ? { endpoint, threadId: identity.threadId }
                 : access?.ok ? registry.alias(access.session, namespace) : undefined
+            if ('path' in input && input.path.startsWith(inlinePrefix)) {
+                const ref = parseInline(input.path)
+                if (!ref || input.publishedArtifact) return c.json({ error: 'Invalid media reference' }, 400)
+                if ('turnId' in ref.at) {
+                    if (!binding || await registry.isDesktopDetached(namespace, binding.endpoint.config.id, binding.threadId))
+                        return c.notFound()
+                } else if (identity || !access?.ok || binding) return c.notFound()
+                return c.json(issue({ kind: 'inline', namespace, sessionId: input.sessionId, mimeType: input.mimeType, binding, ref }))
+            }
             if (binding) {
                 if (!('path' in input) || input.publishedArtifact) return c.json({ error: 'Media file not found' }, 404)
                 const { path, metadata } = await nativeFilePath(binding.endpoint.service, binding.endpoint.config, binding.threadId, input.path)
@@ -220,7 +236,33 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
         let source: MediaBytes
         try {
             const engine = getEngine()
-            if (ticket.kind === 'runner') {
+            if (ticket.kind === 'inline') {
+                const { namespace, sessionId, ref, mimeType, binding } = ticket
+                const at = ref.at
+                const access = engine?.resolveSessionAccess(sessionId, namespace)
+                if ('turnId' in at) {
+                    await registry.refresh()
+                    const identity = parseNativeSessionId(sessionId)
+                    const endpoint = identity && registry.get(namespace, identity.endpointId)
+                    const current = identity && endpoint ? { endpoint, threadId: identity.threadId }
+                        : access?.ok ? registry.alias(access.session, namespace) : undefined
+                    if (!binding || !current || !sameNativeBinding(binding, current) ||
+                        await registry.isDesktopDetached(namespace, current.endpoint.config.id, current.threadId)) return c.notFound()
+                    source = await nativeCache.acquire(ticket.nativeCacheKey!, async () => {
+                        const entry = await current.endpoint.service.item(current.threadId, at.turnId, at.itemId)
+                        return nativeInlineData(entry, ref, mimeType)
+                    })
+                } else {
+                    if (!engine || !access?.ok) return c.notFound()
+                    const message = engine.getVisibleMessage(access.sessionId, at.messageId)
+                    if (!message) return c.notFound()
+                    source = await nativeCache.acquire(ticket.nativeCacheKey!, async () => runnerInlineData(message, ref, mimeType))
+                }
+                if (notModified) {
+                    source.release?.()
+                    return conditionalResponse()
+                }
+            } else if (ticket.kind === 'runner') {
                 if (!engine?.resolveSessionAccess(ticket.sessionId, ticket.namespace).ok) return c.notFound()
                 const media = await engine.readMedia(ticket.sessionId, ticket.source)
                 if (!media.success || media.version !== ticket.version || media.size !== ticket.size) {
@@ -296,7 +338,7 @@ export function createMediaRoutes(getEngine: () => SyncEngine | null, registry: 
             return expired()
         }
 
-        const path = ticket.kind === 'native' ? ticket.requested : ('path' in ticket.source ? ticket.source.path : '')
+        const path = ticket.kind === 'native' ? ticket.requested : (ticket.kind === 'runner' && 'path' in ticket.source ? ticket.source.path : '')
         const fileName = path.split(/[/\\]/).pop() || 'generated-media'
         const attachmentName = encodeURIComponent(toUSVString(fileName)).replace(/['()*]/g, character =>
             '%' + character.charCodeAt(0).toString(16).toUpperCase())

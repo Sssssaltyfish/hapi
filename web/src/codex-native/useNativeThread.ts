@@ -502,7 +502,7 @@ export function useNativeThread(api: ApiClient, id: string, enabled = true, cach
         }
     }, [rememberPage, updateLiveTail])
     const seek = useCallback((pageCursor: string | null, accepts: (entries: NativeItemEntry[]) => boolean) => (
-        seekFrom(signal => api.getCodexNativeItems(id, pageCursor ?? undefined, 'desc', signal), accepts)
+        seekFrom(signal => api.getCodexNativeItems(id, pageCursor ?? undefined, 'desc', signal, 'preview'), accepts)
     ), [api, id, seekFrom])
     const seekTurn = useCallback((turnId: string, itemId: string, accepts: (entries: NativeItemEntry[]) => boolean) => (
         seekFrom(signal => api.getCodexNativeTurnContext(id, turnId, itemId, signal), accepts)

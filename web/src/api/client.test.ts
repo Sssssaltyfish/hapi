@@ -695,7 +695,7 @@ describe('ApiClient session content search', () => {
             const api = new ApiClient('test-token')
             await expect(api.getMessageContext('session /?#', 'message /?#')).resolves.toBeNull()
             expect(fetchMock.mock.calls[0]?.[0]).toBe(
-                '/api/sessions/session%20%2F%3F%23/messages/message%20%2F%3F%23/context'
+                '/api/sessions/session%20%2F%3F%23/messages/message%20%2F%3F%23/context?media=reference'
             )
         } finally {
             fetchMock.mockRestore()

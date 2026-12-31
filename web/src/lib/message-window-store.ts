@@ -10,7 +10,7 @@ import { isQueuedForInvocation, mergeMessages, preferCompleteOutput } from '@/li
 import { buildConversationOutline, type ConversationHistoryPage } from '@/chat/outline'
 import { getTimelineBlockSourceIds } from '@/lib/assistant-runtime'
 import { clearConversationReadingPosition, getConversationReadingPosition } from '@/lib/conversation-reading-position'
-import { historyBudget, historyBytes } from '@/lib/history-budget'
+import { historyBudget, historyWeight, type HistoryBudget } from '@/lib/history-budget'
 import { historyNetwork } from './history-network'
 import { recordHistoryMetric } from './history-metrics'
 import { historyPrefetchDepth, HistoryPageCache, TailPrefetch, type HistoryDirection } from '@/lib/history-page-cache'
@@ -148,7 +148,7 @@ type TailSyncController = {
 }
 
 const states = new Map<string, InternalState>()
-type WindowAccess = { retained: boolean; revisited: boolean }
+type WindowAccess = { retained: boolean; revisited: boolean; budget: HistoryBudget }
 const sessionAccessOrder = new Map<string, WindowAccess>()
 const listeners = new Map<string, Set<() => void>>()
 const tailSyncControllers = new Map<string, TailSyncController>()
@@ -316,9 +316,10 @@ function persistState(sessionId: string, state: InternalState, pendingOnly = fal
         // Never stringify a multi-megabyte moving transcript just to discover
         // it cannot fit. Keep pending work with no cursor so reload fetches a
         // complete tail instead of paging from a snapshot we didn't save.
-        if (pendingOnly || state.requiresLatestReset || historyBytes(state.messages) > MAX_MIRROR_BYTES) {
+        const weight = historyWeight(state.messages)
+        if (pendingOnly || state.requiresLatestReset || weight.budget !== historyBudget || weight.bytes > MAX_MIRROR_BYTES) {
             const pending = state.messages.filter(isProtectedMessage)
-            if (pending.length === 0 || historyBytes(pending) > MAX_MIRROR_BYTES) {
+            if (pending.length === 0 || historyWeight(pending).bytes > MAX_MIRROR_BYTES) {
                 sessionStorage.removeItem(key)
                 return
             }
@@ -371,7 +372,7 @@ function touchSessionAccess(sessionId: string): void {
     if (!access) return
     if (states.get(sessionId)?.messages.length) {
         access.revisited = true
-        historyBudget.touch(access)
+        access.budget.touch(access)
     }
     sessionAccessOrder.delete(sessionId)
     sessionAccessOrder.set(sessionId, access)
@@ -458,7 +459,7 @@ function discardWindow(sessionId: string, keepMirror = false): void {
     if (!state) return
     nextGenerationFloor = Math.max(nextGenerationFloor, state.syncGeneration + 1, state.olderGeneration + 1)
     const access = sessionAccessOrder.get(sessionId)
-    if (access) historyBudget.forget(access)
+    if (access) access.budget.forget(access)
     historyPages.clear(sessionId)
     states.delete(sessionId)
     tailSyncControllers.delete(sessionId)
@@ -473,27 +474,32 @@ function updateWindowBudget(sessionId: string): void {
     const access = sessionAccessOrder.get(sessionId)
     if (!state || !access) return
     if (!isEvictableInactiveWindow(sessionId, state)) {
-        if (access.retained) historyBudget.forget(access)
+        if (access.retained) access.budget.forget(access)
         access.retained = false
         return
     }
     const promote = !access.retained && access.revisited
+    const { bytes, budget } = historyWeight(state.messages)
+    if (budget !== access.budget) access.budget.forget(access)
+    access.budget = budget
     access.retained = true
-    historyBudget.retain(access, historyBytes(state.messages), () => discardWindow(sessionId))
-    if (promote) historyBudget.touch(access)
+    budget.retain(access, bytes, () => discardWindow(sessionId))
+    if (promote) access.budget.touch(access)
 }
 
 function evictExcessInactiveWindows(protectedSessionId?: string): void {
     if (states.size <= MAX_RETAINED_INACTIVE_WINDOWS) return
-    let inactiveCount = 0
-    for (const sessionId of states.keys()) {
-        if (!listeners.has(sessionId)) inactiveCount++
+    // Enforce the secondary count cap independently too. An inline image
+    // entering the fallback pool must not displace an ordinary window.
+    const counts = new Map<HistoryBudget, number>()
+    for (const [id, access] of sessionAccessOrder) {
+        if (!listeners.has(id)) counts.set(access.budget, (counts.get(access.budget) ?? 0) + 1)
     }
     for (const [id, access] of sessionAccessOrder) {
-        if (inactiveCount <= MAX_RETAINED_INACTIVE_WINDOWS) break
-        if (id === protectedSessionId || !access.retained) continue
+        const count = counts.get(access.budget) ?? 0
+        if (count <= MAX_RETAINED_INACTIVE_WINDOWS || id === protectedSessionId || !access.retained) continue
         discardWindow(id)
-        inactiveCount--
+        counts.set(access.budget, count - 1)
     }
 }
 
@@ -640,7 +646,7 @@ function getState(sessionId: string): InternalState {
     if (existing) return existing
     const created = hydrateState(sessionId) ?? createState(sessionId)
     states.set(sessionId, created)
-    sessionAccessOrder.set(sessionId, { retained: false, revisited: false })
+    sessionAccessOrder.set(sessionId, { retained: false, revisited: false, budget: historyBudget })
     updateWindowBudget(sessionId)
     evictExcessInactiveWindows(sessionId)
     return created

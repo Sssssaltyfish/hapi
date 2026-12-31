@@ -42,8 +42,12 @@ export function nativeText(value: unknown): string {
 // Preview and full results share an item id. The two snapshots are atomic:
 // merging their fields would retain the preview locator on a full result.
 export function preferredToolSnapshot(current: NativeItemEntry, incoming: NativeItemEntry) {
-    if (current.item.type !== incoming.item.type ||
-        (!current.item.historyOutput && !incoming.item.historyOutput)) return
+    if (current.item.type !== incoming.item.type) return
+    // Media locators are lossless. Prefer them in both arrival orders so an
+    // overlapping SSE replay cannot put the original bytes back in history.
+    if (incoming.item.historyMedia || record(incoming.item.historyOutput).kind === 'media') return incoming.item
+    if (current.item.historyMedia || record(current.item.historyOutput).kind === 'media') return current.item
+    if (!current.item.historyOutput && !incoming.item.historyOutput) return
     if (incoming.item.historyOutput && !current.item.historyOutput && nativeItemFinished(current)) return current.item
     return nativeItemFinished(incoming) ? incoming.item : current.item
 }

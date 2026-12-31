@@ -728,14 +728,17 @@ export class ApiClient {
 
     async getCodexNativeItems(id: string, cursor?: string, sortDirection: 'asc' | 'desc' = 'desc', signal?: AbortSignal, output?: 'preview'): Promise<NativePage<NativeItemEntry>> {
         const params = new URLSearchParams({ limit: '50' })
-        if (output) params.set('output', output)
+        if (output) {
+            params.set('output', output)
+            params.set('media', 'reference')
+        }
         if (cursor) params.set('cursor', cursor)
         if (sortDirection === 'asc') params.set('sortDirection', sortDirection)
         return await this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/items?${params}`, { signal })
     }
 
     async getCodexNativeTurnContext(id: string, turnId: string, itemId: string, signal?: AbortSignal): Promise<NativeTurnContextPage> {
-        const params = new URLSearchParams({ turnId, itemId })
+        const params = new URLSearchParams({ turnId, itemId, media: 'reference' })
         return this.request(`/api/codex-native/threads/${encodeURIComponent(id)}/outline-context?${params}`, { signal })
     }
 
@@ -1066,7 +1069,7 @@ export class ApiClient {
         if (!response.ok || (await response.json()).ok !== true) throw new Error('Telemetry unavailable')
     }
 
-    async getMessageOutput(sessionId: string, messageId: string, revision: number, signal?: AbortSignal): Promise<{ stdout: string }> {
+    async getMessageOutput(sessionId: string, messageId: string, revision: number, signal?: AbortSignal): Promise<{ stdout?: string; result?: unknown }> {
         const params = new URLSearchParams({ revision: String(revision) })
         return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/output?${params}`, { signal })
     }
@@ -1075,6 +1078,7 @@ export class ApiClient {
         sessionId: string,
         options: {
             output?: 'preview'
+            media?: 'full'
             beforeSeq?: number | null
             beforeAt?: number | null
             afterSeq?: number | null
@@ -1087,6 +1091,7 @@ export class ApiClient {
         signal?: AbortSignal
     ): Promise<MessagesResponse> {
         const params = new URLSearchParams()
+        if (options.media !== 'full') params.set('media', 'reference')
         if (options.output) params.set('output', options.output)
         if (options.beforeAt !== undefined && options.beforeAt !== null) {
             params.set('beforeAt', `${options.beforeAt}`)
@@ -1120,7 +1125,7 @@ export class ApiClient {
 
     async getMessageContext(sessionId: string, messageId: string): Promise<MessageContextResponse | null> {
         return await this.request<MessageContextResponse | null>(
-            `/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/context`
+            `/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/context?media=reference`
         )
     }
 

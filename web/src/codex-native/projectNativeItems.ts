@@ -4,6 +4,7 @@ import { codexCommandInput, codexToolFailed } from '@/chat/codexTools'
 import type { NativeItemEntry, NativeRecord, NativeRequest } from './types'
 import { nativeCollaborationTool, nativeSubagentEvent } from './nativeCollaboration'
 import { nativeReasoningMessageId, nativeReasoningParts } from './nativeReasoning'
+import { isInlineMediaPath } from '@/lib/mediaPreview'
 import { getInlineMediaMimeType } from '@/lib/generatedInlineMedia'
 import { projectNativeUserInput } from './userAttachments'
 import { BROWSER_USE_APPROVAL, COMPUTER_USE_APPROVAL, computerUseApproval } from './computerUseApproval'
@@ -153,7 +154,8 @@ export function projectNativeItems(
         const messageStart = messages.length
         const id = `native:${item.id}`
         const historyOutput = item.historyOutput && entry.turnId
-            ? { source: 'native', turnId: entry.turnId, itemId: item.id } : undefined
+            ? { source: 'native', turnId: entry.turnId, itemId: item.id,
+                ...(record(item.historyOutput).kind === 'media' && { kind: 'media' }) } : undefined
         const at = entry.startedAtMs ?? entry.observedAtMs ?? entry.completedAtMs ?? 0
         // When the daemon omits both timestamps, use the two local observations
         // together rather than reporting the start time as the completion.
@@ -220,10 +222,13 @@ export function projectNativeItems(
                 }
             }
         } else if (savedPath) {
-            const fileName = savedPath.split(/[\\/]/).pop() || 'generated-image'
+            const inline = isInlineMediaPath(savedPath)
+            const mimeType = inline && typeof item.mimeType === 'string' && /^image\/[a-z0-9.+-]+$/i.test(item.mimeType)
+                ? item.mimeType : getInlineMediaMimeType(savedPath) ?? 'image/png'
+            const fileName = inline ? 'generated-image.' + mimeType.slice(6) : savedPath.split(/[\\/]/).pop() || 'generated-image'
             add(id, at, {
                 type: 'generated-image', imageId: item.id, nativeFilePath: savedPath, fileName,
-                mimeType: getInlineMediaMimeType(fileName) ?? 'image/png',
+                mimeType,
                 turn_id: entry.turnId,
             })
         } else if (item.type === 'reasoning') {

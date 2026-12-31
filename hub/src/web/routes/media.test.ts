@@ -6,6 +6,7 @@ import { NativeRegistry } from '../../codexNative/registry'
 import { NativeService } from '../../codexNative/service'
 import type { Session, SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
+import { nativeMediaReferences } from './historyMedia'
 import { createMediaRoutes } from './media'
 
 function setup(registry = new NativeRegistry([]), config: Partial<MediaConfig> = {}) {
@@ -183,4 +184,37 @@ it('imports one native file for concurrent range requests', async () => {
     const cached = await restarted.app.request(media, { headers: { 'If-None-Match': a.headers.get('etag')! } })
     expect(cached.status).toBe(304)
     expect(imports).toBe(1)
+})
+
+it('redeems inline media via the bound item, never a path, and checks its version', async () => {
+    const config = { id: 'desktop', label: 'Desktop', namespace: 'owner', endpoint: 'ws://local', fileAccess: 'host' as const }
+    const entry = (data: string) => ({ turnId: 'turn', item: { id: 'item', type: 'userMessage',
+        content: [{ type: 'image', url: 'data:image/png;base64,' + Buffer.from(data).toString('base64') }] } })
+    let reads = 0
+    class TestService extends NativeService {
+        override async item(thread: string, turn: string, item: string) {
+            expect([thread, turn, item]).toEqual(['thread', 'turn', 'item'])
+            reads++
+            return entry('0123456789')
+        }
+    }
+    const registry = new NativeRegistry([config], config => new TestService(config))
+    const { app, issue, url } = setup(registry)
+    const body = (data: string) => {
+        const original = entry(data)
+        const preview = nativeMediaReferences(original) as ReturnType<typeof entry>
+        expect(original.item.content[0]!.url).toStartWith('data:')
+        const path = preview.item.content[0]!.url
+        expect(path).toStartWith('hapi-inline://')
+        return { sessionId: 'codex-native:desktop:thread', path, mimeType: 'image/png' }
+    }
+    expect((await issue('other', body('0123456789'))).status).toBe(404)
+    const media = await url(body('0123456789'))
+    expect(reads).toBe(0)
+    const response = await app.request(media, { headers: { Range: 'bytes=2-5' } })
+    expect(response.status).toBe(206)
+    expect(await response.text()).toBe('2345')
+    expect(await (await app.request(media)).text()).toBe('0123456789')
+    expect(reads).toBe(1)
+    expect((await app.request(await url(body('replaced')))).ok).toBe(false)
 })

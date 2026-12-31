@@ -177,7 +177,7 @@ export class ResponseAnnotationResolver {
                 const beforeAt = page.page.nextBeforeAt
                 const beforeSeq = page.page.nextBeforeSeq
                 if (beforeAt == null || beforeSeq == null) throw new Error('History pagination did not advance. Please retry.')
-                const next = await this.api.getMessages(this.session.id, { beforeAt, beforeSeq, limit: 50 }, signal)
+                const next = await this.api.getMessages(this.session.id, { beforeAt, beforeSeq, limit: 50, media: 'full' }, signal)
                 if (next.page.hasMore && next.page.nextBeforeAt === beforeAt && next.page.nextBeforeSeq === beforeSeq) throw new Error('History pagination did not advance. Please retry.')
                 page = next
             } while (true)

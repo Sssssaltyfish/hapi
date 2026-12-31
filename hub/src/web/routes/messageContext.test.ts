@@ -57,3 +57,27 @@ test('runner command previews are opt-in, session-scoped and recover only at the
     expect((await app.request(detail + 'bad')).status).toBe(400)
     expect((await app.request(detail.replace('owner', 'other') + '3')).status).toBe(403)
 })
+
+test('inline runner attachments and mixed media are references only in opted-in pages', async () => {
+    const data = 'aW1hZ2U='
+    const output = { content: [{ type: 'text', text: 'description' }, { type: 'image', mimeType: 'image/png', data }] }
+    const messages = [
+        { id: 'u', content: { role: 'user', content: { type: 'text', attachments: [
+            { mimeType: 'image/png', path: '/temp/file', previewUrl: 'data:image/png;base64,' + data }
+        ] } } },
+        { id: 'r', content: { role: 'agent', content: { type: 'codex', data: { type: 'tool-call-result', callId: 'tool', output } } } },
+    ]
+    const engine = {
+        resolveSessionAccess: () => ({ ok: true, sessionId: 's' }),
+        getMessagesPage: () => ({ messages }),
+        getVisibleMessage: () => messages[1],
+    } as unknown as SyncEngine
+    const app = createMessagesRoutes(() => engine)
+    const path = '/sessions/s/messages'
+    const preview = await (await app.request(path + '?media=reference')).text()
+    expect(preview).not.toContain(data)
+    expect(preview).toContain('hapi-inline://')
+    expect(preview).toContain('description')
+    expect(await (await app.request(path + '/r/output?revision=0')).json()).toEqual({ result: output })
+    expect(await (await app.request(path)).json()).toEqual({ messages })
+})

@@ -1,4 +1,4 @@
-import { historyBudget, historyBytes } from './history-budget'
+import { historyBudget, historyWeight, type HistoryBudget } from './history-budget'
 import { recordHistoryMetric, type HistoryClass } from './history-metrics'
 import { historyNetwork, transferredBytes } from './history-network'
 
@@ -18,6 +18,7 @@ export class TailPrefetch<T> {
     private current?: {
         key: string
         controller: AbortController
+        budget?: HistoryBudget
         result: Promise<T | undefined>
         expiry: ReturnType<typeof setTimeout>
     }
@@ -33,7 +34,9 @@ export class TailPrefetch<T> {
         recordHistoryMetric('tailStart', historyNetwork.group)
         const result = request.then(value => {
             if (this.current?.controller === controller) {
-                historyBudget.retain(controller, historyBytes(value), () => this.clear(key), true)
+                const { bytes, budget } = historyWeight(value)
+                this.current.budget = budget
+                budget.retain(controller, bytes, () => this.clear(key), true)
             }
             return value
         }).catch(() => undefined)
@@ -45,7 +48,7 @@ export class TailPrefetch<T> {
         if (!slot || key !== slot.key) return undefined
         this.current = undefined
         clearTimeout(slot.expiry)
-        historyBudget.forget(slot.controller)
+        slot.budget?.forget(slot.controller)
         recordHistoryMetric('tailTake', historyNetwork.group)
         if (!signal) return slot.result
         const abort = () => slot.controller.abort()
@@ -58,7 +61,7 @@ export class TailPrefetch<T> {
         if (!slot || (key !== undefined && key !== slot.key)) return
         this.current = undefined
         clearTimeout(slot.expiry)
-        historyBudget.forget(slot.controller)
+        slot.budget?.forget(slot.controller)
         recordHistoryMetric('tailDrop', historyNetwork.group)
         slot.controller.abort()
     }
@@ -70,6 +73,7 @@ export class HistoryPageCache<T> {
         value: T
         items: number
         bytes: number
+        pool: HistoryBudget
         expires: number
         predicted?: HistoryClass
         scope: string
@@ -97,7 +101,7 @@ export class HistoryPageCache<T> {
 
     private drop(key: string): void {
         const page = this.pages.get(key)
-        if (page) historyBudget.forget(page)
+        if (page) page.pool.forget(page)
         this.evict(key)
     }
 
@@ -132,7 +136,7 @@ export class HistoryPageCache<T> {
             if (!speculative) {
                 this.pages.delete(key)
                 this.pages.set(key, cached)
-                historyBudget.touch(cached)
+                cached.pool.touch(cached)
                 recordHistoryMetric(cached.predicted ? 'prefetchHit' : 'hit', cached.predicted ?? group, 0, transferredBytes(cached.value))
                 cached.predicted = undefined
                 recordHistoryMetric('foreground', group, 0)
@@ -165,14 +169,14 @@ export class HistoryPageCache<T> {
             let kept = false
             const owner = this.pending.get(key)
             if (!controller.signal.aborted && owner?.promise === request && retain(value)) {
-                const bytes = historyBytes(value)
+                const { bytes, budget: pool } = historyWeight(value)
                 const items = size(value)
                 if (items <= this.budget.items && bytes <= this.budget.bytes) {
-                    const page = { value, items, bytes, predicted: owner.demanded ? undefined : group, expires: Date.now() + (this.budget.ttlMs ?? 30_000), scope }
+                    const page = { value, items, bytes, pool, predicted: owner.demanded ? undefined : group, expires: Date.now() + (this.budget.ttlMs ?? 30_000), scope }
                     this.pages.set(key, page)
                     kept = true
-                    historyBudget.retain(page, bytes, () => this.evict(key), !owner.demanded)
-                    this.trim()
+                    pool.retain(page, bytes, () => this.evict(key), !owner.demanded)
+                    this.trim(pool)
                 }
             }
             if (!kept && speculative && !owner?.demanded) recordHistoryMetric('unused', group, undefined, transferredBytes(value))
@@ -243,28 +247,32 @@ export class HistoryPageCache<T> {
         }
     }
 
-    private trim(): void {
+    private trim(pool: HistoryBudget): void {
+        let count = 0
         let items = 0
         let bytes = 0
         const now = Date.now()
         for (const [key, page] of this.pages) {
             if (page.expires <= now) {
                 this.drop(key)
-            } else {
+            } else if (page.pool === pool) {
+                count++
                 items += page.items
                 bytes += page.bytes
             }
         }
-        if (items <= this.budget.items && bytes <= this.budget.bytes && this.pages.size <= 48) {
+        if (items <= this.budget.items && bytes <= this.budget.bytes && count <= 48) {
             return
         }
         // Reclaim a reserve at once, rather than evicting one page on every
         // alternating boundary read. Recently used pages stay at the MRU end.
         for (const [key, page] of this.pages) {
+            if (page.pool !== pool) continue
             this.drop(key)
+            count--
             items -= page.items
             bytes -= page.bytes
-            if (items <= this.budget.items * 0.75 && bytes <= this.budget.bytes * 0.75 && this.pages.size <= 36) {
+            if (items <= this.budget.items * 0.75 && bytes <= this.budget.bytes * 0.75 && count <= 36) {
                 break
             }
         }

@@ -61,21 +61,25 @@ function clearStaleQueuedStatus(list: DecryptedMessage[]): DecryptedMessage[] {
     )
 }
 
-// A speculative response can overlap live rows. Never downgrade the same
-// revision to an excerpt, even if the response finished after the SSE event.
+// Preserve lightweight media references across overlapping SSE and page
+// reads. Unlike command excerpts, references still resolve to the original.
 export function preferCompleteOutput(existing: DecryptedMessage | undefined, incoming: DecryptedMessage): DecryptedMessage {
     if (!existing || existing === incoming || existing.id !== incoming.id ||
         (existing.contentRevision ?? 0) !== (incoming.contentRevision ?? 0)) return incoming
-    const command = (message: DecryptedMessage) => {
-        const record = message.content
-        if (!isObject(record) || !isObject(record.content) || !isObject(record.content.data)) return
-        const output = record.content.data.output
-        return isObject(output) && output.type === 'exec_command_end' ? output : undefined
+    const record = existing.content
+    if (!isObject(record) || !isObject(record.content)) return incoming
+    const { attachments, data } = record.content
+    const prior = isObject(data) && isObject(data.output) ? data.output : undefined
+    if ((Array.isArray(attachments) && attachments.some(file =>
+        isObject(file) && typeof file.previewUrl === 'string' && file.previewUrl.startsWith('hapi-inline://'))) ||
+        (isObject(prior?.historyOutput) && prior.historyOutput.kind === 'media')) {
+        return { ...incoming, content: existing.content }
     }
-    const next = command(incoming)
-    if (!next?.historyOutput) return incoming
-    const full = command(existing)
-    return full && !full.historyOutput && typeof full.stdout === 'string'
+    const next = incoming.content
+    if (!prior || prior.type !== 'exec_command_end' || prior.historyOutput || typeof prior.stdout !== 'string' ||
+        !isObject(next) || !isObject(next.content) || !isObject(next.content.data)) return incoming
+    const output = next.content.data.output
+    return isObject(output) && output.type === 'exec_command_end' && output.historyOutput
         ? { ...incoming, content: existing.content }
         : incoming
 }
