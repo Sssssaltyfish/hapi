@@ -30,6 +30,7 @@ import { createFeaturesRoutes } from './routes/features'
 import { createSessionsRoutes } from './routes/sessions'
 import { createSessionReceiptRoutes } from './routes/sessionReceipts'
 import { createMessagesRoutes } from './routes/messages'
+import { createHistoryMetricsRoutes } from './routes/historyMetrics'
 import { createPermissionsRoutes } from './routes/permissions'
 import { createMachinesRoutes } from './routes/machines'
 import { createStorageRoutes } from './routes/storage'
@@ -443,6 +444,7 @@ export function createWebApp(options: {
     app.route('/api', createSessionsRoutes(options.getSyncEngine, { nativeRegistry }))
     app.route('/api', createSessionReceiptRoutes(options.getSyncEngine))
     app.route('/api', createMessagesRoutes(options.getSyncEngine))
+    app.route('/api', createHistoryMetricsRoutes(configuration.dataDir))
     app.route('/api', createPermissionsRoutes(options.getSyncEngine))
     app.route('/api', createMachinesRoutes(options.getSyncEngine, { dataDir: configuration.dataDir }))
     app.route('/api', createStorageRoutes(configuration.dbPath))

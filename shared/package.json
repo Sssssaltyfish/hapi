@@ -17,6 +17,7 @@
         "./recap": "./src/recap.ts",
         "./sideQuestion": "./src/sideQuestion.ts",
         "./buildInfo": "./src/buildInfo.ts",
+        "./historyMetrics": "./src/historyMetrics.ts",
         "./conversationHistory": "./src/conversationHistory.ts",
         "./codexInputContext": "./src/codexInputContext.ts",
         "./codexThreadCommands": "./src/codexThreadCommands.ts",

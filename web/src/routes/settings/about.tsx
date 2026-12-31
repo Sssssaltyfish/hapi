@@ -6,7 +6,7 @@ import { exportSettings, importSettings } from '@/lib/settingsTransfer'
 import { NativeAppStoreLinks } from '@/components/NativeAppPromo'
 import { SettingsPageContent, SettingsRow, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
 import {
-    clearHistoryMetrics, exportHistoryMetrics, historyMetricsEnabled,
+    clearHistoryMetrics, exportHistoryMetrics, historyMetricsEnabled, historyTelemetryStatus,
     setHistoryMetricsEnabled, subscribeHistoryMetrics,
 } from '@/lib/history-metrics'
 
@@ -15,6 +15,7 @@ const buttonClassName = 'cursor-pointer rounded-lg bg-[var(--app-button)] px-3 p
 function HistoryMetricsSettings() {
     const { t } = useTranslation()
     const enabled = useSyncExternalStore(subscribeHistoryMetrics, historyMetricsEnabled, () => false)
+    const sync = useSyncExternalStore(subscribeHistoryMetrics, historyTelemetryStatus, () => 'off' as const)
     const [status, setStatus] = useState<'error' | 'cleared' | null>(null)
 
     async function apply(action: boolean | 'clear' | 'export') {
@@ -43,6 +44,9 @@ function HistoryMetricsSettings() {
                 checked={enabled}
                 onChange={value => void apply(value)}
             />
+            <p className="px-3 pb-2 text-xs leading-snug text-[var(--app-hint)]">
+                {t('settings.about.historyMetrics.retention')}
+            </p>
             <div className="flex flex-wrap items-center gap-2 px-3 pb-2">
                 <button type="button" onClick={() => void apply('export')} className={buttonClassName}>
                     {t('settings.about.historyMetrics.export')}
@@ -50,6 +54,7 @@ function HistoryMetricsSettings() {
                 <button type="button" onClick={() => void apply('clear')} className="cursor-pointer rounded-lg px-3 py-2 text-sm text-[var(--app-link)]">
                     {t('settings.about.historyMetrics.clear')}
                 </button>
+                <span className="text-xs text-[var(--app-hint)]">{t(`settings.about.historyMetrics.${sync}`)}</span>
                 {status === 'error' && <span role="alert" className="text-xs text-red-600 dark:text-red-400">{t('settings.about.historyMetrics.error')}</span>}
                 {status === 'cleared' && <span role="status" className="text-xs text-[var(--app-hint)]">{t('settings.about.historyMetrics.cleared')}</span>}
             </div>

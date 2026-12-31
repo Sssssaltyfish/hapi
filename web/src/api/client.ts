@@ -1,3 +1,4 @@
+import type { HistoryReport, HistoryDelete } from '@hapi/protocol/historyMetrics'
 import type { AgyReportCommand, ClaudeLiveReport, CommandReportEntry } from '@hapi/protocol/slashCommands'
 import { HubClock } from '@/lib/hubClock'
 import type { AttachedJob } from '@hapi/protocol'
@@ -1050,6 +1051,19 @@ export class ApiClient {
             `/api/sessions/${encodeURIComponent(sessionId)}/export${query}`,
             { signal: options?.signal }
         )
+    }
+
+    // Best effort only. A telemetry failure must not start login recovery
+    // or change the live connection indicator.
+    async syncHistoryMetrics(snapshot: HistoryReport | HistoryDelete, signal: AbortSignal): Promise<void> {
+        const token = this.getToken ? this.getToken() : this.token
+        if (!token) throw new Error('Unauthenticated')
+        const response = await fetch(this.buildUrl('/api/history-metrics'), {
+            method: 'version' in snapshot ? 'PUT' : 'DELETE',
+            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            body: JSON.stringify(snapshot), redirect: 'error', signal, keepalive: true,
+        })
+        if (!response.ok || (await response.json()).ok !== true) throw new Error('Telemetry unavailable')
     }
 
     async getMessageOutput(sessionId: string, messageId: string, revision: number, signal?: AbortSignal): Promise<{ stdout: string }> {
