@@ -1,5 +1,5 @@
 import { mergeReadState } from '@hapi/protocol'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import type { Session } from '@/types/api'
 import { reconcileSessionDetail } from '@/lib/sessionPatch'
@@ -22,6 +22,25 @@ export function isSessionNotFoundError(error: unknown): boolean {
 // updates and recovery flows continue to work.  See tiann/hapi#884.
 export const SESSION_DETAIL_STALE_TIME_MS = 30_000
 
+// One budget per attempt, including a 401 refresh or an SSE conflict recheck.
+// A refresh may be shared by other requests and cannot itself be cancelled.
+async function readDetail(client: QueryClient, api: ApiClient, id: string, signal: AbortSignal) {
+    const deadline = new AbortController()
+    const combined = AbortSignal.any([signal, deadline.signal])
+    const timer = setTimeout(() => deadline.abort(new Error('Session request timed out')), 15_000)
+    const cancelled = new Promise<never>((_, reject) => {
+        combined.addEventListener('abort', () => reject(combined.reason), { once: true })
+    })
+    try {
+        return await readSessionWithLiveUpdates(client, id, () => {
+            combined.throwIfAborted()
+            return Promise.race([api.getSession(id, combined), cancelled])
+        })
+    } finally {
+        clearTimeout(timer)
+    }
+}
+
 export function useSession(api: ApiClient | null, sessionId: string | null): {
     session: Session | null
     isLoading: boolean
@@ -34,11 +53,12 @@ export function useSession(api: ApiClient | null, sessionId: string | null): {
     const resolvedSessionId = sessionId ?? 'unknown'
     const query = useQuery({
         queryKey: queryKeys.session(resolvedSessionId),
-        queryFn: async () => {
+        networkMode: 'always', // A private Hub may be reachable while the browser reports offline.
+        queryFn: async ({ signal }) => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
-            const response = await readSessionWithLiveUpdates(queryClient, sessionId, () => api.getSession(sessionId))
+            const response = await readDetail(queryClient, api, sessionId, signal)
             const current = queryClient.getQueryData<{ session: Session }>(queryKeys.session(sessionId))?.session
             return { ...response, session: { ...reconcileSessionDetail(current, response.session),
                 ...(current && current.metadataVersion > response.session.metadataVersion
@@ -57,7 +77,7 @@ export function useSession(api: ApiClient | null, sessionId: string | null): {
             if (isSessionNotFoundError(error)) {
                 return false
             }
-            return failureCount < 2
+            return failureCount < 1
         },
     })
 

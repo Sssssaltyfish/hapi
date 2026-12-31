@@ -1,5 +1,5 @@
 import { createElement, type ReactNode } from 'react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ApiClient } from '@/api/client'
 import type { Session } from '@/types/api'
@@ -27,6 +27,45 @@ describe('SESSION_DETAIL_STALE_TIME_MS', () => {
     it('is set to a value that suppresses focus/mount refetches', () => {
         expect(SESSION_DETAIL_STALE_TIME_MS).toBeGreaterThanOrEqual(10_000)
     })
+})
+
+it('shares a cold read while offline and retries a stalled refresh without requiring re-entry', async () => {
+    vi.useFakeTimers()
+    const online = onlineManager.isOnline()
+    onlineManager.setOnline(false)
+    const client = new QueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children)
+    const getSession = vi.fn((_id: string, _signal: AbortSignal) => new Promise<never>(() => {}))
+    const api = { getSession } as unknown as ApiClient
+    const view = renderHook(() => [useSession(api, 'test'), useSession(api, 'test')], { wrapper })
+    try {
+        expect(getSession).toHaveBeenCalledTimes(1)
+        await act(async () => { await vi.advanceTimersByTimeAsync(16_100) })
+        expect(getSession.mock.calls[0][1].aborted).toBe(true)
+        expect(getSession).toHaveBeenCalledTimes(2)
+        await act(async () => { await vi.advanceTimersByTimeAsync(15_100) })
+        view.rerender()
+        expect(view.result.current[0].isLoading).toBe(false)
+        expect(view.result.current[0].error).toMatch(/timed out/)
+    } finally {
+        view.unmount()
+        client.clear()
+        onlineManager.setOnline(online)
+        vi.useRealTimers()
+    }
+})
+
+it('rechecks changed background tasks but accepts identical lists from different transports', async () => {
+    const client = new QueryClient()
+    const task = { id: 'task', type: 'test', description: 'working' }
+    for (const description of ['working', 'finishing']) {
+        const read = vi.fn(async () => {
+            observeSessionDetail(client, 's', { backgroundTasks: [{ ...task, description }] })
+            return { session: { id: 's', active: true, backgroundTasks: [task] } as Session }
+        })
+        await readSessionWithLiveUpdates(client, 's', read)
+        expect(read).toHaveBeenCalledTimes(description === task.description ? 1 : 2)
+    }
 })
 
 it('checks a cached disconnected session on entry and keeps a newer reconnect during the fetch', async () => {

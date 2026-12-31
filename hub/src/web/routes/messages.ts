@@ -7,6 +7,7 @@ import type { WebAppEnv } from '../middleware/auth'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
 import { runnerMediaReferences, runnerMediaResult } from './historyMedia'
 import { historyPreview } from './historyOutput'
+import { withToolFallback } from '../permissionWindow'
 
 // Only project the structured command completion produced by the Codex runner.
 // Its result row can be on a different page from the call. Leave unrecognized
@@ -82,7 +83,7 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
         if (!preview && !media) return c.json(page)
         return c.json({ ...page, messages: page.messages.map(message => {
             const projected = preview ? previewCommand(message) : message
-            return media ? runnerMediaReferences(projected) : projected
+            return withToolFallback(media ? runnerMediaReferences(projected) : projected, sessionResult.session.agentState)
         }) })
     })
 
@@ -117,7 +118,10 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
         }
 
         const page = engine.getMessageContext(sessionResult.sessionId, c.req.param('messageId'))
-        return c.json(page && c.req.query('media') === 'reference' ? { ...page, messages: page.messages.map(runnerMediaReferences) } : page)
+        return c.json(page && c.req.query('media') === 'reference' ? {
+            ...page, messages: page.messages.map(message =>
+                withToolFallback(runnerMediaReferences(message), sessionResult.session.agentState))
+        } : page)
     })
 
     app.get('/sessions/:id/messages/:messageId/source-context', (c) => {
@@ -128,7 +132,11 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
         const parsed = z.string().min(1).max(1000).safeParse(c.req.param('messageId'))
         if (!parsed.success) return c.json({ error: 'Invalid source message ID' }, 400)
         const context = engine.getSourceMessageContext(session.sessionId, parsed.data)
-        return context ? c.json(context) : c.json({ error: 'Source message is no longer available' }, 404)
+        if (!context) return c.json({ error: 'Source message is no longer available' }, 404)
+        const project = (message: DecryptedMessage) => withToolFallback(message, session.session.agentState)
+        return c.json({ ...context, message: project(context.message), page: {
+            ...context.page, messages: context.page.messages.map(project)
+        } })
     })
 
     app.get('/sessions/:id/outline', (c) => {

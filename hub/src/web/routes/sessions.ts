@@ -71,6 +71,7 @@ import {
 } from '../../store/messageContentSearch'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
 import { BlockedAckMissingKeyError } from '../../sync/sessionCache'
+import { permissionWindow } from '../permissionWindow'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
 import type { NativeRegistry } from '../../codexNative/registry'
 
@@ -576,7 +577,10 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
-        return c.json({ session: sessionResult.session })
+        const { session } = sessionResult
+        return c.json({ session: c.req.query('permissions') === 'window'
+            ? { ...session, agentState: permissionWindow(session.agentState) }
+            : session })
     })
 
     app.get('/sessions/:id/external-refs', (c) => {

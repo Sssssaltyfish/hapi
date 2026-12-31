@@ -1041,8 +1041,8 @@ export class ApiClient {
         })
     }
 
-    async getSession(sessionId: string): Promise<SessionResponse> {
-        return await this.request<SessionResponse>(`/api/sessions/${encodeURIComponent(sessionId)}`)
+    async getSession(sessionId: string, signal?: AbortSignal): Promise<SessionResponse> {
+        return await this.request<SessionResponse>(`/api/sessions/${encodeURIComponent(sessionId)}?permissions=window`, { signal })
     }
 
     async getSessionExport(

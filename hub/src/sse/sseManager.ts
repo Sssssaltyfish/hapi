@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { windowPermissionEvent } from '../web/permissionWindow'
 import type { SyncEvent } from '../sync/syncEngine'
 import type { VisibilityState } from '../visibility/visibilityTracker'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
@@ -311,7 +312,7 @@ export class SSEManager {
     }
 
     broadcast(incoming: SyncEvent): void {
-        const entry = this.recordEvent(incoming)
+        const entry = this.recordEvent(windowPermissionEvent(incoming))
         for (const connection of this.connections.values()) {
             const payload = this.selectPayload(connection, entry)
             if (!payload) continue

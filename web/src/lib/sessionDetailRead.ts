@@ -48,8 +48,15 @@ export async function readSessionWithLiveUpdates<T extends { session: Session }>
         // Expiry and its preceding keepalive deliberately share the Hub clock.
         // Refetch *after* seeing both contradictory observations; the answer no
         // longer depends on which stream was delayed. Bound this to one retry.
-        const unclockedConflict = [...seen].some(([key, observation]) => observation.at === undefined
-            && !compareRevision(observation, result.session) && observation.fields[key] !== result.session[key])
+        const unclockedConflict = [...seen].some(([key, observation]) => {
+            if (observation.at !== undefined || compareRevision(observation, result.session)) return false
+            if (key !== 'backgroundTasks') return observation.fields[key] !== result.session[key]
+            // SSE and REST decode distinct arrays even for an identical task list.
+            const tasks = observation.fields.backgroundTasks ?? []
+            const snapshot = result.session.backgroundTasks ?? []
+            return tasks.length !== snapshot.length || tasks.some(({ id, type, description }, i) =>
+                id !== snapshot[i]?.id || type !== snapshot[i]?.type || description !== snapshot[i]?.description)
+        })
         const changedHub = [...seen.values()].some(observation => observation.generation !== undefined
             && result.session.hubGeneration !== undefined && observation.generation !== result.session.hubGeneration)
         if (changedHub || unclockedConflict || (live && !compareRevision(live, result.session)

@@ -29,6 +29,33 @@ it('also bounds stalled subscriber writes by bytes', () => {
     expect(manager.hasSubscription('slow-bytes')).toBe(false)
 })
 
+it('windows automatic approvals before live and replay budgets without losing user decisions', () => {
+    const manager = new SSEManager(0, new VisibilityTracker())
+    const ids: string[] = []
+    const base = { all: true, namespace: 'n', sendHeartbeat: () => {}, send: (_: SyncEvent, id?: string) => { ids.push(id!) } }
+    manager.subscribe({ ...base, id: 'browser' })
+    const event = { type: 'session-updated', sessionId: 's', namespace: 'n' } as const
+    manager.broadcast(event)
+    const auto = { tool: 'run', status: 'approved', decision: 'approved', createdAt: 1, completedAt: 1 } as const
+    const state = {
+        requests: { waiting: { tool: 'ask', arguments: 'prompt' } },
+        completedRequests: {
+            question: { ...auto, toolCallId: 'question', arguments: 'ask', answers: { choice: ['yes'] } },
+            old: { ...auto, toolCallId: 'old', arguments: 'a'.repeat(5 * 1024 * 1024) },
+            latest: { ...auto, toolCallId: 'latest', arguments: 'cmd' }
+        }
+    }
+    manager.broadcast({ ...event, data: { agentState: { version: 9, value: state } } })
+    expect(ids).toHaveLength(2)
+    const { resume, replay } = manager.subscribe({ ...base, id: 'new', resumeFrom: ids[0] })
+    expect(resume).toBe('ok')
+    const patch = JSON.parse(replay[0]!.serialized).data.agentState
+    expect(patch.version).toBe(9)
+    expect(patch.value.requests).toEqual(state.requests)
+    expect(patch.value.completedRequests).toEqual({ question: state.completedRequests.question, latest: state.completedRequests.latest })
+    expect(state.completedRequests.old.arguments.length).toBe(5 * 1024 * 1024)
+})
+
 it('isolates a slow write and preserves each cursor when its backlog catches up', async () => {
     const manager = new SSEManager(0, new VisibilityTracker())
     const fast: string[] = [], slow: string[] = []
